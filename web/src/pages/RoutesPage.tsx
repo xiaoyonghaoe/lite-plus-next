@@ -90,7 +90,7 @@ export function RoutesPage() {
   const [testNode, setTestNode] = useState('');
   const [testInbound, setTestInbound] = useState('');
   const [testUser, setTestUser] = useState('');
-  const [testTarget, setTestTarget] = useState('api.openai.com');
+  const [testTarget, setTestTarget] = useState('ppemby.com');
   const [testPort, setTestPort] = useState(443);
   const [testNet, setTestNet] = useState<'tcp' | 'udp'>('tcp');
   const [testResult, setTestResult] = useState<RouteHitTestResult | null>(null);
@@ -136,7 +136,6 @@ export function RoutesPage() {
   type OutboundItemProto = 'direct' | 'block' | 'freedom' | InboundProto;
   type InboundProto = NonNullable<(typeof inbounds)[number]>['protocol'];
 
-  // Real-time cross-core conflict check for route editor modal
   const crossCoreCheck = useMemo(() => {
     const sourceItems = draft.sources
       .map((src) => {
@@ -159,7 +158,14 @@ export function RoutesPage() {
         : null;
 
     return checkCrossCoreRouteConflict(sourceItems, targetOut, backupOut);
-  }, [draft.sources, draft.target_outbound_tag, draft.failover_policy, draft.backup_outbound_tag, inbounds, outboundLookup]);
+  }, [
+    draft.sources,
+    draft.target_outbound_tag,
+    draft.failover_policy,
+    draft.backup_outbound_tag,
+    inbounds,
+    outboundLookup,
+  ]);
 
   const openNewModal = (prefill?: { domain?: string; ip?: string; name?: string }) => {
     setDraft({
@@ -201,7 +207,11 @@ export function RoutesPage() {
         ...prev,
         sources: exists
           ? prev.sources.filter(
-              (s) => !(s.inbound_id === ref.inbound_id && s.virtual_inbound_id === ref.virtual_inbound_id),
+              (s) =>
+                !(
+                  s.inbound_id === ref.inbound_id &&
+                  s.virtual_inbound_id === ref.virtual_inbound_id
+                ),
             )
           : [...prev.sources, ref],
       };
@@ -265,6 +275,17 @@ export function RoutesPage() {
     }
   };
 
+  const handleExportShadowrocketList = () => {
+    const base = effectiveGeo.mirror_base_url
+      .replace('{repo}', effectiveGeo.repo)
+      .replace('{branch}', effectiveGeo.branch)
+      .replace('{path}', `${effectiveGeo.path_prefix ? `${effectiveGeo.path_prefix}/` : ''}shadowrocket/`);
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(base);
+    }
+    setNotice(`已复制 Shadowrocket 规则清单基准地址：${base}`);
+  };
+
   const handleRunHitTest = async (overrideTarget?: string) => {
     const tgt = (overrideTarget ?? testTarget).trim();
     if (!tgt) return;
@@ -303,8 +324,8 @@ export function RoutesPage() {
       <PageTabs
         tabs={[
           { key: 'rules', label: '路由规则', badge: String(routes.length) },
-          { key: 'geodata', label: 'GeoData 规则源', badge: 'strict_parity' },
-          { key: 'tester', label: '路由命中测试 (.srs)' },
+          { key: 'geodata', label: 'GeoData 规则源' },
+          { key: 'tester', label: '路由命中测试' },
         ]}
         active={tab}
         onChange={setTab}
@@ -324,23 +345,25 @@ export function RoutesPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold">路由规则列表（按 Priority 升序匹配）</h2>
-              <p className="text-[var(--muted-foreground)] mt-0.5">
-                非空条件为 AND 关系 · 保存前实时校验 Xray / sing-box 跨内核拨号冲突
+              <h2 className="text-sm font-semibold">
+                路由规则列表（按 Priority 升序匹配 · 支持虚拟入站指定落地）
+              </h2>
+              <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+                同一条规则内非空条件为 AND 关系；保存时自动校验多节点出站覆盖与双内核跨内核拨号兼容性
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索备注 / 域名 / 出站..."
-                className="w-44 px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)]"
+                className="w-44 px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
               />
               <select
                 value={nodeFilter}
                 onChange={(e) => setNodeFilter(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)]"
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="all">全部节点</option>
                 {servers.map((s) => (
@@ -352,7 +375,7 @@ export function RoutesPage() {
               <button
                 type="button"
                 onClick={() => openNewModal()}
-                className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+                className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
               >
                 + 新建路由规则
               </button>
@@ -363,7 +386,7 @@ export function RoutesPage() {
             <LoadingBar text="正在加载路由规则..." />
           ) : filteredRoutes.length === 0 ? (
             <EmptyState
-              title="暂无路由规则"
+              title="暂无匹配的路由规则"
               description="未命中规则的流量默认走 direct；点击「+ 新建路由规则」或前往「GeoData 规则源」点击内置规则快速创建"
             />
           ) : (
@@ -374,16 +397,21 @@ export function RoutesPage() {
                     <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
                       <th className="py-3 px-4 font-medium w-16">优先级</th>
                       <th className="py-3 px-4 font-medium w-16">状态</th>
-                      <th className="py-3 px-4 font-medium">规则备注 &amp; 节点 / 源入站</th>
-                      <th className="py-3 px-4 font-medium">匹配条件 (AND)</th>
-                      <th className="py-3 px-4 font-medium">目标出站 / 备用</th>
+                      <th className="py-3 px-4 font-medium">规则备注 &amp; 适用节点 / 虚拟入站</th>
+                      <th className="py-3 px-4 font-medium">匹配条件（AND 组合）</th>
+                      <th className="py-3 px-4 font-medium">目标出站 / 故障备用</th>
                       <th className="py-3 px-4 font-medium text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--card-border)]">
                     {filteredRoutes.map((r) => (
-                      <tr key={r.id} className="hover:bg-[var(--content)] transition">
-                        <td className="py-3 px-4 font-mono tabular-nums">{r.priority}</td>
+                      <tr
+                        key={r.id}
+                        className={`hover:bg-[var(--content)] transition ${r.enabled ? '' : 'opacity-55'}`}
+                      >
+                        <td className="py-3 px-4 font-mono tabular-nums text-[var(--muted-foreground)]">
+                          #{r.priority}
+                        </td>
                         <td className="py-3 px-4">
                           <Switch
                             checked={r.enabled}
@@ -393,43 +421,76 @@ export function RoutesPage() {
                             ariaLabel={`切换路由 ${r.name}`}
                           />
                         </td>
-                        <td className="py-3 px-4 space-y-1">
-                          <div className="font-semibold">{r.name}</div>
-                          <div className="flex flex-wrap gap-1">
-                            {r.node_uuids.map((uid) => (
-                              <Pill key={uid} variant="muted">
-                                {serverNameMap.get(uid) || uid}
-                              </Pill>
-                            ))}
-                            {r.sources.map((src, i) => (
-                              <Pill key={`${src.inbound_id}-${src.virtual_inbound_id ?? 'p'}-${i}`} variant="primary">
-                                {src.inbound_name || src.inbound_id}
-                                {src.virtual_inbound_name ? ` [${src.virtual_inbound_name}]` : ''}
-                              </Pill>
-                            ))}
-                          </div>
+                        <td className="py-3 px-4">
+                          <div className="font-medium">{r.name}</div>
+                          {r.sources.length > 0 ? (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {r.sources.map((src, i) => (
+                                <span
+                                  key={`${src.inbound_id}-${src.virtual_inbound_id ?? 'p'}-${i}`}
+                                  className="px-1.5 py-0.5 rounded pill-primary text-[11px]"
+                                >
+                                  {src.inbound_name || src.inbound_id}
+                                  {src.virtual_inbound_name ? ` [${src.virtual_inbound_name}]` : ''}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                              全部入站 · 节点：
+                              {r.node_uuids.map((uid) => serverNameMap.get(uid) || uid).join(', ') ||
+                                '全部'}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex flex-wrap gap-1">
-                            {r.domains.map((d) => (
-                              <Pill key={d} variant="muted" className="font-mono">
-                                {d}
-                              </Pill>
-                            ))}
-                            {r.ips.map((ip) => (
-                              <Pill key={ip} variant="warning" className="font-mono">
-                                {ip}
-                              </Pill>
-                            ))}
-                            {r.ports && <Pill variant="muted">port:{r.ports}</Pill>}
-                            {r.network && <Pill variant="muted">net:{r.network}</Pill>}
-                            {r.domains.length === 0 && r.ips.length === 0 && !r.ports && !r.network && (
-                              <span className="text-[var(--muted-foreground)]">匹配全部流量</span>
+                            {r.domains.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] font-mono">
+                                domain: {r.domains.join(', ')}
+                              </span>
                             )}
+                            {r.ips.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] font-mono">
+                                ip: {r.ips.join(', ')}
+                              </span>
+                            )}
+                            {r.ports && (
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] font-mono">
+                                port: {r.ports}
+                              </span>
+                            )}
+                            {r.network && (
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] font-mono">
+                                net: {r.network}
+                              </span>
+                            )}
+                            {r.protocols.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] font-mono">
+                                proto: {r.protocols.join(', ')}
+                              </span>
+                            )}
+                            {r.domains.length === 0 &&
+                              r.ips.length === 0 &&
+                              !r.ports &&
+                              !r.network &&
+                              r.protocols.length === 0 && (
+                                <span className="text-[var(--muted-foreground)]">
+                                  匹配所选入站全部流量
+                                </span>
+                              )}
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          <Pill variant={r.target_outbound_tag === 'block' ? 'error' : 'success'}>
+                          <Pill
+                            variant={
+                              r.target_outbound_tag === 'block'
+                                ? 'error'
+                                : r.target_outbound_tag === 'direct'
+                                  ? 'success'
+                                  : 'primary'
+                            }
+                          >
                             {r.target_outbound_tag}
                           </Pill>
                           {r.failover_policy === 'failover' && r.backup_outbound_tag && (
@@ -442,7 +503,7 @@ export function RoutesPage() {
                           <button
                             type="button"
                             onClick={() => openEditModal(r)}
-                            className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
+                            className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
                           >
                             编辑
                           </button>
@@ -453,7 +514,7 @@ export function RoutesPage() {
                                 deleteRouteMutation.mutate(r.id);
                               }
                             }}
-                            className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                            className="px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
                           >
                             删除
                           </button>
@@ -465,6 +526,22 @@ export function RoutesPage() {
               </div>
             </div>
           )}
+
+          {/* Bottom 3-Item Guardrail Strip (1:1 Prototype L740-744) */}
+          <div className="px-4 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+            <span>
+              🔀 <strong>默认兜底</strong>：未命中上方任何规则的流量自动走{' '}
+              <code className="font-mono">direct</code>（直连）
+            </span>
+            <span>
+              🛡️ <strong>跨内核强校验</strong>：<code className="font-mono">Xray</code> 源入站禁止路由至{' '}
+              <code className="font-mono">AnyTLS / HY2 / TUIC</code> 出站
+            </span>
+            <span>
+              📦 <strong>规则集来源</strong>：直接引用「GeoData 规则源」中的{' '}
+              <code className="font-mono">geosite:*</code> / <code className="font-mono">geoip:*</code>
+            </span>
+          </div>
         </div>
       )}
 
@@ -473,60 +550,64 @@ export function RoutesPage() {
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-7 p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold">GeoData 单一规则源配置 (geo-rules)</h3>
+                  <h3 className="text-sm font-semibold">GeoData 单一规则源配置（geo-rules）</h3>
                   <p className="text-[var(--muted-foreground)] mt-0.5">
-                    四格式严格一致编译（Xray .dat / sing-box .srs / Country.mmdb / Shadowrocket .list）
+                    面板每 30 分钟检测 <code className="font-mono">manifest.json</code> 变更并扇出推送至各节点（带 SHA256 严格校验）
                   </p>
                 </div>
-                <Pill variant="success">strict_parity: true</Pill>
+                <span className="px-2.5 py-0.5 rounded-full pill-success">strict_parity: true</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">GitHub 仓库 (owner/repo)</span>
+                  <span className="text-[var(--muted-foreground)]">GitHub 仓库（owner/repo）</span>
                   <input
                     type="text"
                     value={effectiveGeo.repo}
                     onChange={(e) => setGeoDraft({ ...effectiveGeo, repo: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">发布分支</span>
+                  <span className="text-[var(--muted-foreground)]">发布分支（branch）</span>
                   <input
                     type="text"
                     value={effectiveGeo.branch}
                     onChange={(e) => setGeoDraft({ ...effectiveGeo, branch: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">路径前缀 (可选)</span>
+                  <span className="text-[var(--muted-foreground)]">路径前缀（path_prefix，可选）</span>
                   <input
                     type="text"
                     value={effectiveGeo.path_prefix}
                     onChange={(e) => setGeoDraft({ ...effectiveGeo, path_prefix: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                    placeholder="留空表示仓库根目录"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">定时检查周期 (小时, 0-720)</span>
+                  <span className="text-[var(--muted-foreground)]">定时检查周期（小时，0=仅手动）</span>
                   <input
                     type="number"
                     min={0}
                     max={720}
                     value={effectiveGeo.refresh_interval_hours}
                     onChange={(e) =>
-                      setGeoDraft({ ...effectiveGeo, refresh_interval_hours: Number(e.target.value) })
+                      setGeoDraft({
+                        ...effectiveGeo,
+                        refresh_interval_hours: Number(e.target.value),
+                      })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                   />
                 </label>
                 <label className="sm:col-span-2 space-y-1">
-                  <div className="flex items-center justify-between text-[var(--muted-foreground)]">
-                    <span>下载镜像模板</span>
-                    <span className="flex gap-2 text-[11px]">
+                  <span className="text-[var(--muted-foreground)] flex flex-wrap items-center justify-between gap-2">
+                    <span>下载镜像模板（mirror_base_url）</span>
+                    <span className="flex items-center gap-1.5 text-[11px]">
                       <button
                         type="button"
                         onClick={() =>
@@ -539,6 +620,7 @@ export function RoutesPage() {
                       >
                         jsDelivr CDN
                       </button>
+                      <span className="text-[var(--border)]">|</span>
                       <button
                         type="button"
                         onClick={() =>
@@ -551,28 +633,50 @@ export function RoutesPage() {
                       >
                         GitHub Raw
                       </button>
+                      <span className="text-[var(--border)]">|</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGeoDraft({
+                            ...effectiveGeo,
+                            mirror_base_url:
+                              'https://ghproxy.net/https://raw.githubusercontent.com/{repo}/{branch}/{path}',
+                          })
+                        }
+                        className="text-[var(--primary)] hover:underline"
+                      >
+                        自定义反代
+                      </button>
                     </span>
-                  </div>
+                  </span>
                   <input
                     type="text"
                     value={effectiveGeo.mirror_base_url}
                     onChange={(e) =>
                       setGeoDraft({ ...effectiveGeo, mirror_base_url: e.target.value })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                   />
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    支持占位符 <code className="font-mono">{'{repo}'}</code> /{' '}
+                    <code className="font-mono">{'{branch}'}</code> /{' '}
+                    <code className="font-mono">{'{path}'}</code>
+                    ，自动同时供主控、Agent 与客户端订阅使用
+                  </div>
                 </label>
               </div>
-              <div className="pt-3 border-t border-[var(--card-border)] flex items-center justify-between gap-2">
+              <div className="pt-3 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[var(--muted-foreground)]">
-                  当前 Tag: <code className="font-mono">{effectiveGeo.last_tag || '待同步'}</code>
+                  {effectiveGeo.last_checked_at
+                    ? `上次检查：${effectiveGeo.last_checked_at}`
+                    : '保存后将按周期检查 manifest.json 变更'}
                 </span>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     disabled={refreshGeoMutation.isPending}
                     onClick={() => void handleRefreshGeo()}
-                    className="px-3 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium"
+                    className="px-3 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium hover:opacity-85 disabled:opacity-50"
                   >
                     🔄 立即检查更新
                   </button>
@@ -580,7 +684,7 @@ export function RoutesPage() {
                     type="button"
                     disabled={saveGeoMutation.isPending}
                     onClick={() => void handleSaveGeo()}
-                    className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+                    className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
                   >
                     保存规则源
                   </button>
@@ -588,42 +692,74 @@ export function RoutesPage() {
               </div>
             </div>
 
-            <div className="lg:col-span-5 p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2.5">
-              <h3 className="text-sm font-semibold">四端一致产物校验</h3>
-              {[
-                ['sing-box .srs 二进制集', 'srs/{geosite,geoip}/*.srs', 'SHA256 严格校验'],
-                ['Xray GeoData 数据文件', 'dat/geosite.dat · geoip.dat', 'IR 一致编译'],
-                ['MaxMind Country.mmdb', '含 PRIVATE + ISO 国家码', 'Mihomo 共用'],
-                ['Shadowrocket 规则清单', 'shadowrocket/*.list · domainset', '零模板订阅'],
-              ].map(([title, path, badge]) => (
-                <div
-                  key={title}
-                  className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between gap-2"
-                >
+            <div className="lg:col-span-5 p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">当前规则快照 &amp; 四端产物</h3>
+                <span className="px-2 py-0.5 rounded-md pill-primary font-mono">
+                  {effectiveGeo.last_tag || '待同步'}
+                </span>
+              </div>
+              <div className="space-y-2">
+                <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-medium">{title}</div>
-                    <div className="font-mono text-[11px] text-[var(--muted-foreground)]">{path}</div>
+                    <div className="font-medium">sing-box 二进制规则集</div>
+                    <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      srs/{'{geosite,geoip}'}/*.srs
+                    </div>
                   </div>
-                  <Pill variant="success">{badge}</Pill>
+                  <Pill variant="success">SHA256 严格校验</Pill>
                 </div>
-              ))}
+                <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium">Xray GeoData 数据文件</div>
+                    <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      dat/geosite.dat · geoip.dat
+                    </div>
+                  </div>
+                  <Pill variant="success">SHA256 一致</Pill>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium">MaxMind Country.mmdb</div>
+                    <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      含 PRIVATE + ISO 国家码
+                    </div>
+                  </div>
+                  <Pill variant="success">Mihomo / 订阅共用</Pill>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium">Shadowrocket 规则清单</div>
+                    <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      shadowrocket/*.list · domainset
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExportShadowrocketList}
+                    className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--primary)]"
+                  >
+                    导出列表
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
           <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold">内置规则集浏览器（点击直达新建路由弹框）</h3>
+                <h3 className="text-sm font-semibold">可用规则集浏览器（点击标签快速新建路由规则）</h3>
                 <p className="text-[var(--muted-foreground)] mt-0.5">
-                  23 个 Geosite + 4 个 GeoIP 权威规则集
+                  来自当前 <code className="font-mono">manifest.json</code> · 23 个 Geosite + 4 个 GeoIP 权威规则集
                 </p>
               </div>
               <input
                 type="text"
                 value={catalogSearch}
                 onChange={(e) => setCatalogSearch(e.target.value)}
-                placeholder="筛选规则（如 openai / cn / private）..."
-                className="w-56 px-3 py-1.5 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                placeholder="筛选规则名（如 openai / cn / private）..."
+                className="w-52 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               />
             </div>
             <div className="flex flex-wrap gap-2">
@@ -653,23 +789,25 @@ export function RoutesPage() {
         </div>
       )}
 
-      {/* TAB 3: .srs Route Hit Tester */}
+      {/* TAB 3: .srs Route Hit Tester (Clean sm:grid-cols-3 with bg-[var(--background)] inputs) */}
       {tab === 'tester' && (
         <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-4">
           <div>
-            <h2 className="text-sm font-semibold">路由命中测试器（内置 .srs 求值器 + 逐条优先级追踪）</h2>
-            <p className="text-[var(--muted-foreground)] mt-0.5">
-              校验目标域名/IP 命中的路由规则、用户授权状态与最终出站
+            <h2 className="text-sm font-semibold">
+              路由命中测试器（内置 .srs 二进制求值器 + 目标节点模拟）
+            </h2>
+            <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+              支持按源入站与用户授权联合校验，展示逐条规则命中轨迹
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
             <label className="space-y-1">
               <span className="text-[var(--muted-foreground)]">目标节点</span>
               <select
                 value={testNode}
                 onChange={(e) => setTestNode(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="">自动首节点</option>
                 {servers.map((s) => (
@@ -680,11 +818,11 @@ export function RoutesPage() {
               </select>
             </label>
             <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">源入站</span>
+              <span className="text-[var(--muted-foreground)]">源入站 / 虚拟入站</span>
               <select
                 value={testInbound}
                 onChange={(e) => setTestInbound(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="">自动首入站</option>
                 {inbounds.map((i) => (
@@ -695,11 +833,11 @@ export function RoutesPage() {
               </select>
             </label>
             <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">检查用户 (可选)</span>
+              <span className="text-[var(--muted-foreground)]">检查用户（可选）</span>
               <select
                 value={testUser}
                 onChange={(e) => setTestUser(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="">不限用户</option>
                 {users.map((u) => (
@@ -709,58 +847,67 @@ export function RoutesPage() {
                 ))}
               </select>
             </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className="text-[var(--muted-foreground)]">目标域名 / IP</span>
+            <label className="space-y-1">
+              <span className="text-[var(--muted-foreground)]">测试目标域名 / IP</span>
               <input
                 type="text"
                 value={testTarget}
                 onChange={(e) => setTestTarget(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-mono"
               />
             </label>
-            <div className="flex items-end gap-1.5">
-              <input
-                type="number"
-                value={testPort}
-                onChange={(e) => setTestPort(Number(e.target.value))}
-                className="w-16 px-2 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
-                title="端口"
-              />
-              <select
-                value={testNet}
-                onChange={(e) => setTestNet(e.target.value as 'tcp' | 'udp')}
-                className="w-16 px-1.5 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
-              >
-                <option value="tcp">TCP</option>
-                <option value="udp">UDP</option>
-              </select>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">目标端口</span>
+                <input
+                  type="number"
+                  value={testPort}
+                  onChange={(e) => setTestPort(Number(e.target.value))}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-mono tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">协议</span>
+                <select
+                  value={testNet}
+                  onChange={(e) => setTestNet(e.target.value as 'tcp' | 'udp')}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                >
+                  <option value="tcp">TCP</option>
+                  <option value="udp">UDP</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex items-end">
               <button
                 type="button"
                 disabled={hitTestMutation.isPending}
                 onClick={() => void handleRunHitTest()}
-                className="flex-1 py-2 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium whitespace-nowrap"
+                className="w-full py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
               >
-                {hitTestMutation.isPending ? '测试中...' : '执行测试'}
+                {hitTestMutation.isPending ? '测试中...' : '执行路由测试'}
               </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[var(--muted-foreground)]">快捷测试：</span>
-            {['api.openai.com', 'ppemby.com', 'baidu.com', 'bybit.com', '192.168.1.1'].map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => void handleRunHitTest(chip)}
-                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)] font-mono"
-              >
-                {chip}
-              </button>
-            ))}
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            <span className="text-[var(--muted-foreground)] py-1">快捷目标：</span>
+            {['ppemby.com', 'api.openai.com', 'baidu.com', 'bybit.com', '192.168.1.1'].map(
+              (chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => void handleRunHitTest(chip)}
+                  className="px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)] font-mono"
+                >
+                  {chip}
+                </button>
+              ),
+            )}
           </div>
 
           {testResult && (
-            <div className="p-4 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-3">
+            <div className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-[var(--muted-foreground)]">最终出站：</span>
@@ -791,7 +938,9 @@ export function RoutesPage() {
                 {testResult.trace.map((step) => (
                   <div key={step.rule_id} className="px-3 py-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-[var(--muted-foreground)]">P{step.priority}</span>
+                      <span className="font-mono text-[var(--muted-foreground)]">
+                        P{step.priority}
+                      </span>
                       <span className="font-medium">{step.rule_name}</span>
                       <span className="text-[var(--muted-foreground)]">{step.reason}</span>
                     </div>
@@ -806,7 +955,7 @@ export function RoutesPage() {
         </div>
       )}
 
-      {/* Route Rule Modal (.modal-lg) with Real-Time Cross-Core Conflict Validation */}
+      {/* Route Rule Modal (.modal-lg) */}
       <Modal
         open={modalOpen}
         size="lg"
@@ -814,7 +963,7 @@ export function RoutesPage() {
         subtitle="实时校验双内核跨内核拨号冲突（Xray 源入站禁止路由到 AnyTLS / Hysteria2 / TUIC 出站）"
         onClose={() => setModalOpen(false)}
         footer={
-          <>
+          <div className="w-full flex items-center justify-end gap-2 text-xs">
             <button
               type="button"
               onClick={() => setModalOpen(false)}
@@ -830,7 +979,7 @@ export function RoutesPage() {
             >
               {upsertRouteMutation.isPending ? '保存中...' : '保存路由规则'}
             </button>
-          </>
+          </div>
         }
       >
         {crossCoreCheck.hasConflict && (
@@ -848,7 +997,7 @@ export function RoutesPage() {
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
               placeholder="例如 芝加哥家宽分流 AI"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             />
           </label>
           <label className="space-y-1">
@@ -857,7 +1006,7 @@ export function RoutesPage() {
               type="number"
               value={draft.priority}
               onChange={(e) => setDraft({ ...draft, priority: Number(e.target.value) })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>
         </div>
@@ -868,7 +1017,7 @@ export function RoutesPage() {
             <select
               value={draft.target_outbound_tag}
               onChange={(e) => setDraft({ ...draft, target_outbound_tag: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="direct">direct (内置直连)</option>
               <option value="block">block (内置拦截)</option>
@@ -886,7 +1035,7 @@ export function RoutesPage() {
               onChange={(e) =>
                 setDraft({ ...draft, failover_policy: e.target.value as 'none' | 'failover' })
               }
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="none">无备用</option>
               <option value="failover">failover (主出站异常切备用)</option>
@@ -898,7 +1047,7 @@ export function RoutesPage() {
               <select
                 value={draft.backup_outbound_tag}
                 onChange={(e) => setDraft({ ...draft, backup_outbound_tag: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="direct">direct</option>
                 {outbounds.map((o) => (
@@ -933,7 +1082,7 @@ export function RoutesPage() {
                     }
                     className={`px-2.5 py-1 rounded-lg border text-[11px] ${
                       physChecked
-                        ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
+                        ? 'pill-primary font-medium'
                         : 'border-[var(--border)] bg-[var(--card)]'
                     }`}
                   >
@@ -958,7 +1107,7 @@ export function RoutesPage() {
                         }
                         className={`px-2.5 py-1 rounded-lg border text-[11px] ${
                           vChecked
-                            ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
+                            ? 'pill-primary font-medium'
                             : 'border-[var(--border)] bg-[var(--card)]'
                         }`}
                       >
@@ -974,23 +1123,27 @@ export function RoutesPage() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">域名条件（每行或逗号分隔，支持 geosite:/full:/keyword:）</span>
+            <span className="text-[var(--muted-foreground)]">
+              域名条件（每行或逗号分隔，支持 geosite:/full:/keyword:）
+            </span>
             <textarea
               rows={4}
               value={draft.domainsText}
               onChange={(e) => setDraft({ ...draft, domainsText: e.target.value })}
               placeholder={'geosite:openai\nfull:api.example.com'}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">IP 条件（支持 geoip:private / geoip:cn / CIDR）</span>
+            <span className="text-[var(--muted-foreground)]">
+              IP 条件（支持 geoip:private / geoip:cn / CIDR）
+            </span>
             <textarea
               rows={4}
               value={draft.ipsText}
               onChange={(e) => setDraft({ ...draft, ipsText: e.target.value })}
               placeholder={'geoip:private\n10.0.0.0/8'}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>
           <label className="space-y-1">
@@ -1000,7 +1153,7 @@ export function RoutesPage() {
               value={draft.ports}
               onChange={(e) => setDraft({ ...draft, ports: e.target.value })}
               placeholder="80,443,8000-8080"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>
           <label className="space-y-1">
@@ -1008,7 +1161,7 @@ export function RoutesPage() {
             <select
               value={draft.network}
               onChange={(e) => setDraft({ ...draft, network: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="">不限 (TCP + UDP)</option>
               <option value="tcp">仅 TCP</option>

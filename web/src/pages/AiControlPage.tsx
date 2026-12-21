@@ -30,6 +30,42 @@ const MCP_TOOLS = [
   'get_audit_logs',
 ] as const;
 
+const DRY_RUN_PRESETS = [
+  {
+    cmd: `lite-ctl inbound upsert --node resiux --name "芝加哥家宽" \\
+  --protocol shadowsocks --port 47879 \\
+  --firewall-allow-nodes ppfmi-1,ppfs2-1,ppfs2-2 \\
+  --dry-run --json`,
+    output: {
+      dry_run: true,
+      planned_actions: [
+        "CREATE inbound '芝加哥家宽' (sing-box, ss-2022, :47879)",
+        'FIREWALL ALLOW 68.164.13.208/32, 68.164.22.241/32, 68.164.23.113/32 -> :47879',
+        'FIREWALL DENY 0.0.0.0/0 -> :47879 [deny-others]',
+      ],
+      auto_guardrails: [
+        '检测到 firewall_allow_nodes 非空，已自动将 max_conns_per_ip 设为 0（防止误拦中转机）',
+      ],
+    },
+  },
+  {
+    cmd: `lite-ctl route upsert --name "AI 服务走芝加哥落地" \\
+  --priority 15 --domain geosite:openai,geosite:claude \\
+  --outbound 芝加哥家宽 --backup 美国家宽 --dry-run --json`,
+    output: {
+      dry_run: true,
+      planned_actions: [
+        "UPSERT route 'AI 服务走芝加哥落地' (priority=15, outbound=芝加哥家宽, failover=美国家宽)",
+        'VERIFY cross-core parity: all matched source inbounds run sing-box (PASS)',
+        'PUSH sing-box & xray compiled routing config to 3 bound nodes',
+      ],
+      auto_guardrails: [
+        '跨内核校验通过 · 无 Xray 入站拨号 AnyTLS/Hysteria2/TUIC 冲突',
+      ],
+    },
+  },
+] as const;
+
 export function AiControlPage() {
   const [tab, setTab] = useState<AiTab>('tokens');
   const [actorFilter, setActorFilter] = useState<string>('all');
@@ -37,6 +73,8 @@ export function AiControlPage() {
   const [tokenName, setTokenName] = useState('');
   const [tokenScope, setTokenScope] = useState<CreateTokenRequest['scope']>('ai:read');
   const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
+  const [dryRunIdx, setDryRunIdx] = useState(0);
+  const [dryRunRunCount, setDryRunRunCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
@@ -91,19 +129,37 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
     2,
   );
 
+  const activeDryRun = DRY_RUN_PRESETS[dryRunIdx % DRY_RUN_PRESETS.length]!;
+  const dryRunJsonText = JSON.stringify(
+    {
+      ...activeDryRun.output,
+      ...(dryRunRunCount > 0
+        ? {
+            simulated_at: new Date().toISOString(),
+            idempotency_key: `dryrun_${String(dryRunRunCount).padStart(3, '0')}`,
+          }
+        : {}),
+    },
+    null,
+    2,
+  );
+
   return (
     <section className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold">AI 原生控制层（Scoped Token · lite-ctl CLI · MCP · 审计日志）</h2>
-          <p className="text-[var(--muted-foreground)] mt-0.5">
-            杜绝 AI 直接改 SQLite · 所有写操作强制支持 dry_run 预演、Idempotency-Key 与结构化自解释报错
+          <h2 className="text-sm font-semibold">
+            AI 原生控制层（同一核心 API → 专用 CLI + 精简 MCP 双形态）
+          </h2>
+          <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+            彻底杜绝 AI 直接改库；所有变更操作支持 <code className="font-mono">dry_run</code> 预演、自解释报错、分级 Token 与{' '}
+            <code className="font-mono">actor=ai</code> 审计
           </p>
         </div>
         <button
           type="button"
           onClick={() => setCreateOpen(true)}
-          className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+          className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
         >
           + 创建分级 Token
         </button>
@@ -111,8 +167,8 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
 
       <PageTabs
         tabs={[
-          { key: 'tokens', label: 'Scoped Token 管理', badge: String(tokens.length) },
-          { key: 'cli_mcp', label: 'lite-ctl CLI & MCP 接入' },
+          { key: 'tokens', label: 'Scoped Token & MCP 工具', badge: String(tokens.length) },
+          { key: 'cli_mcp', label: 'CLI dry_run 预演与接入' },
           { key: 'audit', label: '结构化审计日志', badge: String(auditQuery.data?.total ?? 0) },
         ]}
         active={tab}
@@ -128,9 +184,9 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
         }}
       />
 
-      {/* TAB 1: Scoped API Tokens */}
+      {/* TAB 1: Scoped API Tokens & MCP Tool Chips */}
       {tab === 'tokens' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             {[
               ['ai:read', '只读查询 / 测速 / 路由测试 / 审计日志', 'success'],
@@ -223,50 +279,101 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
               </div>
             </div>
           )}
+
+          {/* Square Code Chips for MCP Tools (1:1 Prototype L1641-1654) */}
+          <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2.5">
+            <div className="font-semibold">
+              精简高内聚 MCP 复合工具（{MCP_TOOLS.length} 个）
+            </div>
+            <div className="flex flex-wrap gap-2 font-mono">
+              {MCP_TOOLS.map((t) => (
+                <span
+                  key={t}
+                  className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--code-foreground)]"
+                >
+                  {t}
+                </span>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* TAB 2: CLI & MCP Snippets */}
+      {/* TAB 2: Interactive Dry-Run Previewer + CLI & MCP Snippets */}
       {tab === 'cli_mcp' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">专用 CLI (lite-ctl --json)</h3>
+        <div className="space-y-4">
+          {/* Interactive dry_run sandbox (1:1 Prototype L1660-1680) */}
+          <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">
+                AI <code className="font-mono">dry_run</code> 预演与 CLI 调用演示
+              </h3>
               <button
                 type="button"
-                onClick={() => void copyToClipboard(cliSnippet).then(() => setNotice('已复制 CLI 示例'))}
-                className="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--primary)]"
+                onClick={() => {
+                  setDryRunIdx((i) => i + 1);
+                  setDryRunRunCount((c) => c + 1);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
               >
-                复制
+                模拟 dry_run 预演
               </button>
             </div>
-            <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto leading-relaxed">
-              {cliSnippet}
+            <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+              {activeDryRun.cmd}
+            </pre>
+            <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+              {dryRunJsonText}
             </pre>
           </div>
 
-          <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">MCP Server (Streamable HTTP / SSE)</h3>
-              <button
-                type="button"
-                onClick={() => void copyToClipboard(mcpSnippet).then(() => setNotice('已复制 MCP 配置'))}
-                className="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--primary)]"
-              >
-                复制 JSON
-              </button>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">专用 CLI (lite-ctl --json)</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyToClipboard(cliSnippet).then(() => setNotice('已复制 CLI 示例'))
+                  }
+                  className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
+                >
+                  复制
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
+                {cliSnippet}
+              </pre>
             </div>
-            <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto leading-relaxed">
-              {mcpSnippet}
-            </pre>
-            <div className="pt-2 border-t border-[var(--card-border)] space-y-2">
-              <div className="font-semibold">高内聚意图级 MCP 工具 ({MCP_TOOLS.length} 个)</div>
-              <div className="flex flex-wrap gap-1.5 font-mono">
-                {MCP_TOOLS.map((t) => (
-                  <Pill key={t} variant="muted">
-                    {t}
-                  </Pill>
-                ))}
+
+            <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">MCP Server (Streamable HTTP / SSE)</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyToClipboard(mcpSnippet).then(() => setNotice('已复制 MCP 配置'))
+                  }
+                  className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
+                >
+                  复制 JSON
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
+                {mcpSnippet}
+              </pre>
+              <div className="pt-2 border-t border-[var(--card-border)] space-y-2">
+                <div className="font-semibold">高内聚意图级 MCP 工具 ({MCP_TOOLS.length} 个)</div>
+                <div className="flex flex-wrap gap-1.5 font-mono">
+                  {MCP_TOOLS.map((t) => (
+                    <span
+                      key={t}
+                      className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--code-foreground)]"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -285,8 +392,8 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                   onClick={() => setActorFilter(a)}
                   className={`px-3 py-1.5 rounded-lg border transition ${
                     actorFilter === a
-                      ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
-                      : 'border-[var(--border)] bg-[var(--card)]'
+                      ? 'pill-primary font-medium'
+                      : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
                   }`}
                 >
                   {a === 'all' ? '全部主体' : a}
@@ -296,7 +403,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
             <button
               type="button"
               onClick={() => void auditQuery.refetch()}
-              className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)]"
+              className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
             >
               ↻ 刷新日志
             </button>
@@ -373,7 +480,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
         subtitle="明文 Token 仅在创建成功时展示一次，数据库仅保存 HMAC-SHA256 哈希"
         onClose={() => setCreateOpen(false)}
         footer={
-          <>
+          <div className="w-full flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setCreateOpen(false)}
@@ -389,7 +496,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
             >
               创建 Token
             </button>
-          </>
+          </div>
         }
       >
         <div className="space-y-3">
@@ -400,7 +507,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
               value={tokenName}
               onChange={(e) => setTokenName(e.target.value)}
               placeholder="例如 claude-mcp-ops"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             />
           </label>
           <label className="block space-y-1">
@@ -408,7 +515,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
             <select
               value={tokenScope}
               onChange={(e) => setTokenScope(e.target.value as CreateTokenRequest['scope'])}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="ai:read">ai:read（仅查询 / 诊断 / 测速）</option>
               <option value="ai:operate">ai:operate（代理编排，禁删机与安全变更）</option>
@@ -427,17 +534,19 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
         subtitle="关闭本弹窗后无法再次查看明文，若遗失请吊销并重新签发"
         onClose={() => setOneTimeSecret(null)}
         footer={
-          <button
-            type="button"
-            onClick={() => setOneTimeSecret(null)}
-            className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-          >
-            我已妥善保存
-          </button>
+          <div className="w-full flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setOneTimeSecret(null)}
+              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+            >
+              我已妥善保存
+            </button>
+          </div>
         }
       >
         <div className="space-y-3">
-          <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--border)] font-mono break-all select-all text-[var(--foreground)]">
+          <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--border)] font-mono break-all select-all text-[var(--code-foreground)]">
             {oneTimeSecret}
           </div>
           <button

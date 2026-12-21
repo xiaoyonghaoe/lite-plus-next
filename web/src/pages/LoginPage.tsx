@@ -226,7 +226,7 @@ export function LoginPage() {
         )}
 
         {feedback && (
-          <div className="px-3 py-2 rounded-lg pill-error w-full justify-center text-[11px] text-center font-medium">
+          <div className="px-3 py-2 rounded-lg border border-[color-mix(in_srgb,var(--error)_30%,transparent)] bg-[color-mix(in_srgb,var(--error)_12%,transparent)] text-[var(--error)] w-full text-[11px] text-center font-medium whitespace-normal break-words leading-relaxed">
             {feedback}
           </div>
         )}

@@ -48,7 +48,7 @@ export function FirewallPage() {
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
 
   const [tab, setTab] = useState<FwTab>('rules');
-  const [selectedNodeUuid, setSelectedNodeUuid] = useState<string>('');
+  const [selectedNodeUuid, setSelectedNodeUuid] = useState<string>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'inbound' | 'manual'>('all');
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<ManualRuleDraft>(EMPTY_RULE);
@@ -64,7 +64,8 @@ export function FirewallPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
-  const activeNodeUuid = selectedNodeUuid || servers[0]?.uuid || null;
+  const activeNodeUuid =
+    selectedNodeUuid !== 'all' ? selectedNodeUuid : (servers[0]?.uuid ?? null);
   const fwQuery = useFirewallNode(activeNodeUuid);
   const sshQuery = useSshAccessState();
 
@@ -90,8 +91,9 @@ export function FirewallPage() {
     () => servers.find((s) => s.uuid === activeNodeUuid) ?? null,
     [servers, activeNodeUuid],
   );
+  const serverNameMap = useMemo(() => new Map(servers.map((s) => [s.uuid, s.name])), [servers]);
 
-  // Strict Red Line: NEVER show SSH rules in Tab 1 (filter out SSH priority-1 / ssh-comment rules defensively)
+  // Strict Red Line: NEVER show SSH rules in Tab 1
   const rules = useMemo(() => {
     const raw = fwQuery.data?.rules ?? [];
     const sshPortStr = String(activeServer?.ssh_port ?? 22);
@@ -148,6 +150,20 @@ export function FirewallPage() {
       });
       setRuleModalOpen(false);
       setNotice('手动防火墙规则已保存并同步下发');
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleToggleRuleEnabled = async (r: FirewallRuleItem, next: boolean) => {
+    if (!activeNodeUuid || r.origin === 'inbound') return;
+    setErrorState(null);
+    try {
+      await upsertRuleMutation.mutateAsync({
+        ...r,
+        node_uuid: activeNodeUuid,
+        enabled: next,
+      });
     } catch (err) {
       setErrorState(err);
     }
@@ -281,18 +297,20 @@ export function FirewallPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold">端口与入站规则（不含 SSH 规则 · 非 root nftables）</h2>
-              <p className="text-[var(--muted-foreground)] mt-0.5">
-                入站管理开启「同时放行该端口」的规则实时同步至此（含落地白名单自动追加的 [deny-others]）
+              <h2 className="text-sm font-semibold">
+                主机防火墙规则（入站放行自动同步 · nftables 非 root）
+              </h2>
+              <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+                入站管理中开启「同时放行该端口」的规则会自动同步至此；每次应用带 6 秒防失联自动回滚看门狗
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <select
-                value={activeNodeUuid ?? ''}
+                value={selectedNodeUuid}
                 onChange={(e) => setSelectedNodeUuid(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)]"
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
               >
-                {servers.length === 0 && <option value="">暂无节点</option>}
+                <option value="all">全部节点</option>
                 {servers.map((s) => (
                   <option key={s.uuid} value={s.uuid}>
                     {s.name}
@@ -302,7 +320,7 @@ export function FirewallPage() {
               <select
                 value={originFilter}
                 onChange={(e) => setOriginFilter(e.target.value as 'all' | 'inbound' | 'manual')}
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)]"
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="all">全部来源</option>
                 <option value="inbound">仅入站联动</option>
@@ -315,15 +333,15 @@ export function FirewallPage() {
                   setRuleDraft(EMPTY_RULE);
                   setRuleModalOpen(true);
                 }}
-                className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+                className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition disabled:opacity-50"
               >
-                + 新建手动规则
+                + 新建防火墙规则
               </button>
             </div>
           </div>
 
-          {/* Policy Guardrails Strip */}
-          <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3">
+          {/* Host Policy Switches & Guardrails Strip (All 3 Switches) */}
+          <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-4">
               <div className="flex items-center gap-2">
                 <Switch
@@ -334,7 +352,10 @@ export function FirewallPage() {
                   ariaLabel="默认拒绝入站"
                 />
                 <span>
-                  默认拒绝入站 <code className="font-mono text-[11px] text-[var(--muted-foreground)]">(default_deny 双栈联锁)</code>
+                  默认拒绝入站{' '}
+                  <code className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                    (default_deny)
+                  </code>
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -346,15 +367,31 @@ export function FirewallPage() {
                   ariaLabel="禁 Ping"
                 />
                 <span>
-                  禁 Ping <code className="font-mono text-[11px] text-[var(--muted-foreground)]">(block_ping)</code>
+                  禁 Ping{' '}
+                  <code className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                    (block_ping)
+                  </code>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch
+                  checked={Boolean(policy.protection_enabled)}
+                  onChange={(next) => void handleTogglePolicy({ protection_enabled: next })}
+                  ariaLabel="单 IP 并发动态防护"
+                />
+                <span>
+                  单 IP 并发动态防护{' '}
+                  <code className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                    (nftables -200)
+                  </code>
                 </span>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <Pill variant="success">🛡️ 6s 防失联回滚</Pill>
-              <Pill variant="muted" className="font-mono">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="px-2 py-0.5 rounded-full pill-success">🛡️ 6s 防失联回滚</span>
+              <span className="px-2 py-0.5 rounded-full pill-muted font-mono">
                 CAP_NET_ADMIN · 零 root
-              </Pill>
+              </span>
             </div>
           </div>
 
@@ -363,39 +400,59 @@ export function FirewallPage() {
           ) : rules.length === 0 ? (
             <EmptyState
               title="当前节点暂无常规端口规则"
-              description="开启入站防火墙联动或点击「+ 新建手动规则」添加规则（SSH 规则请切换至 Tab 2 管理）"
+              description="开启入站防火墙联动或点击「+ 新建防火墙规则」添加规则（SSH 规则请切换至 Tab 2 管理）"
             />
           ) : (
             <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[780px]">
+                <table className="w-full text-xs text-left border-collapse min-w-[820px]">
                   <thead>
                     <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
                       <th className="py-3 px-4 font-medium">优先级</th>
+                      <th className="py-3 px-4 font-medium">状态</th>
                       <th className="py-3 px-4 font-medium">来源</th>
+                      <th className="py-3 px-4 font-medium">所属节点</th>
                       <th className="py-3 px-4 font-medium">动作</th>
                       <th className="py-3 px-4 font-medium">协议 · 端口 · 栈</th>
-                      <th className="py-3 px-4 font-medium">源 IP 与说明</th>
+                      <th className="py-3 px-4 font-medium">源 IP 范围 &amp; 规则说明</th>
                       <th className="py-3 px-4 font-medium text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--card-border)]">
                     {rules.map((r) => {
                       const isDenyOthers = r.comment.includes('[deny-others]');
+                      const nodeName =
+                        serverNameMap.get(r.node_uuid) ||
+                        activeServer?.name ||
+                        r.node_uuid;
                       return (
-                        <tr key={r.id} className="hover:bg-[var(--content)]">
-                          <td className="py-3 px-4 font-mono tabular-nums">{r.priority}</td>
+                        <tr
+                          key={r.id}
+                          className={`hover:bg-[var(--content)] transition ${r.enabled ? '' : 'opacity-60'}`}
+                        >
+                          <td className="py-3 px-4 font-mono tabular-nums text-[var(--muted-foreground)]">
+                            #{r.priority}
+                          </td>
+                          <td className="py-3 px-4">
+                            <Switch
+                              checked={r.enabled}
+                              disabled={r.origin === 'inbound'}
+                              onChange={(next) => void handleToggleRuleEnabled(r, next)}
+                              ariaLabel={`切换规则 #${r.priority}`}
+                            />
+                          </td>
                           <td className="py-3 px-4">
                             <Pill variant={r.origin === 'inbound' ? 'primary' : 'muted'}>
                               {r.origin === 'inbound' ? '🔗 入站联动' : r.origin}
                             </Pill>
                           </td>
+                          <td className="py-3 px-4 font-medium whitespace-nowrap">{nodeName}</td>
                           <td className="py-3 px-4">
                             <Pill variant={r.action === 'allow' ? 'success' : 'error'}>
                               {r.action.toUpperCase()}
                             </Pill>
                           </td>
-                          <td className="py-3 px-4 font-mono">
+                          <td className="py-3 px-4 font-mono whitespace-nowrap">
                             {r.protocol.toUpperCase()} :{r.port} · IP{r.stack}
                           </td>
                           <td className="py-3 px-4">
@@ -425,7 +482,7 @@ export function FirewallPage() {
                                 <button
                                   type="button"
                                   onClick={() => openEditRule(r)}
-                                  className="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--primary)]"
+                                  className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
                                 >
                                   编辑
                                 </button>
@@ -435,7 +492,7 @@ export function FirewallPage() {
                                     activeNodeUuid &&
                                     deleteRuleMutation.mutate({ node_uuid: activeNodeUuid, id: r.id })
                                   }
-                                  className="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--error)]"
+                                  className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
                                 >
                                   删除
                                 </button>
@@ -450,22 +507,35 @@ export function FirewallPage() {
               </div>
             </div>
           )}
+
+          {/* Bottom 2-Item Info Strip (1:1 Prototype L1554-1557) */}
+          <div className="px-4 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+            <span>
+              🔗 <strong>入站自动联动</strong>：在「入站管理」开关、改端口或改中转白名单时，本表规则实时同步增删（含落地{' '}
+              <code className="font-mono">[deny-others]</code> 兜底）
+            </span>
+            <span>
+              🔒 <strong>SSH 规则独立隔离</strong>：本页不展示 SSH 端口配置，请在「SSH 开放规则」标签页单独管控与开关
+            </span>
+          </div>
         </div>
       )}
 
       {/* TAB 2: SSH Open Rules */}
       {tab === 'ssh' && (
         <div className="space-y-4">
-          {/* Global Trusted IP Whitelist with ≥1 anti-lockout guard */}
           <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold">全局 SSH 登记可信 IP 白名单</h3>
                 <p className="text-[var(--muted-foreground)] mt-0.5">
-                  开启某机 SSH 收紧后，底层自动生成 Priority=1 规则放行以下可信 IP + 动态集合 @ssh_temp4/@ssh_temp6
+                  所有节点的 SSH 端口默认仅放行下方已登记 IP/CIDR（自动写入{' '}
+                  <code className="font-mono">Priority=1</code> 防火墙规则），其余公网流量一律拒绝
                 </p>
               </div>
-              <Pill variant="success">防锁死校验：启用收紧时至少保留 1 条</Pill>
+              <span className="px-2.5 py-0.5 rounded-full pill-success">
+                防锁死校验：至少保留 1 条
+              </span>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -500,33 +570,53 @@ export function FirewallPage() {
                 value={newCidr}
                 onChange={(e) => setNewCidr(e.target.value)}
                 placeholder="IP 或 CIDR（如 203.0.113.5/32）"
-                className="w-56 px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                className="w-52 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
               />
               <input
                 type="text"
                 value={newNote}
                 onChange={(e) => setNewNote(e.target.value)}
-                placeholder="备注（如 家庭宽带 / 跳板机）"
-                className="flex-1 min-w-[160px] px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAddWhitelist();
+                  }
+                }}
+                placeholder="备注（如：公司出口）"
+                className="flex-1 min-w-[160px] px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               />
               <button
                 type="button"
                 disabled={addSshWlMutation.isPending || !newCidr.trim()}
                 onClick={() => void handleAddWhitelist()}
-                className="px-3.5 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+                className="px-3.5 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 disabled:opacity-50"
               >
                 + 添加登记 IP
               </button>
             </div>
           </div>
 
-          {/* Per-Server Explicit ssh_whitelist_enabled (Default OFF) + Manual ssh_port + Temp Open/Close */}
           <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border)]">
-              <div className="text-sm font-semibold">各服务器 SSH 收紧开关、端口与临时放行</div>
-              <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                新部署探针默认 <strong>ssh_whitelist_enabled = OFF</strong>（防部署即失联），确认白名单后按需手动开启
+            <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-semibold">各服务器 SSH 收紧开关、端口与临时放行状态</div>
+                <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                  ⚠️ <strong>防失联保护</strong>：刚部署探针的服务器默认<strong>关闭</strong>
+                  「仅登记 IP 收紧」开关（不封 SSH 端口）；确认白名单无误后再手动开启，开启后支持 CF 2FA 临时开门
+                </div>
               </div>
+              <button
+                type="button"
+                disabled={servers.length === 0}
+                onClick={() => {
+                  const preferred =
+                    servers.find((s) => s.ssh_whitelist_enabled)?.uuid ?? servers[0]?.uuid ?? null;
+                  if (preferred) setTempOpenNode(preferred);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium hover:opacity-85 disabled:opacity-50"
+              >
+                🔑 测试 CF 2FA 临时敲门
+              </button>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse min-w-[740px]">
@@ -535,14 +625,17 @@ export function FirewallPage() {
                     <th className="py-3 px-4 font-medium">服务器</th>
                     <th className="py-3 px-4 font-medium">启用 SSH 收紧（默认关）</th>
                     <th className="py-3 px-4 font-medium">SSH 端口（手动登记）</th>
-                    <th className="py-3 px-4 font-medium">临时放行状态</th>
+                    <th className="py-3 px-4 font-medium">当前放行状态</th>
                     <th className="py-3 px-4 font-medium text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--card-border)]">
                   {servers.map((srv) => {
                     const activeGrant = tempGrants.find(
-                      (g) => g.node_uuid === srv.uuid && !g.revoked_at && Date.parse(g.expires_at) > Date.now(),
+                      (g) =>
+                        g.node_uuid === srv.uuid &&
+                        !g.revoked_at &&
+                        Date.parse(g.expires_at) > Date.now(),
                     );
                     const portVal = sshPortEdits[srv.uuid] ?? srv.ssh_port ?? 22;
                     return (
@@ -573,7 +666,7 @@ export function FirewallPage() {
                                   [srv.uuid]: Number(e.target.value),
                                 }))
                               }
-                              className="w-20 px-2 py-1 rounded bg-[var(--content)] border border-[var(--border)] font-mono"
+                              className="w-20 px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                             />
                             {portVal !== srv.ssh_port && (
                               <button
@@ -609,7 +702,10 @@ export function FirewallPage() {
                             onClick={() =>
                               sshTempMutation.mutate(
                                 { node_uuid: srv.uuid, action: 'close' },
-                                { onSuccess: () => setNotice(`已立即关闭「${srv.name}」的临时 SSH 放行`) },
+                                {
+                                  onSuccess: () =>
+                                    setNotice(`已立即关闭「${srv.name}」的临时 SSH 放行`),
+                                },
                               )
                             }
                             className="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--error)]"
@@ -635,7 +731,7 @@ export function FirewallPage() {
         subtitle="应用时自动触发 6 秒防失联看门狗，断连自动回滚"
         onClose={() => setRuleModalOpen(false)}
         footer={
-          <>
+          <div className="w-full flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setRuleModalOpen(false)}
@@ -651,7 +747,7 @@ export function FirewallPage() {
             >
               保存并下发
             </button>
-          </>
+          </div>
         }
       >
         <div className="space-y-3">
@@ -663,7 +759,7 @@ export function FirewallPage() {
                 onChange={(e) =>
                   setRuleDraft({ ...ruleDraft, action: e.target.value as 'allow' | 'deny' })
                 }
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="allow">ALLOW (放行)</option>
                 <option value="deny">DENY (拒绝)</option>
@@ -676,7 +772,7 @@ export function FirewallPage() {
                 onChange={(e) =>
                   setRuleDraft({ ...ruleDraft, protocol: e.target.value as 'tcp' | 'udp' })
                 }
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="tcp">TCP</option>
                 <option value="udp">UDP</option>
@@ -689,7 +785,7 @@ export function FirewallPage() {
                 value={ruleDraft.port}
                 onChange={(e) => setRuleDraft({ ...ruleDraft, port: e.target.value })}
                 placeholder="443 或 8000-8080"
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
               />
             </label>
             <label className="space-y-1">
@@ -699,7 +795,7 @@ export function FirewallPage() {
                 onChange={(e) =>
                   setRuleDraft({ ...ruleDraft, stack: e.target.value as 'v4' | 'v6' })
                 }
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="v4">IPv4</option>
                 <option value="v6">IPv6</option>
@@ -713,7 +809,7 @@ export function FirewallPage() {
               value={ruleDraft.source}
               onChange={(e) => setRuleDraft({ ...ruleDraft, source: e.target.value })}
               placeholder="203.0.113.0/24"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>
           <div className="grid grid-cols-2 gap-3">
@@ -725,7 +821,7 @@ export function FirewallPage() {
                 max={9999}
                 value={ruleDraft.priority}
                 onChange={(e) => setRuleDraft({ ...ruleDraft, priority: Number(e.target.value) })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
               />
             </label>
             <label className="space-y-1">
@@ -734,7 +830,7 @@ export function FirewallPage() {
                 type="text"
                 value={ruleDraft.comment}
                 onChange={(e) => setRuleDraft({ ...ruleDraft, comment: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               />
             </label>
           </div>
@@ -749,7 +845,7 @@ export function FirewallPage() {
         subtitle="Agent 直接写入 Linux nftables 带原生 timeout 的动态 Set，到点内核自动关门"
         onClose={() => setTempOpenNode(null)}
         footer={
-          <>
+          <div className="w-full flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setTempOpenNode(null)}
@@ -765,16 +861,30 @@ export function FirewallPage() {
             >
               立即临时放行
             </button>
-          </>
+          </div>
         }
       >
         <div className="space-y-3">
+          <label className="block space-y-1">
+            <span className="text-[var(--muted-foreground)]">目标节点</span>
+            <select
+              value={tempOpenNode ?? ''}
+              onChange={(e) => setTempOpenNode(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+            >
+              {servers.map((s) => (
+                <option key={s.uuid} value={s.uuid}>
+                  {s.name} (:{s.ssh_port || 22})
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="block space-y-1">
             <span className="text-[var(--muted-foreground)]">放行范围</span>
             <select
               value={tempScope}
               onChange={(e) => setTempScope(e.target.value as 'my_ip' | 'all')}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="my_ip">仅当前来源公网 IP（推荐）</option>
               <option value="all">全公网 0.0.0.0/0（临时）</option>
@@ -785,7 +895,7 @@ export function FirewallPage() {
             <select
               value={tempTtlSec}
               onChange={(e) => setTempTtlSec(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value={900}>15 分钟</option>
               <option value={1800}>30 分钟（默认）</option>

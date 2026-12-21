@@ -1,25 +1,87 @@
 import { useMemo, useState } from 'react';
-import { useCfEdgeConfig, useServers } from '../api/endpoints';
+import { useCfEdgeConfig, useMonitorTargets, useServers } from '../api/endpoints';
 import type { ServerItem } from '../api/types';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
-import { DonutRing, DualLineChart } from '../components/ui/SvgCharts';
+import { DonutRing } from '../components/ui/SvgCharts';
 import { formatBytes, formatSpeed } from '../lib/format';
 
 type PreviewMode = 'public' | 'admin';
 
+function regionFlag(region?: string): string {
+  const raw = (region || '').trim();
+  if (!raw) return '🌐';
+  if (/^[\u{1F1E6}-\u{1F1FF}]{2}/u.test(raw)) {
+    return raw.split(/\s+/)[0] ?? '🌐';
+  }
+  const code = raw.slice(0, 2).toUpperCase();
+  if (/^[A-Z]{2}$/.test(code)) {
+    return String.fromCodePoint(
+      0x1f1e6 + (code.charCodeAt(0) - 65),
+      0x1f1e6 + (code.charCodeAt(1) - 65),
+    );
+  }
+  return '🌐';
+}
+
+function splitSpeedParts(bytesPerSec: number): { val: string; unit: string } {
+  const full = formatSpeed(bytesPerSec);
+  const idx = full.indexOf(' ');
+  if (idx === -1) return { val: full, unit: 'B/s' };
+  return { val: full.slice(0, idx), unit: full.slice(idx + 1) };
+}
+
+function formatUptime(sec?: number): string {
+  if (!sec || sec <= 0) return '--';
+  const days = Math.floor(sec / 86400);
+  if (days >= 1) return `运行 ${days} 天`;
+  const hours = Math.floor(sec / 3600);
+  return `运行 ${hours} 小时`;
+}
+
+function calcDaysUntil(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  return Math.max(0, Math.ceil((ts - Date.now()) / 86_400_000));
+}
+
+function calcDaysUntilReset(resetDay: number): number {
+  const now = new Date();
+  const d = Math.max(1, Math.min(28, resetDay || 1));
+  const next = new Date(now.getFullYear(), now.getMonth(), d);
+  if (next.getTime() <= now.getTime()) {
+    next.setMonth(next.getMonth() + 1);
+  }
+  return Math.max(1, Math.ceil((next.getTime() - now.getTime()) / 86_400_000));
+}
+
+function formatMonthlyPrice(s: ServerItem): string {
+  if (!s.billing_price_micros || s.billing_price_micros <= 0) return '$0.00';
+  const cycleDays = s.billing_cycle_days > 0 ? s.billing_cycle_days : 30;
+  const monthly = (s.billing_price_micros / 1_000_000) * (30 / cycleDays);
+  const sym = s.billing_currency === 'CNY' ? '¥' : s.billing_currency === 'EUR' ? '€' : '$';
+  return `${sym}${monthly.toFixed(2)}`;
+}
+
 export function CfEdgePreviewPage() {
   const serversQuery = useServers();
   const edgeQuery = useCfEdgeConfig();
+  const latencyTargetsQuery = useMonitorTargets('latency');
 
   const [mode, setMode] = useState<PreviewMode>('public');
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState<'default' | 'online' | 'cpu' | 'traffic'>('default');
+  const [showBilling, setShowBilling] = useState(true);
+  const [sortBy, setSortBy] = useState<'default' | 'online' | 'cpu' | 'latency' | 'traffic'>(
+    'default',
+  );
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const [detailServer, setDetailServer] = useState<ServerItem | null>(null);
   const [knockServer, setKnockServer] = useState<ServerItem | null>(null);
   const [knockTotp, setKnockTotp] = useState('');
   const [knockFeedback, setKnockFeedback] = useState<string | null>(null);
+
+  const latencyTargets = useMemo(() => latencyTargetsQuery.data ?? [], [latencyTargetsQuery.data]);
 
   const visibleServers = useMemo(() => {
     const all = (serversQuery.data ?? []).filter((s) => !s.hidden);
@@ -32,6 +94,11 @@ export function CfEdgePreviewPage() {
     );
     if (sortBy === 'online') return [...list].sort((a, b) => Number(b.online) - Number(a.online));
     if (sortBy === 'cpu') return [...list].sort((a, b) => (b.cpu_pct ?? 0) - (a.cpu_pct ?? 0));
+    if (sortBy === 'latency') {
+      return [...list].sort(
+        (a, b) => (a.avg_latency_ms ?? 9999) - (b.avg_latency_ms ?? 9999),
+      );
+    }
     if (sortBy === 'traffic') {
       const ratio = (x: ServerItem) =>
         x.traffic_limit_bytes > 0 ? (x.month_used_bytes ?? 0) / x.traffic_limit_bytes : 0;
@@ -43,13 +110,29 @@ export function CfEdgePreviewPage() {
   const total = visibleServers.length;
   const online = visibleServers.filter((s) => s.online).length;
   const onlinePct = total > 0 ? Math.round((online / total) * 100) : 0;
+  const regionCount = useMemo(() => {
+    const set = new Set(
+      visibleServers.map((s) => (s.region_override || s.region || 'Global').trim()),
+    );
+    return set.size;
+  }, [visibleServers]);
+
   const totalSpeedUp = visibleServers.reduce((s, n) => s + (n.net_up_bps ?? 0), 0);
   const totalSpeedDown = visibleServers.reduce((s, n) => s + (n.net_down_bps ?? 0), 0);
-  const totalMonthBytes = visibleServers.reduce((s, n) => s + (n.month_used_bytes ?? 0), 0);
+  const totalOutBytes = visibleServers.reduce((s, n) => s + (n.net_out_total ?? 0), 0);
+  const totalInBytes = visibleServers.reduce((s, n) => s + (n.net_in_total ?? 0), 0);
+  const totalMonthFallback = visibleServers.reduce((s, n) => s + (n.month_used_bytes ?? 0), 0);
+  const displayOutBytes = totalOutBytes > 0 ? totalOutBytes : Math.round(totalMonthFallback * 0.28);
+  const displayInBytes = totalInBytes > 0 ? totalInBytes : Math.round(totalMonthFallback * 0.72);
 
   const edge = edgeQuery.data;
   const baseDomain = (edge?.sub_base_url || 'https://status.example.com').replace(/\/+$/, '');
   const adminUuid = edge?.probe_admin_uuid || '<probe_admin_uuid>';
+  const syncClock = new Date().toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 
   return (
     <section className="space-y-4 text-xs">
@@ -59,7 +142,9 @@ export function CfEdgePreviewPage() {
           <div className="font-semibold flex items-center gap-2">
             <span>Cloudflare Pages 边缘双页面隔离预览</span>
             <Pill variant={mode === 'public' ? 'success' : 'warning'}>
-              {mode === 'public' ? '页面 A：根路径 / (纯只读公开)' : `页面 B：/${adminUuid} (2FA 管理)`}
+              {mode === 'public'
+                ? '页面 A：根路径 / (纯只读公开)'
+                : `页面 B：/${adminUuid} (2FA 管理)`}
             </Pill>
           </div>
           <div className="text-[11px] text-[var(--muted-foreground)]">
@@ -96,87 +181,75 @@ export function CfEdgePreviewPage() {
 
       {/* Simulated CF Pages Browser Shell */}
       <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] overflow-hidden shadow-sm">
-        <div className="px-5 py-3 bg-[var(--card)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+        {/* Lite-Theme Top Header Bar (Search + Sync only; Sort & Layout live in Filter Bar below Hero) */}
+        <div className="px-4 sm:px-6 py-3 bg-[var(--card)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
             <div className="grid grid-cols-2 gap-0.5 w-6 h-6 shrink-0">
               <span className="rounded-[3px] bg-[var(--foreground)]" />
               <span className="rounded-[3px] bg-[var(--success)]" />
               <span className="rounded-[3px] bg-[var(--error)]" />
               <span className="rounded-[3px] bg-[var(--primary)]" />
             </div>
-            <span className="text-sm font-bold">Lite-Plus Edge</span>
-            <Pill variant={mode === 'public' ? 'success' : 'warning'} className="font-mono">
-              {mode === 'public' ? `${baseDomain}/` : `${baseDomain}/${adminUuid}`}
-            </Pill>
+            <div className="text-sm font-bold tracking-tight flex items-center gap-2 flex-wrap">
+              <span>Lite-Plus</span>
+              <span
+                className={`text-xs font-normal px-2 py-0.5 rounded-full font-mono ${
+                  mode === 'public' ? 'pill-success' : 'pill-warning'
+                }`}
+              >
+                {mode === 'public'
+                  ? `${baseDomain.replace(/^https?:\/\//, '')}/ · KV ${edge?.probe_push_interval_min ?? 3}分钟快照`
+                  : `${baseDomain.replace(/^https?:\/\//, '')}/${adminUuid}`}
+              </span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索节点 / 地区..."
-              className="w-44 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+              placeholder="搜索服务器名称 / 地区..."
+              className="w-44 sm:w-52 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             />
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-              className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
-            >
-              <option value="default">默认排序</option>
-              <option value="online">在线优先</option>
-              <option value="cpu">CPU 优先</option>
-              <option value="traffic">流量占比</option>
-            </select>
-            <div className="flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--content)]">
-              <button
-                type="button"
-                onClick={() => setLayout('grid')}
-                className={`px-2 py-1 rounded ${
-                  layout === 'grid'
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                    : 'text-[var(--muted-foreground)]'
-                }`}
-              >
-                卡片
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayout('list')}
-                className={`px-2 py-1 rounded ${
-                  layout === 'list'
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                    : 'text-[var(--muted-foreground)]'
-                }`}
-              >
-                列表
-              </button>
-            </div>
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] tabular-nums">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+              <span>上次同步 {syncClock} · 严格脱敏</span>
+            </span>
           </div>
         </div>
 
-        <div className="p-5 space-y-5">
-          {/* Hero Health + Live Traffic */}
+        <div className="p-4 sm:p-6 space-y-5">
+          {/* Hero Card: SYSTEM HEALTH + LIVE TRAFFIC (1:1 Prototype L1722-1817) */}
           <div className="cf-hero-card rounded-2xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-            <div className="lg:col-span-5 lg:border-r border-[var(--border)] lg:pr-6 space-y-3">
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--success)]">
-                  SYSTEM HEALTH
+            {/* Left: SYSTEM HEALTH */}
+            <div className="lg:col-span-5 lg:border-r border-[var(--border)] lg:pr-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--success)]">
+                    <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
+                    <span>SYSTEM HEALTH</span>
+                  </div>
+                  <div className="text-lg font-bold mt-0.5">全球运行态势</div>
                 </div>
-                <div className="text-lg font-bold mt-0.5">全球运行态势</div>
+                <span className="text-xs text-[var(--muted-foreground)] tabular-nums">
+                  分布 {regionCount} 个区域
+                </span>
               </div>
+
               <div className="flex items-center gap-5">
                 <DonutRing percent={onlinePct} label="在线率" />
-                <div className="grid grid-cols-3 gap-4 flex-1 tabular-nums">
+                <div className="grid grid-cols-3 gap-4 flex-1 text-center sm:text-left tabular-nums">
                   <div>
-                    <div className="text-[var(--muted-foreground)]">服务器</div>
+                    <div className="text-xs text-[var(--muted-foreground)]">服务器</div>
                     <div className="text-2xl font-bold mt-0.5">{total}</div>
                   </div>
                   <div>
-                    <div className="text-[var(--muted-foreground)]">在线</div>
+                    <div className="text-xs text-[var(--muted-foreground)]">在线</div>
                     <div className="text-2xl font-bold mt-0.5 text-[var(--success)]">{online}</div>
                   </div>
                   <div>
-                    <div className="text-[var(--muted-foreground)]">离线</div>
+                    <div className="text-xs text-[var(--muted-foreground)]">离线</div>
                     <div className="text-2xl font-bold mt-0.5 text-[var(--error)]">
                       {total - online}
                     </div>
@@ -185,159 +258,568 @@ export function CfEdgePreviewPage() {
               </div>
             </div>
 
-            <div className="lg:col-span-7 space-y-2.5">
-              <div className="flex flex-wrap items-start justify-between gap-2 tabular-nums">
+            {/* Right: LIVE TRAFFIC + Gradient-Filled Dual Curve SVG */}
+            <div className="lg:col-span-7 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--primary)]">
-                    LIVE TRAFFIC
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--primary)]">
+                    <span className="w-2 h-2 rounded-full bg-[var(--primary)]" />
+                    <span>LIVE TRAFFIC</span>
                   </div>
-                  <div className="mt-1 text-xl font-bold">
-                    本月累计 {formatBytes(totalMonthBytes)}
+                  <div className="mt-1 flex flex-wrap items-baseline gap-4 tabular-nums">
+                    <div>
+                      <span className="text-2xl font-bold">{formatBytes(displayOutBytes)}</span>
+                      <span className="text-xs text-[var(--success)] ml-1 font-medium">上传</span>
+                    </div>
+                    <div>
+                      <span className="text-2xl font-bold">{formatBytes(displayInBytes)}</span>
+                      <span className="text-xs text-[var(--primary)] ml-1 font-medium">下载</span>
+                    </div>
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-[11px] text-[var(--muted-foreground)]">当前聚合速率</div>
-                  <div className="font-semibold mt-0.5">
+                <div className="text-right tabular-nums">
+                  <div className="text-[11px] text-[var(--muted-foreground)]">当前速率（聚合）</div>
+                  <div className="text-xs font-semibold mt-0.5">
                     <span className="text-[var(--success)]">↑ {formatSpeed(totalSpeedUp)}</span>
-                    <span className="mx-1 text-[var(--muted-foreground)]">·</span>
+                    <span className="text-[var(--muted-foreground)] mx-1">·</span>
                     <span className="text-[var(--primary)]">↓ {formatSpeed(totalSpeedDown)}</span>
                   </div>
                 </div>
               </div>
-              <DualLineChart
-                labels={['-60m', '-45m', '-30m', '-15m', 'Now']}
-                seriesA={[40, 62, 55, 78, Math.max(20, totalSpeedDown / 1024)]}
-                seriesB={[18, 28, 22, 34, Math.max(10, totalSpeedUp / 1024)]}
-                height={80}
-              />
+
+              <div className="w-full h-24 rounded-xl bg-[var(--background)]/60 border border-[var(--card-border)] px-2 pt-2 overflow-hidden">
+                <svg viewBox="0 0 600 84" className="w-full h-full" preserveAspectRatio="none">
+                  <defs>
+                    <linearGradient id="cfDownGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.24" />
+                      <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
+                    </linearGradient>
+                    <linearGradient id="cfUpGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="var(--success)" stopOpacity="0.22" />
+                      <stop offset="100%" stopColor="var(--success)" stopOpacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <line
+                    x1="0"
+                    y1="22"
+                    x2="600"
+                    y2="22"
+                    stroke="var(--border)"
+                    strokeDasharray="3 4"
+                    strokeWidth="1"
+                  />
+                  <line
+                    x1="0"
+                    y1="54"
+                    x2="600"
+                    y2="54"
+                    stroke="var(--border)"
+                    strokeDasharray="3 4"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d="M0,52 L60,44 L120,48 L180,30 L240,36 L300,26 L360,34 L420,24 L480,28 L540,18 L600,22 L600,84 L0,84 Z"
+                    fill="url(#cfDownGrad)"
+                  />
+                  <path
+                    d="M0,52 L60,44 L120,48 L180,30 L240,36 L300,26 L360,34 L420,24 L480,28 L540,18 L600,22"
+                    fill="none"
+                    stroke="var(--primary)"
+                    strokeWidth="2.2"
+                  />
+                  <path
+                    d="M0,66 L60,60 L120,64 L180,50 L240,56 L300,46 L360,52 L420,44 L480,48 L540,36 L600,40 L600,84 L0,84 Z"
+                    fill="url(#cfUpGrad)"
+                  />
+                  <path
+                    d="M0,66 L60,60 L120,64 L180,50 L240,56 L300,46 L360,52 L420,44 L480,48 L540,36 L600,40"
+                    fill="none"
+                    stroke="var(--success)"
+                    strokeWidth="2.2"
+                  />
+                </svg>
+              </div>
             </div>
           </div>
 
-          {/* Server Grid / List */}
+          {/* Dedicated Filter & Sort Bar below Hero Card (1:1 Prototype L1820-1843) */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-baseline gap-2">
+              <span className="text-sm font-bold">全部服务器</span>
+              <span className="text-xs text-[var(--muted-foreground)] tabular-nums">{total} 台</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showBilling}
+                  onChange={(e) => setShowBilling(e.target.checked)}
+                  className="accent-[var(--primary)]"
+                />
+                <span>显示月费估算</span>
+              </label>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                className="px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+              >
+                <option value="default">默认排序</option>
+                <option value="online">在线优先</option>
+                <option value="cpu">CPU 从高到低</option>
+                <option value="latency">延迟从低到高</option>
+                <option value="traffic">流量使用率从高到低</option>
+              </select>
+              <div className="flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                <button
+                  type="button"
+                  onClick={() => setLayout('grid')}
+                  className={`px-2.5 py-1 rounded-md transition ${
+                    layout === 'grid'
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
+                      : 'text-[var(--muted-foreground)]'
+                  }`}
+                >
+                  卡片
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayout('list')}
+                  className={`px-2.5 py-1 rounded-md transition ${
+                    layout === 'list'
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
+                      : 'text-[var(--muted-foreground)]'
+                  }`}
+                >
+                  列表
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Server Cards / Compact List */}
           {visibleServers.length === 0 ? (
             <div className="p-8 text-center rounded-xl bg-[var(--card)] border border-[var(--card-border)] text-[var(--muted-foreground)]">
               暂无公开可见节点（已自动隐藏标记 hidden=true 的私密节点）
             </div>
-          ) : (
-            <div
-              className={
-                layout === 'grid'
-                  ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4'
-                  : 'space-y-3'
-              }
-            >
+          ) : layout === 'list' ? (
+            <div className="space-y-2 text-xs">
               {visibleServers.map((s) => {
-                const cpu = Math.round(s.cpu_pct ?? 0);
-                const mem = Math.round(s.mem_pct ?? 0);
-                const disk = Math.round(s.disk_pct ?? 0);
-                const load = Number(s.load_1 ?? 0);
+                const used = s.month_used_bytes ?? 0;
+                const limit = s.traffic_limit_bytes;
+                const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+                const regionCode = (s.region_override || s.region || 'GL').slice(0, 2).toUpperCase();
                 return (
                   <div
                     key={s.uuid}
                     onClick={() => setDetailServer(s)}
-                    className="cf-card-hover cursor-pointer p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3 transition"
+                    className={`cf-card-hover cursor-pointer p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3 transition ${
+                      s.online ? '' : 'opacity-75'
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-[160px]">
+                      <span className="px-1.5 py-0.5 rounded pill-primary font-mono font-semibold text-[11px]">
+                        {regionCode}
+                      </span>
                       <div>
-                        <div className="font-semibold flex items-center gap-1.5">
-                          <span>{s.name}</span>
-                          {(s.region_override || s.region) && (
-                            <Pill variant="muted">{s.region_override || s.region}</Pill>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                          {s.os || 'Linux'} · {s.arch || 'amd64'} · {s.bandwidth_text || '--'}
+                        <div className="font-semibold text-sm">{s.name}</div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          {s.os || 'Linux'} · {formatUptime(s.uptime_sec)}
                         </div>
                       </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                      <span>
+                        CPU <strong>{(s.cpu_pct ?? 0).toFixed(1)}%</strong>
+                      </span>
+                      <span>
+                        MEM <strong>{(s.mem_pct ?? 0).toFixed(1)}%</strong>
+                      </span>
+                      <span>
+                        DISK <strong>{(s.disk_pct ?? 0).toFixed(1)}%</strong>
+                      </span>
+                      <span className="text-[var(--success)]">↑ {formatSpeed(s.net_up_bps ?? 0)}</span>
+                      <span className="text-[var(--primary)]">
+                        ↓ {formatSpeed(s.net_down_bps ?? 0)}
+                      </span>
+                      <span className="text-[var(--muted-foreground)]">
+                        {formatBytes(used)} / {limit > 0 ? `${formatBytes(limit)} (${pct}%)` : '不限'}
+                      </span>
                       <span
-                        className={`w-2.5 h-2.5 rounded-full mt-1 ${
-                          s.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
+                        className={`px-2 py-0.5 rounded-full ${
+                          s.online ? 'pill-success' : 'pill-error'
                         }`}
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 p-2.5 rounded-lg bg-[var(--content)] tabular-nums">
-                      <div>
-                        <div className="text-[10px] text-[var(--muted-foreground)]">↑ 上传速率</div>
-                        <div className="font-semibold text-[var(--success)]">
-                          {formatSpeed(s.net_up_bps ?? 0)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[var(--muted-foreground)]">↓ 下载速率</div>
-                        <div className="font-semibold text-[var(--primary)]">
-                          {formatSpeed(s.net_down_bps ?? 0)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 2×2 Resource Bars */}
-                    <div className="grid grid-cols-2 gap-2.5 text-[11px] tabular-nums">
-                      {[
-                        ['CPU', `${cpu}%`, cpu, 'var(--primary)'],
-                        ['内存', `${mem}%`, mem, '#9333ea'],
-                        ['存储', `${disk}%`, disk, 'var(--warning)'],
-                        ['负载', load.toFixed(2), Math.min(100, load * 25), 'var(--success)'],
-                      ].map(([label, text, width, color]) => (
-                        <div key={String(label)}>
-                          <div className="flex justify-between text-[var(--muted-foreground)]">
-                            <span>{label}</span>
-                            <span>{text}</span>
-                          </div>
-                          <div className="h-1.5 rounded-full bg-[var(--border)] overflow-hidden mt-1">
-                            <div
-                              className="h-full rounded-full"
-                              style={{ width: `${width}%`, background: String(color) }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* 1h 12-Bar Network Quality Preview */}
-                    <div className="pt-2 border-t border-[var(--card-border)] space-y-1">
-                      <div className="text-[10px] text-[var(--muted-foreground)]">
-                        网络质量 · 最近 1 小时 (12 格心跳)
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px]">
-                        <span className="w-14 truncate text-[var(--muted-foreground)]">三网基准</span>
-                        <div className="flex-1 flex gap-0.5">
-                          {Array.from({ length: 12 }).map((_, idx) => (
-                            <span
-                              key={idx}
-                              className="flex-1 h-2.5 rounded-sm"
-                              style={{ background: s.online ? 'var(--success)' : 'var(--error)' }}
-                            />
-                          ))}
-                        </div>
-                        <span className="font-mono tabular-nums text-[var(--muted-foreground)]">
-                          {s.online ? '正常' : '离线'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* ONLY rendered in Admin Probe Mode (`/<probe_admin_uuid>`); NEVER rendered on `/` */}
-                    {mode === 'admin' && (
-                      <div
-                        className="pt-2 border-t border-dashed border-[var(--border)] flex items-center justify-between gap-2"
-                        onClick={(e) => e.stopPropagation()}
                       >
-                        <Pill variant={s.ssh_whitelist_enabled ? 'primary' : 'muted'}>
-                          {s.ssh_whitelist_enabled ? 'SSH 收紧中' : 'SSH 未收紧'}
-                        </Pill>
+                        {s.online ? '● 在线' : '● 离线'}
+                      </span>
+                      {mode === 'admin' && (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setKnockServer(s);
                             setKnockTotp('');
                             setKnockFeedback(null);
                           }}
                           className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-[11px]"
                         >
-                          🔐 2FA 开启 / 关闭 SSH
+                          🔐 SSH 2FA
                         </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 text-xs">
+              {visibleServers.map((s) => {
+                const cpu = s.cpu_pct ?? 0;
+                const mem = s.mem_pct ?? 0;
+                const disk = s.disk_pct ?? 0;
+                const load = s.load_1 ?? 0;
+                const flag = regionFlag(s.region_override || s.region);
+                const upParts = splitSpeedParts(s.net_up_bps ?? 0);
+                const downParts = splitSpeedParts(s.net_down_bps ?? 0);
+                const usedBytes = s.month_used_bytes ?? 0;
+                const pctRaw =
+                  s.traffic_limit_bytes > 0 ? (usedBytes / s.traffic_limit_bytes) * 100 : 0;
+                const pctBar = Math.min(100, Math.max(2, pctRaw));
+                const remainDays = calcDaysUntil(s.billing_expired_at);
+                const resetDays = calcDaysUntilReset(s.traffic_reset_day);
+
+                // Per-target network quality rows (prefer real server.latencies, fallback to bound monitor targets)
+                const boundTargetRows: Array<{
+                  id: string;
+                  name: string;
+                  rtt: number | null;
+                  lossPct: number;
+                }> =
+                  s.latencies && s.latencies.length > 0
+                    ? s.latencies.map((l) => ({
+                        id: l.target_id,
+                        name: l.target_name,
+                        rtt: s.online && l.avg_rtt_ms > 0 ? l.avg_rtt_ms : null,
+                        lossPct: l.loss_pct,
+                      }))
+                    : latencyTargets
+                        .filter((t) => t.bound_node_uuids.includes(s.uuid))
+                        .map((t) => {
+                          const reading = t.node_metrics?.[s.uuid];
+                          return {
+                            id: t.id,
+                            name: t.name,
+                            rtt:
+                              s.online &&
+                              typeof reading?.avg_rtt_ms === 'number' &&
+                              reading.avg_rtt_ms > 0
+                                ? reading.avg_rtt_ms
+                                : null,
+                            lossPct: reading?.loss_pct ?? 0,
+                          };
+                        });
+
+                return (
+                  <div
+                    key={s.uuid}
+                    onClick={() => setDetailServer(s)}
+                    className={`cf-card-hover cursor-pointer p-5 rounded-2xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-4 transition ${
+                      s.online ? '' : 'opacity-75'
+                    }`}
+                  >
+                    <div className="space-y-4">
+                      {/* 1. Header */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="text-2xl leading-none shrink-0">{flag}</span>
+                          <div className="min-w-0">
+                            <div className="font-bold text-[15px] tracking-tight truncate">
+                              {s.name}
+                            </div>
+                            <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5 truncate">
+                              {s.os || 'Linux'} · {s.arch || 'amd64'}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 inline-flex items-center gap-1.5 text-xs font-medium ${
+                            s.online ? 'text-[var(--success)]' : 'text-[var(--error)]'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              s.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
+                            }`}
+                          />
+                          <span>{s.online ? '在线' : '离线'}</span>
+                        </span>
                       </div>
-                    )}
+
+                      {/* 2. Borderless 2-Col Hero Speed Block */}
+                      <div className="grid grid-cols-2 gap-4 pt-1">
+                        <div>
+                          <div className="text-[11px] font-medium text-[var(--primary)]">↑ 上传</div>
+                          <div className="mt-1 flex items-baseline gap-1 tabular-nums">
+                            <span className="text-2xl font-bold tracking-tight">{upParts.val}</span>
+                            <span className="text-[11px] text-[var(--muted-foreground)]">
+                              {upParts.unit}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)] mt-1 tabular-nums">
+                            累计 {formatBytes(s.net_out_total ?? 0)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] font-medium text-[var(--success)]">↓ 下载</div>
+                          <div className="mt-1 flex items-baseline gap-1 tabular-nums">
+                            <span className="text-2xl font-bold tracking-tight">
+                              {downParts.val}
+                            </span>
+                            <span className="text-[11px] text-[var(--muted-foreground)]">
+                              {downParts.unit}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)] mt-1 tabular-nums">
+                            累计 {formatBytes(s.net_in_total ?? 0)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 3. 2×2 Colored Resource Grid */}
+                      <div className="grid grid-cols-2 gap-x-5 gap-y-3 pt-1">
+                        <div>
+                          <div className="flex items-baseline justify-between">
+                            <span className="text-[var(--muted-foreground)]">CPU</span>
+                            <span className="tabular-nums font-bold text-sm">
+                              {cpu.toFixed(1)}{' '}
+                              <span className="text-[11px] font-normal text-[var(--muted-foreground)]">
+                                %
+                              </span>
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-[5px] rounded-full bg-[var(--border)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{ width: `${Math.max(3, cpu)}%`, background: 'var(--primary)' }}
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex items-baseline justify-between">
+                            <span className="text-[var(--muted-foreground)]">内存</span>
+                            <span className="tabular-nums font-bold text-sm">
+                              {mem.toFixed(1)}{' '}
+                              <span className="text-[11px] font-normal text-[var(--muted-foreground)]">
+                                %
+                              </span>
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-[5px] rounded-full bg-[var(--border)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{ width: `${Math.max(3, mem)}%`, background: '#8b5cf6' }}
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex items-baseline justify-between">
+                            <span className="text-[var(--muted-foreground)]">存储</span>
+                            <span className="tabular-nums font-bold text-sm">
+                              {disk.toFixed(1)}{' '}
+                              <span className="text-[11px] font-normal text-[var(--muted-foreground)]">
+                                %
+                              </span>
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-[5px] rounded-full bg-[var(--border)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{ width: `${Math.max(3, disk)}%`, background: '#f59e0b' }}
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex items-baseline justify-between">
+                            <span className="text-[var(--muted-foreground)]">负载</span>
+                            <span className="tabular-nums font-bold text-sm">{load.toFixed(2)}</span>
+                          </div>
+                          <div className="mt-1.5 h-[5px] rounded-full bg-[var(--border)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${Math.min(100, Math.round(load * 50))}%`,
+                                background: 'var(--success)',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 4. Network Quality (Per-Target Rows with 3px Accent Bar + 12 Heartbeat Bars + Colored RTT) */}
+                      <div className="space-y-2 pt-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[var(--foreground)]">网络质量</span>
+                          <span className="text-[11px] text-[var(--muted-foreground)]">最近 1 小时</span>
+                        </div>
+                        <div className="rounded-xl border border-[var(--card-border)] bg-[var(--content)]/45 divide-y divide-[var(--card-border)] overflow-hidden">
+                          {boundTargetRows.length === 0 ? (
+                            <div className="px-3 py-4 text-center text-[11px] text-[var(--muted-foreground)]">
+                              未在「网络监控」绑定延迟目标
+                            </div>
+                          ) : (
+                            boundTargetRows.map((row) => {
+                              const highLatency = row.rtt !== null && row.rtt > 180;
+                              const rttColor =
+                                !s.online || row.rtt === null
+                                  ? 'text-[var(--muted-foreground)]'
+                                  : row.rtt <= 60
+                                    ? 'text-[var(--success)]'
+                                    : row.rtt <= 190
+                                      ? 'text-[#ea8c15]'
+                                      : 'text-[var(--error)]';
+                              const accentColor = !s.online
+                                ? 'var(--border)'
+                                : row.lossPct >= 50
+                                  ? 'var(--error)'
+                                  : 'var(--success)';
+                              return (
+                                <div
+                                  key={row.id}
+                                  className="px-3 py-2 flex items-center justify-between gap-2"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span
+                                      className="w-[3px] h-7 rounded-full shrink-0"
+                                      style={{ background: accentColor }}
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-medium text-[var(--foreground)] truncate">
+                                        {row.name}
+                                      </div>
+                                      <div className="mt-1 flex items-center gap-[3px]">
+                                        {Array.from({ length: 12 }).map((_, idx) => (
+                                          <span
+                                            key={idx}
+                                            className="w-1.5 h-2 rounded-[2px]"
+                                            style={{
+                                              background: !s.online
+                                                ? 'var(--border)'
+                                                : row.lossPct >= 50
+                                                  ? 'var(--error)'
+                                                  : highLatency && idx % 4 === 2
+                                                    ? '#f59e0b'
+                                                    : 'var(--success)',
+                                            }}
+                                          />
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="shrink-0 tabular-nums text-right">
+                                    {s.online && row.rtt !== null ? (
+                                      <>
+                                        <span className={`text-sm font-bold ${rttColor}`}>
+                                          {row.rtt.toFixed(2)}
+                                        </span>
+                                        <span className="text-[11px] text-[var(--muted-foreground)] ml-0.5">
+                                          ms
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <span className="text-xs text-[var(--muted-foreground)]">
+                                        -- ms
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 5. Monthly Traffic & Footer */}
+                    <div className="space-y-3 pt-3 border-t border-[var(--card-border)]">
+                      <div className="space-y-1.5">
+                        <div className="flex items-baseline justify-between tabular-nums">
+                          <div>
+                            <span className="font-bold text-sm">{formatBytes(usedBytes)}</span>
+                            <span className="text-[var(--muted-foreground)]">
+                              {' '}
+                              /{' '}
+                              {s.traffic_limit_bytes > 0
+                                ? formatBytes(s.traffic_limit_bytes)
+                                : '不限'}
+                            </span>
+                          </div>
+                          <span className="font-bold text-[var(--primary)]">
+                            {s.traffic_limit_bytes > 0 ? `${pctRaw.toFixed(2)}%` : '∞'}
+                          </span>
+                        </div>
+                        <div className="h-[5px] rounded-full bg-[var(--border)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${s.traffic_limit_bytes > 0 ? pctBar : 18}%`,
+                              background: 'var(--primary)',
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-[var(--muted-foreground)]">已用流量</span>
+                          <span className="text-[#ea8c15] font-medium">
+                            {resetDays} 天后重置
+                          </span>
+                        </div>
+                      </div>
+
+                      {showBilling ? (
+                        <div className="pt-2.5 border-t border-[var(--card-border)] flex items-center gap-3 tabular-nums">
+                          <div className="text-sm font-bold text-[var(--muted-foreground)]">
+                            {formatMonthlyPrice(s)}
+                            <span className="text-[11px] font-normal">/月</span>
+                          </div>
+                          <div className="h-5 w-px bg-[var(--border)]" />
+                          <div className="text-[11px] leading-tight">
+                            <div className="text-[#ea8c15] font-medium">
+                              {remainDays !== null ? `剩余 ${remainDays} 天` : '长期有效'}
+                            </div>
+                            <div className="text-[var(--muted-foreground)]">
+                              {formatUptime(s.uptime_sec)}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="pt-2.5 border-t border-[var(--card-border)] flex items-center justify-between text-[11px] text-[var(--muted-foreground)] tabular-nums">
+                          <span>{formatUptime(s.uptime_sec)}</span>
+                          <span>{remainDays !== null ? `剩余 ${remainDays} 天到期` : '长期有效'}</span>
+                        </div>
+                      )}
+
+                      {/* ONLY rendered in Admin Probe Mode (`/<probe_admin_uuid>`); NEVER rendered on `/` */}
+                      {mode === 'admin' && (
+                        <div
+                          className="pt-2.5 border-t border-dashed border-[var(--border)] flex items-center justify-between gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Pill variant={s.ssh_whitelist_enabled ? 'primary' : 'muted'}>
+                            {s.ssh_whitelist_enabled ? 'SSH 收紧中' : 'SSH 未收紧'}
+                          </Pill>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setKnockServer(s);
+                              setKnockTotp('');
+                              setKnockFeedback(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-[11px]"
+                          >
+                            🔐 2FA 开启 / 关闭 SSH
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -345,8 +827,10 @@ export function CfEdgePreviewPage() {
           )}
 
           <div className="pt-2 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
-            <span>兼容原 Lite-Theme 只读 API：/api/public · /api/nodes · /api/recent · /api/records/load · /api/records/ping</span>
-            <span>严格脱敏边界：已隐藏真实 IP、私密备注、Token 与敏感账单</span>
+            <span>
+              Lite-Plus Public Status · 兼容原 Lite-Theme 等公开主题只读 API · 生产版隐藏 SSH 敲门入口不显示在公开页
+            </span>
+            <span>严格脱敏边界：已隐藏真实公网 IP、私密备注、Token 与账单价格</span>
           </div>
         </div>
       </div>
@@ -359,13 +843,15 @@ export function CfEdgePreviewPage() {
         subtitle="公开边缘视图仅展示脱敏规格与流量进度，不含真实 IP 或密钥"
         onClose={() => setDetailServer(null)}
         footer={
-          <button
-            type="button"
-            onClick={() => setDetailServer(null)}
-            className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-          >
-            关闭
-          </button>
+          <div className="w-full flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setDetailServer(null)}
+              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+            >
+              关闭
+            </button>
+          </div>
         }
       >
         {detailServer && (
@@ -408,7 +894,7 @@ export function CfEdgePreviewPage() {
         subtitle="生产版由 CF Pages Functions POST /api/ssh/knock 服务端校验 TOTP 并写入 ssh:cmd_queue"
         onClose={() => setKnockServer(null)}
         footer={
-          <>
+          <div className="w-full flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setKnockServer(null)}
@@ -428,7 +914,7 @@ export function CfEdgePreviewPage() {
             >
               模拟提交 2FA 敲门
             </button>
-          </>
+          </div>
         }
       >
         <div className="space-y-3">
@@ -440,10 +926,12 @@ export function CfEdgePreviewPage() {
               value={knockTotp}
               onChange={(e) => setKnockTotp(e.target.value)}
               placeholder="000000"
-              className="w-full px-3 py-2.5 rounded-lg bg-[var(--content)] border border-[var(--border)] text-center font-mono text-lg tracking-[0.4em]"
+              className="w-full px-3 py-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-center font-mono text-lg tracking-[0.4em] text-[var(--foreground)]"
             />
           </label>
-          {knockFeedback && <div className="p-2.5 rounded-lg soft-success-box text-[11px]">{knockFeedback}</div>}
+          {knockFeedback && (
+            <div className="p-2.5 rounded-lg soft-success-box text-[11px]">{knockFeedback}</div>
+          )}
         </div>
       </Modal>
     </section>

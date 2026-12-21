@@ -31,6 +31,23 @@ const EXPECTED_ROUTE_PRESETS = [
   'CMNET',
 ] as const;
 
+function regionFlag(region?: string): string {
+  const raw = (region || '').trim();
+  if (!raw) return '🌐';
+  // If already starts with a flag emoji (surrogate pair)
+  if (/^[\u{1F1E6}-\u{1F1FF}]{2}/u.test(raw)) {
+    return raw.split(/\s+/)[0] ?? '🌐';
+  }
+  const code = raw.slice(0, 2).toUpperCase();
+  if (/^[A-Z]{2}$/.test(code)) {
+    return String.fromCodePoint(
+      0x1f1e6 + (code.charCodeAt(0) - 65),
+      0x1f1e6 + (code.charCodeAt(1) - 65),
+    );
+  }
+  return '🌐';
+}
+
 interface TargetDraft {
   id?: string;
   kind: MonitorKind;
@@ -74,7 +91,11 @@ export function MonitorPage() {
   const traceMutation = useRunTracerouteMutation();
   const [probingKey, setProbingKey] = useState<string | null>(null);
 
-  const handleInstantProbe = async (target: MonitorTargetItem, serverUuid: string, serverName: string) => {
+  const handleInstantProbe = async (
+    target: MonitorTargetItem,
+    serverUuid: string,
+    serverName: string,
+  ) => {
     const key = `${serverUuid}:${target.id}`;
     setProbingKey(key);
     setErrorState(null);
@@ -253,8 +274,8 @@ export function MonitorPage() {
     <section className="space-y-4 text-xs">
       <PageTabs
         tabs={[
-          { key: 'latency', label: '延迟监控 (TCPing / Ping / HTTPing)' },
-          { key: 'return_route', label: '回程线路监控 (三网 + 大陆可达性)' },
+          { key: 'latency', label: '延迟监控 (TCPing / Ping)' },
+          { key: 'return_route', label: '回程线路监控' },
         ]}
         active={kind}
         onChange={setKind}
@@ -287,7 +308,7 @@ export function MonitorPage() {
             <button
               type="button"
               onClick={openNew}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
             >
               + 新增监控目标
             </button>
@@ -304,15 +325,22 @@ export function MonitorPage() {
         }}
       />
 
-      <div className="px-4 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+      {/* Top Summary Strip with plain primary counter */}
+      <div className="px-4 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-[var(--muted-foreground)]">
-          {kind === 'latency'
-            ? '纯配置页：点击芯片即时编排「哪些服务器监听哪些延迟目标」，内置 zstaticcdn.com 全国 31 省三网检索'
-            : '纯配置页：每 180s 定时回程检测，相同异常严格仅通知 1 次，恢复通知 1 次'}
+          {kind === 'latency' ? (
+            <>
+              ⚙️ <strong>监听绑定配置</strong>：点击标签即时切换哪些服务器监听哪些延迟目标（变更自动通过 WSS 下发探针）
+            </>
+          ) : (
+            <>
+              ⚙️ <strong>回程任务配置</strong>：配置每台服务器需要追踪的回程目标与期望线路（切线仅通知 1 次、恢复通知 1 次）
+            </>
+          )}
         </span>
-        <Pill variant="primary">
-          {targets.length} 个目标 · {servers.length} 台服务器
-        </Pill>
+        <span className="text-[11px] font-medium text-[var(--primary)] tabular-nums">
+          {targets.length} 个{kind === 'latency' ? '延迟' : '回程'}目标 · {servers.length} 台服务器
+        </span>
       </div>
 
       {targetsQuery.isLoading ? (
@@ -332,130 +360,159 @@ export function MonitorPage() {
           }
         />
       ) : viewMode === 'server' ? (
-        /* Server View: each card is a VPS with clickable target chips */
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {servers.map((srv) => (
-            <div
-              key={srv.uuid}
-              className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="font-semibold flex items-center gap-2">
-                    <span>{srv.name}</span>
-                    <Pill variant={srv.online ? 'success' : 'error'}>
-                      {srv.online ? '在线' : '离线'}
-                    </Pill>
+        /* Server View: 1:1 Prototype Card Header + Unified Split-Chips (preserving live RTT/route & ⚡ instant probe) */
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {servers.map((srv) => {
+            const flag = regionFlag(srv.region_override || srv.region);
+            const boundCount = targets.filter((t) => t.bound_node_uuids.includes(srv.uuid)).length;
+            return (
+              <div
+                key={srv.uuid}
+                className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm truncate flex items-center gap-1.5">
+                      <span>
+                        {flag} {srv.name}
+                      </span>
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
+                        }`}
+                        title={srv.online ? '在线' : '离线'}
+                      />
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--muted-foreground)] mt-0.5 tabular-nums">
+                      {srv.ipv4 || srv.uuid.slice(0, 8)} · 已监听 {boundCount}/{targets.length} 个目标
+                    </div>
                   </div>
-                  <div className="font-mono text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                    {srv.ipv4 || '未上报 IP'}
+                  <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => void handleBatchServer(srv.uuid, true)}
+                      className="text-[var(--primary)] hover:underline"
+                    >
+                      全选
+                    </button>
+                    <span className="text-[var(--border)]">|</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleBatchServer(srv.uuid, false)}
+                      className="text-[var(--muted-foreground)] hover:underline"
+                    >
+                      清空
+                    </button>
                   </div>
                 </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleBatchServer(srv.uuid, true)}
-                    className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px]"
-                  >
-                    全选
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleBatchServer(srv.uuid, false)}
-                    className="px-2 py-1 rounded border border-[var(--border)] text-[11px]"
-                  >
-                    清空
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {targets.map((t) => {
-                  const bound = t.bound_node_uuids.includes(srv.uuid);
-                  const reading = t.node_metrics?.[srv.uuid];
-                  const probeKey = `${srv.uuid}:${t.id}`;
-                  const metricBadge =
-                    reading?.current_route
-                      ? ` · ${reading.current_route}`
+                <div className="flex flex-wrap gap-2">
+                  {targets.map((t) => {
+                    const bound = t.bound_node_uuids.includes(srv.uuid);
+                    const reading = t.node_metrics?.[srv.uuid];
+                    const probeKey = `${srv.uuid}:${t.id}`;
+                    const metricBadge = reading?.current_route
+                      ? `· ${reading.current_route}`
                       : reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0
-                        ? ` · ${reading.avg_rtt_ms.toFixed(1)}ms`
+                        ? `· ${reading.avg_rtt_ms.toFixed(1)}ms`
                         : reading?.loss_pct !== undefined && reading.loss_pct >= 100
-                          ? ' · 不可达'
+                          ? '· 不可达'
                           : '';
-                  return (
-                    <div key={t.id} className="inline-flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleBinding(t, srv.uuid)}
-                        className={`px-2.5 py-1 rounded-lg border transition tabular-nums ${
+                    return (
+                      <div
+                        key={t.id}
+                        className={`inline-flex items-center rounded-lg border overflow-hidden transition ${
                           bound
-                            ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
-                            : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]'
+                            ? 'pill-primary font-medium'
+                            : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'
                         }`}
                       >
-                        {bound ? '✓ ' : '+ '}
-                        {t.name} ({t.mode}){metricBadge}
-                      </button>
-                      {bound && srv.online && (
                         <button
                           type="button"
-                          disabled={probingKey === probeKey}
-                          onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
-                          title="立即执行一次探测"
-                          className="px-1.5 py-1 rounded border border-[var(--border)] text-[10px] text-[var(--primary)] hover:border-[var(--primary)] disabled:opacity-50"
+                          onClick={() => void handleToggleBinding(t, srv.uuid)}
+                          title={t.target}
+                          className="px-2.5 py-1.5 flex items-center gap-1.5 tabular-nums"
                         >
-                          {probingKey === probeKey ? '…' : '⚡'}
+                          <span>{bound ? '✓' : '+'}</span>
+                          <span>{t.name}</span>
+                          <span className="font-mono text-[10px] opacity-70 uppercase">
+                            {t.mode}
+                          </span>
+                          {metricBadge && (
+                            <span className="font-mono text-[10px] opacity-95">{metricBadge}</span>
+                          )}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openEdit(t)}
-                        title="编辑该目标"
-                        className="px-1.5 py-1 rounded border border-[var(--border)] text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                      >
-                        ✏️
-                      </button>
-                    </div>
-                  );
-                })}
+                        {bound && srv.online && (
+                          <button
+                            type="button"
+                            disabled={probingKey === probeKey}
+                            onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
+                            title="立即执行一次探测"
+                            className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 text-[10px] disabled:opacity-40"
+                          >
+                            {probingKey === probeKey ? '…' : '⚡'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEdit(t)}
+                          title={`编辑 / 改名目标 ${t.name}`}
+                          className="px-1.5 py-1.5 border-l border-current/15 opacity-70 hover:opacity-100 text-[10px]"
+                        >
+                          ✏️
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
-        /* Target Node View: each card is a monitor target with clickable server chips */
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+        /* Target Node View */
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {targets.map((t) => (
             <div
               key={t.id}
               className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3"
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
                 <div className="min-w-0">
-                  <div className="font-semibold flex items-center gap-1.5 flex-wrap">
-                    <span>{t.name}</span>
-                    <Pill variant="primary">{t.mode}</Pill>
-                    <Pill variant="muted">IPv{t.ip_version}</Pill>
-                    {t.expected_route && <Pill variant="success">期望: {t.expected_route}</Pill>}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-semibold text-sm">{t.name}</span>
+                    <span className="px-1.5 py-0.5 rounded pill-primary text-[10px] font-mono uppercase">
+                      {t.mode} · {t.interval_sec}s
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded pill-muted text-[10px] font-mono">
+                      IPv{t.ip_version}
+                    </span>
+                    {t.expected_route && (
+                      <span className="px-1.5 py-0.5 rounded pill-success text-[10px]">
+                        期望: {t.expected_route}
+                      </span>
+                    )}
                   </div>
                   <div className="font-mono text-[11px] text-[var(--muted-foreground)] mt-0.5 truncate">
-                    {t.target} · 间隔 {t.interval_sec}s
+                    {t.target}
                   </div>
                 </div>
-                <div className="flex gap-1.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 text-[11px]">
                   <button
                     type="button"
                     onClick={() => void handleBatchTarget(t, true)}
-                    className="px-2 py-1 rounded border border-[var(--border)] text-[11px]"
+                    className="text-[var(--primary)] hover:underline"
                   >
                     全选
                   </button>
+                  <span className="text-[var(--border)]">|</span>
                   <button
                     type="button"
                     onClick={() => openEdit(t)}
-                    className="px-2 py-1 rounded border border-[var(--border)] text-[var(--primary)] text-[11px]"
+                    className="text-[var(--primary)] hover:underline"
                   >
                     编辑
                   </button>
+                  <span className="text-[var(--border)]">|</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -463,39 +520,46 @@ export function MonitorPage() {
                         deleteMutation.mutate(t.id);
                       }
                     }}
-                    className="px-2 py-1 rounded border border-[var(--border)] text-[var(--error)] text-[11px]"
+                    className="text-[var(--error)] hover:underline"
                   >
                     删除
                   </button>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {servers.map((srv) => {
+                  const flag = regionFlag(srv.region_override || srv.region);
                   const bound = t.bound_node_uuids.includes(srv.uuid);
                   const reading = t.node_metrics?.[srv.uuid];
                   const probeKey = `${srv.uuid}:${t.id}`;
-                  const metricBadge =
-                    reading?.current_route
-                      ? ` · ${reading.current_route}`
-                      : reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0
-                        ? ` · ${reading.avg_rtt_ms.toFixed(1)}ms`
-                        : reading?.loss_pct !== undefined && reading.loss_pct >= 100
-                          ? ' · 不可达'
-                          : '';
+                  const metricBadge = reading?.current_route
+                    ? `· ${reading.current_route}`
+                    : reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0
+                      ? `· ${reading.avg_rtt_ms.toFixed(1)}ms`
+                      : reading?.loss_pct !== undefined && reading.loss_pct >= 100
+                        ? '· 不可达'
+                        : '';
                   return (
-                    <div key={srv.uuid} className="inline-flex items-center gap-1">
+                    <div
+                      key={srv.uuid}
+                      className={`inline-flex items-center rounded-lg border overflow-hidden transition ${
+                        bound
+                          ? 'pill-primary font-medium'
+                          : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'
+                      }`}
+                    >
                       <button
                         type="button"
                         onClick={() => void handleToggleBinding(t, srv.uuid)}
-                        className={`px-2.5 py-1 rounded-lg border transition tabular-nums ${
-                          bound
-                            ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
-                            : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]'
-                        }`}
+                        className="px-2.5 py-1.5 flex items-center gap-1.5 tabular-nums"
                       >
-                        {bound ? '✓ ' : '+ '}
-                        {srv.name}
-                        {metricBadge}
+                        <span>{bound ? '✓' : '+'}</span>
+                        <span>
+                          {flag} {srv.name}
+                        </span>
+                        {metricBadge && (
+                          <span className="font-mono text-[10px] opacity-95">{metricBadge}</span>
+                        )}
                       </button>
                       {bound && srv.online && (
                         <button
@@ -503,7 +567,7 @@ export function MonitorPage() {
                           disabled={probingKey === probeKey}
                           onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
                           title="立即执行一次探测"
-                          className="px-1.5 py-1 rounded border border-[var(--border)] text-[10px] text-[var(--primary)] hover:border-[var(--primary)] disabled:opacity-50"
+                          className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 text-[10px] disabled:opacity-40"
                         >
                           {probingKey === probeKey ? '…' : '⚡'}
                         </button>
@@ -517,7 +581,7 @@ export function MonitorPage() {
         </div>
       )}
 
-      {/* Target Editor Modal (.modal-md) with Built-in zstaticcdn.com 31-Province × 3-Carrier Chinese Search */}
+      {/* Target Editor Modal (.modal-md) */}
       <Modal
         open={modalOpen}
         size="md"
@@ -525,7 +589,7 @@ export function MonitorPage() {
         subtitle="内置 zstaticcdn.com 全国 31 省 × 三网双栈中文检索（输「北京电信」秒出 bj-ct-v4.ip.zstaticcdn.com:80）"
         onClose={() => setModalOpen(false)}
         footer={
-          <>
+          <div className="w-full flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setModalOpen(false)}
@@ -541,10 +605,9 @@ export function MonitorPage() {
             >
               保存监控目标
             </button>
-          </>
+          </div>
         }
       >
-        {/* zstaticcdn.com Chinese Search Box */}
         <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2.5">
           <div className="font-semibold">🔍 zstaticcdn.com 全国 31 省市三网一键检索</div>
           <input
@@ -552,7 +615,7 @@ export function MonitorPage() {
             value={zQuery}
             onChange={(e) => setZQuery(e.target.value)}
             placeholder="输入省市+运营商，如「北京电信」「上海联通」「深圳移动 v6」..."
-            className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)]"
+            className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto scrollbar-thin">
             {zSuggestions.map((item) => (
@@ -593,7 +656,7 @@ export function MonitorPage() {
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
               placeholder="北京电信"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             />
           </label>
           <label className="space-y-1">
@@ -603,7 +666,7 @@ export function MonitorPage() {
               value={draft.target}
               onChange={(e) => setDraft({ ...draft, target: e.target.value })}
               placeholder="bj-ct-v4.ip.zstaticcdn.com:80"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>
           <label className="space-y-1">
@@ -613,7 +676,7 @@ export function MonitorPage() {
               onChange={(e) =>
                 setDraft({ ...draft, mode: e.target.value as MonitorTargetItem['mode'] })
               }
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               {draft.kind === 'latency' ? (
                 <>
@@ -633,7 +696,7 @@ export function MonitorPage() {
               min={15}
               value={draft.interval_sec}
               onChange={(e) => setDraft({ ...draft, interval_sec: Number(e.target.value) })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>
           {draft.kind === 'return_route' && (
@@ -642,7 +705,7 @@ export function MonitorPage() {
               <select
                 value={draft.expected_route}
                 onChange={(e) => setDraft({ ...draft, expected_route: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 {EXPECTED_ROUTE_PRESETS.map((r) => (
                   <option key={r} value={r}>

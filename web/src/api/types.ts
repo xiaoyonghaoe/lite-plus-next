@@ -254,7 +254,7 @@ export interface DecoySiteItem {
   domain: string;
   cert_id: string | null;
   cf_credential_id: string | null;
-  template: 'corporate' | 'blog' | 'docs' | 'status';
+  template: 'corporate' | 'blog' | 'saas' | 'status';
   enable_http80: boolean;
   max_conns: number;
   enabled: boolean;

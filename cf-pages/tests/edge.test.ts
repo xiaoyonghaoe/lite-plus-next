@@ -13,6 +13,7 @@ import { handleRecordsLoadApi } from '../functions/api/records/load';
 import { handleRecordsPingApi } from '../functions/api/records/ping';
 import { handleSshKnock } from '../functions/api/ssh/knock';
 import { detectTargetFromUA, handleSubscriptionRequest } from '../functions/lib/subscription';
+import { handleDefaultSubPath } from '../functions/s/[token]';
 import { decodeBase32, generateTotpCode, verifyTotpWithReplayGuard } from '../functions/lib/totp';
 import {
   PUBLIC_KV_KEYS,
@@ -319,5 +320,88 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     assert.equal(r5.status, 200);
     const pingBody = (await r5.json()) as { data: Array<{ target: string }> };
     assert.equal(pingBody.data[0]?.target, '北京电信');
+  });
+
+  it('enforces custom SUB_PATH on /s/[token] and handles malformed/partial KVSubPayload safely', async () => {
+    const token = '9f8e7d6c5b4a3210fedcba9876543210';
+
+    // 1. Custom SUB_PATH hides /s/<token> with 404
+    const { env: customEnv, publicKv: customKv } = createMockEnv('my-sub');
+    await customKv.put(
+      `${PUBLIC_KV_KEYS.subPrefix}${token}`,
+      JSON.stringify({
+        username: 'bob',
+        targets: { v2ray: 'dmxlc3M=' },
+      }),
+    );
+    const blockedRes = await handleDefaultSubPath(
+      new Request(`https://sub.example.com/s/${token}?target=v2ray`),
+      customEnv,
+      token,
+    );
+    assert.equal(blockedRes.status, 404);
+
+    // 2. Default SUB_PATH ('s') serves /s/<token>, respects pre-formatted userinfo & base64: profile_title without double-encoding, and never emits NaN
+    const { env: defaultEnv, publicKv: defaultKv } = createMockEnv();
+    await defaultKv.put(
+      `${PUBLIC_KV_KEYS.subPrefix}${token}`,
+      JSON.stringify({
+        username: 'bob',
+        userinfo: 'upload=11; download=22; total=33; expire=44',
+        profile_title: 'base64:TGl0ZS1QbHVz',
+        targets: { v2ray: 'dmxlc3M=' },
+      }),
+    );
+    const okRes = await handleDefaultSubPath(
+      new Request(`https://sub.example.com/s/${token}?target=v2ray`),
+      defaultEnv,
+      token,
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(
+      okRes.headers.get('Subscription-Userinfo'),
+      'upload=11; download=22; total=33; expire=44',
+    );
+    assert.equal(okRes.headers.get('Profile-Title'), 'base64:TGl0ZS1QbHVz');
+
+    // 3. Partial KV payload without numeric fields emits clean 0 values (no NaN) on both API & HTML landing page
+    const partialToken = '1234567890abcdef1234567890abcdef';
+    await defaultKv.put(
+      `${PUBLIC_KV_KEYS.subPrefix}${partialToken}`,
+      JSON.stringify({
+        username: 'charlie',
+        targets: { v2ray: 'dGVzdA==' },
+      }),
+    );
+    const partialRes = await handleSubscriptionRequest(
+      new Request(`https://sub.example.com/s/${partialToken}?target=v2ray`),
+      defaultEnv,
+      partialToken,
+    );
+    assert.equal(partialRes.status, 200);
+    assert.equal(
+      partialRes.headers.get('Subscription-Userinfo'),
+      'upload=0; download=0; total=0; expire=0',
+    );
+    const partialHtmlRes = await handleSubscriptionRequest(
+      new Request(`https://sub.example.com/s/${partialToken}`, {
+        headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0' },
+      }),
+      defaultEnv,
+      partialToken,
+    );
+    assert.equal(partialHtmlRes.status, 200);
+    const partialHtml = await partialHtmlRes.text();
+    assert.equal(partialHtml.includes('NaN'), false);
+
+    // 4. Malformed KV JSON returns 404 instead of throwing 500
+    const badToken = 'abcdefabcdefabcdefabcdefabcdefab';
+    await defaultKv.put(`${PUBLIC_KV_KEYS.subPrefix}${badToken}`, '{not-valid-json');
+    const badRes = await handleSubscriptionRequest(
+      new Request(`https://sub.example.com/s/${badToken}?target=v2ray`),
+      defaultEnv,
+      badToken,
+    );
+    assert.equal(badRes.status, 404);
   });
 });

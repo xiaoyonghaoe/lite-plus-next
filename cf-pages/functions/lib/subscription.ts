@@ -90,13 +90,24 @@ function formatBytes(bytes: number): string {
   return `${val.toFixed(val >= 100 ? 0 : val >= 10 ? 1 : 2)} ${units[idx] ?? 'B'}`;
 }
 
+function safeNonNegInt(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
+
 export function buildUserinfoHeader(snapshot: SubSnapshotKV): string {
-  const upload = Math.max(0, Math.floor(snapshot.upload_bytes ?? 0));
-  const download = Math.max(
-    0,
-    Math.floor(snapshot.download_bytes ?? Math.max(0, snapshot.used_bytes - upload)),
-  );
-  const total = Math.max(0, Math.floor(snapshot.quota_bytes));
+  if (typeof snapshot.userinfo === 'string' && snapshot.userinfo.trim().length > 0) {
+    return snapshot.userinfo.trim();
+  }
+  const upload = safeNonNegInt(snapshot.upload_bytes);
+  const used = safeNonNegInt(snapshot.used_bytes);
+  const download =
+    typeof snapshot.download_bytes === 'number' && Number.isFinite(snapshot.download_bytes)
+      ? safeNonNegInt(snapshot.download_bytes)
+      : Math.max(0, used - upload);
+  const total = safeNonNegInt(snapshot.quota_bytes);
   let expire = 0;
   if (snapshot.expires_at) {
     const ts = Date.parse(snapshot.expires_at);
@@ -160,12 +171,12 @@ const SIX_CLIENT_IMPORTS: readonly ClientImportDef[] = [
 export function renderReadOnlySubLandingHtml(snapshot: SubSnapshotKV, baseSubUrl: string): string {
   const safeUser = escapeHtml(snapshot.username || 'Subscriber');
   const safeBaseUrl = escapeHtml(baseSubUrl);
-  const quotaText = snapshot.quota_bytes > 0 ? formatBytes(snapshot.quota_bytes) : '不限';
-  const usedText = formatBytes(snapshot.used_bytes);
-  const pct =
-    snapshot.quota_bytes > 0
-      ? Math.min(100, Math.round((snapshot.used_bytes / snapshot.quota_bytes) * 100))
-      : 0;
+  const quotaBytes = safeNonNegInt(snapshot.quota_bytes);
+  const usedBytes = safeNonNegInt(snapshot.used_bytes);
+  const nodeCount = safeNonNegInt(snapshot.node_count);
+  const quotaText = quotaBytes > 0 ? formatBytes(quotaBytes) : '不限';
+  const usedText = formatBytes(usedBytes);
+  const pct = quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0;
   const expireText = snapshot.expires_at ? escapeHtml(snapshot.expires_at.slice(0, 10)) : '永久有效';
 
   const cardsHtml = SIX_CLIENT_IMPORTS.map((client) => {
@@ -240,10 +251,10 @@ export function renderReadOnlySubLandingHtml(snapshot: SubSnapshotKV, baseSubUrl
       <div class="stats">
         <div class="stat"><div class="stat-label">已用流量</div><div class="stat-val">${escapeHtml(usedText)}</div></div>
         <div class="stat"><div class="stat-label">流量上限</div><div class="stat-val">${escapeHtml(quotaText)}</div></div>
-        <div class="stat"><div class="stat-label">可用节点数</div><div class="stat-val">${snapshot.node_count}</div></div>
+        <div class="stat"><div class="stat-label">可用节点数</div><div class="stat-val">${nodeCount}</div></div>
         <div class="stat"><div class="stat-label">到期时间</div><div class="stat-val">${expireText}</div></div>
       </div>
-      ${snapshot.quota_bytes > 0 ? '<div class="bar"><span></span></div>' : ''}
+      ${quotaBytes > 0 ? '<div class="bar"><span></span></div>' : ''}
       <div class="universal">
         <input id="universal-url" type="text" readonly value="${safeBaseUrl}" />
         <button type="button" class="btn primary" data-copy="${safeBaseUrl}">复制通用链接</button>
@@ -286,7 +297,16 @@ export async function handleSubscriptionRequest(
     return new Response('Not Found', { status: 404 });
   }
 
-  const snapshot = JSON.parse(rawSnapshot) as SubSnapshotKV;
+  let snapshot: SubSnapshotKV;
+  try {
+    const parsed = JSON.parse(rawSnapshot) as unknown;
+    if (typeof parsed !== 'object' || parsed === null) {
+      return new Response('Not Found', { status: 404 });
+    }
+    snapshot = parsed as SubSnapshotKV;
+  } catch {
+    return new Response('Not Found', { status: 404 });
+  }
   const url = new URL(request.url);
   const queryTarget = url.searchParams.get('target');
   const accept = request.headers.get('Accept') ?? '';
@@ -315,7 +335,8 @@ export async function handleSubscriptionRequest(
   }
 
   const resolvedTarget: SubscriptionTarget = target ?? 'v2ray';
-  const payload = snapshot.targets[resolvedTarget] ?? snapshot.targets['v2ray'] ?? '';
+  const targets = snapshot.targets ?? {};
+  const payload = targets[resolvedTarget] ?? targets['v2ray'] ?? '';
 
   const headers = new Headers({
     'Content-Type': 'text/plain; charset=utf-8',
@@ -327,13 +348,18 @@ export async function handleSubscriptionRequest(
   });
 
   if (snapshot.profile_title) {
-    const utf8 = new TextEncoder().encode(snapshot.profile_title);
-    let bin = '';
-    for (let i = 0; i < utf8.length; i += 1) {
-      const b = utf8[i];
-      if (b !== undefined) bin += String.fromCharCode(b);
+    const trimmedTitle = snapshot.profile_title.trim();
+    if (trimmedTitle.startsWith('base64:')) {
+      headers.set('Profile-Title', trimmedTitle);
+    } else if (trimmedTitle.length > 0) {
+      const utf8 = new TextEncoder().encode(trimmedTitle);
+      let bin = '';
+      for (let i = 0; i < utf8.length; i += 1) {
+        const b = utf8[i];
+        if (b !== undefined) bin += String.fromCharCode(b);
+      }
+      headers.set('Profile-Title', `base64:${btoa(bin)}`);
     }
-    headers.set('Profile-Title', `base64:${btoa(bin)}`);
   }
 
   return new Response(payload, {

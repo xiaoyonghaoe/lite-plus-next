@@ -44,13 +44,14 @@ export interface SubSnapshotKV {
   username: string;
   upload_bytes?: number;
   download_bytes?: number;
-  used_bytes: number;
-  quota_bytes: number;
-  expires_at: string | null;
-  node_count: number;
+  used_bytes?: number;
+  quota_bytes?: number;
+  expires_at?: string | null;
+  node_count?: number;
+  userinfo?: string;
   profile_title?: string;
-  targets: Partial<Record<SubscriptionTarget, string>>;
-  updated_at: string;
+  targets?: Partial<Record<SubscriptionTarget, string>>;
+  updated_at?: string;
 }
 
 export interface ProbeLatencyTarget {

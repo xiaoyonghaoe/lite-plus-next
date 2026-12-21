@@ -541,7 +541,7 @@ export function DecoyPage() {
             >
               <option value="corporate">企业官网 (Corporate)</option>
               <option value="blog">技术博客 (Blog)</option>
-              <option value="docs">SaaS 文档 (Docs)</option>
+              <option value="saas">SaaS 文档 (SaaS)</option>
               <option value="status">API 状态页 (Status)</option>
             </select>
           </label>

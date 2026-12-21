@@ -138,6 +138,61 @@ func TestAllNineProtocolsDualCoreCompilation(t *testing.T) {
 	}
 }
 
+func TestNonOverlappingDualStackRouteExpansion(t *testing.T) {
+	payload := wsproto.ProxyConfigApplyPayload{
+		Revision: 1,
+		Inbounds: []wsproto.ProxyInboundSpec{
+			{
+				ID: "i-sb", Tag: "in-anytls", Core: "sing-box", Protocol: "anytls", Listen: "0.0.0.0,::", Stack: "dual", Port: 443,
+				Security:    "tls",
+				Settings:    map[string]any{"cert_id": "c1"},
+				Credentials: []wsproto.ExplicitCredential{{UserID: "u1", AuthUser: "u1", Password: "p1"}},
+			},
+			{
+				ID: "i-xr", Tag: "in-vless", Core: "xray", Protocol: "vless", Listen: "0.0.0.0,::", Stack: "dual", Port: 8443,
+				Security:    "none",
+				Credentials: []wsproto.ExplicitCredential{{UserID: "u1", AuthUser: "u1", UUID: "11111111-1111-4111-8111-111111111111"}},
+			},
+		},
+		Routes: []wsproto.ProxyRouteSpec{
+			{ID: "r-sb", Priority: 1, InboundTags: []string{"in-anytls"}, OutboundTag: "block"},
+			{ID: "r-xr", Priority: 2, InboundTags: []string{"in-vless"}, OutboundTag: "block"},
+		},
+	}
+
+	opts := CompileOptions{CertsDir: "/tmp/certs", GeodataDir: "/tmp/geo", DualStackCanOverlap: false}
+
+	// Verify sing-box expands in-anytls -> ["in-anytls", "in-anytls__v1"] in route.rules[].inbound.
+	singRaw, hasSing, err := CompileSingBoxConfig(payload, opts)
+	if err != nil || !hasSing {
+		t.Fatalf("compile sing-box non-overlap: has=%v err=%v", hasSing, err)
+	}
+	var singObj map[string]any
+	if err := json.Unmarshal(singRaw, &singObj); err != nil {
+		t.Fatalf("unmarshal sing-box: %v", err)
+	}
+	sbRules := singObj["route"].(map[string]any)["rules"].([]any)
+	sbInbTags := sbRules[0].(map[string]any)["inbound"].([]any)
+	if len(sbInbTags) != 2 || sbInbTags[0] != "in-anytls" || sbInbTags[1] != "in-anytls__v1" {
+		t.Fatalf("expected sing-box route inbound tags [in-anytls in-anytls__v1], got %v", sbInbTags)
+	}
+
+	// Verify xray expands in-vless -> ["in-vless", "in-vless__v1"] in routing.rules[].inboundTag.
+	xrayRaw, hasXray, err := CompileXrayConfig(payload, opts)
+	if err != nil || !hasXray {
+		t.Fatalf("compile xray non-overlap: has=%v err=%v", hasXray, err)
+	}
+	var xrayObj map[string]any
+	if err := json.Unmarshal(xrayRaw, &xrayObj); err != nil {
+		t.Fatalf("unmarshal xray: %v", err)
+	}
+	xrRules := xrayObj["routing"].(map[string]any)["rules"].([]any)
+	xrInbTags := xrRules[0].(map[string]any)["inboundTag"].([]any)
+	if len(xrInbTags) != 2 || xrInbTags[0] != "in-vless" || xrInbTags[1] != "in-vless__v1" {
+		t.Fatalf("expected xray route inboundTag [in-vless in-vless__v1], got %v", xrInbTags)
+	}
+}
+
 func TestValidationCollisionsAndCrossCore(t *testing.T) {
 	// 1. Cross-core TCP 443 collision between xray and sing-box.
 	dupPort := wsproto.ProxyConfigApplyPayload{

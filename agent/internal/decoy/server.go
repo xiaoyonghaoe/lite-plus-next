@@ -241,24 +241,22 @@ func (m *Manager) startLoopbackServers() error {
 		GetCertificate: m.GetCertificate,
 		NextProtos:     []string{"h2", "http/1.1"}, // h1/h2 only; strictly NO h3/QUIC
 	}
-	httpsLn := &handshakeTimeoutListener{
-		Listener: httpsRawLn,
-		tlsCfg:   tlsCfg,
-		timeout:  TLSHandshakeTimeout,
-	}
 
 	httpsSrv := m.newHardenedServer(m.Handler())
+	httpsSrv.TLSConfig = tlsCfg
 	httpSrv := m.newHardenedServer(m.Handler())
 
 	m.mu.Lock()
-	m.httpsLn = httpsLn
+	m.httpsLn = httpsRawLn
 	m.httpLn = httpLn
 	m.httpsSrv = httpsSrv
 	m.httpSrv = httpSrv
 	m.running = true
 	m.mu.Unlock()
 
-	go func() { _ = httpsSrv.Serve(httpsLn) }()
+	// ServeTLS runs TLS handshake per-connection goroutine (bounded by ReadHeaderTimeout = 3s)
+	// and configures net/http h2 + h1 cleanly without Accept() head-of-line blocking.
+	go func() { _ = httpsSrv.ServeTLS(httpsRawLn, "", "") }()
 	go func() { _ = httpSrv.Serve(httpLn) }()
 	return nil
 }
@@ -403,6 +401,19 @@ func (m *Manager) Handler() http.Handler {
 func (m *Manager) RedirectHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.writeSecurityHeaders(w, r.URL.Path)
+
+		// Enforce the same independent concurrency cap on optional public :80.
+		m.mu.RLock()
+		sem := m.sem
+		m.mu.RUnlock()
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -521,30 +532,4 @@ func (m *Manager) serveCustomFile(w http.ResponseWriter, r *http.Request) bool {
 	}
 	m.writeCompressed(w, r, ct, data)
 	return true
-}
-
-// handshakeTimeoutListener wraps TCP connections in TLS and enforces a strict
-// TLSHandshakeTimeout (3s) so slow scanners cannot hold FDs open.
-type handshakeTimeoutListener struct {
-	net.Listener
-	tlsCfg  *tls.Config
-	timeout time.Duration
-}
-
-func (l *handshakeTimeoutListener) Accept() (net.Conn, error) {
-	rawConn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	tlsConn := tls.Server(rawConn, l.tlsCfg)
-	if l.timeout > 0 {
-		_ = tlsConn.SetDeadline(time.Now().Add(l.timeout))
-		if err := tlsConn.Handshake(); err != nil {
-			_ = tlsConn.Close()
-			// Return a closed/errored conn or loop? Looping prevents net/http Serve from sleeping on temp err.
-			return l.Accept()
-		}
-		_ = tlsConn.SetDeadline(time.Time{})
-	}
-	return tlsConn, nil
 }

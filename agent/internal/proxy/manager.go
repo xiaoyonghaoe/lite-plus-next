@@ -145,11 +145,19 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 		}
 	}
 
-	// Drain AnyTLS active connection pools prior to sing-box reload (Spec Section 2.1.B).
+	// Drain AnyTLS active connection pools prior to sing-box reload (Spec Section 2.1.B),
+	// including any split dual-stack listener tags (<tag>__v1).
 	drainedAnyTLS := 0
 	for _, inb := range payload.Inbounds {
 		if strings.EqualFold(inb.Protocol, "anytls") {
-			drainedAnyTLS += m.singRunner.DrainConnections(inb.Tag)
+			addrs := FoldListenAddresses(inb.Listen, inb.Stack, m.canOverlap)
+			for idx := range addrs {
+				tag := inb.Tag
+				if idx > 0 {
+					tag = fmt.Sprintf("%s__v%d", inb.Tag, idx)
+				}
+				drainedAnyTLS += m.singRunner.DrainConnections(tag)
+			}
 		}
 	}
 
@@ -248,7 +256,14 @@ func (m *Manager) ReloadLastGood(ctx context.Context) error {
 	if len(m.lastGoodSing) > 0 {
 		for _, inb := range m.lastGood.Inbounds {
 			if strings.EqualFold(inb.Protocol, "anytls") {
-				m.singRunner.DrainConnections(inb.Tag)
+				addrs := FoldListenAddresses(inb.Listen, inb.Stack, m.canOverlap)
+				for idx := range addrs {
+					tag := inb.Tag
+					if idx > 0 {
+						tag = fmt.Sprintf("%s__v%d", inb.Tag, idx)
+					}
+					m.singRunner.DrainConnections(tag)
+				}
 			}
 		}
 		if err := m.singRunner.Reload(ctx, m.lastGoodSing); err != nil {

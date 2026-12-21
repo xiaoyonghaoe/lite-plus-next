@@ -228,13 +228,12 @@ func expandStacks(stack string) []string {
 // CompileSingBoxConfig compiles the sing-box slice of a ProxyConfigApplyPayload into native sing-box JSON.
 func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) ([]byte, bool, error) {
 	var inbounds []map[string]any
-	singTags := make(map[string]struct{})
+	singTags := make(map[string][]string)
 
 	for _, inb := range p.Inbounds {
 		if effectiveCore(inb) != CoreSingBox {
 			continue
 		}
-		singTags[inb.Tag] = struct{}{}
 		addrs := FoldListenAddresses(inb.Listen, inb.Stack, opts.DualStackCanOverlap)
 		for idx, addr := range addrs {
 			tag := inb.Tag
@@ -246,6 +245,7 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 				return nil, false, err
 			}
 			inbounds = append(inbounds, compiled)
+			singTags[inb.Tag] = append(singTags[inb.Tag], tag)
 		}
 	}
 	if len(inbounds) == 0 {
@@ -292,7 +292,7 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 
 	var rules []map[string]any
 	for _, rt := range sortedRoutes {
-		if len(rt.InboundTags) > 0 && !intersectsSet(rt.InboundTags, singTags) {
+		if len(rt.InboundTags) > 0 && !intersectsTagMap(rt.InboundTags, singTags) {
 			continue
 		}
 		rule, err := compileSingBoxRoute(rt, singTags, addRuleSet)
@@ -588,15 +588,10 @@ func compileSingBoxOutbound(ob wsproto.ProxyOutboundSpec) (map[string]any, error
 	return m, nil
 }
 
-func compileSingBoxRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string]struct{}, addRuleSet func(kind, code string) string) (map[string]any, error) {
+func compileSingBoxRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string][]string, addRuleSet func(kind, code string) string) (map[string]any, error) {
 	rule := map[string]any{"outbound": rt.OutboundTag}
 	if len(rt.InboundTags) > 0 {
-		var matched []string
-		for _, t := range rt.InboundTags {
-			if _, ok := validInbounds[t]; ok {
-				matched = append(matched, t)
-			}
-		}
+		matched := expandCompiledTags(rt.InboundTags, validInbounds)
 		if len(matched) == 0 {
 			return nil, nil
 		}
@@ -703,13 +698,12 @@ func compileSingBoxRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string]str
 // CompileXrayConfig compiles the xray-core slice of a ProxyConfigApplyPayload into native Xray JSON.
 func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) ([]byte, bool, error) {
 	var inbounds []map[string]any
-	xrayTags := make(map[string]struct{})
+	xrayTags := make(map[string][]string)
 
 	for _, inb := range p.Inbounds {
 		if effectiveCore(inb) != CoreXray {
 			continue
 		}
-		xrayTags[inb.Tag] = struct{}{}
 		addrs := FoldListenAddresses(inb.Listen, inb.Stack, opts.DualStackCanOverlap)
 		for idx, addr := range addrs {
 			tag := inb.Tag
@@ -721,6 +715,7 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 				return nil, false, err
 			}
 			inbounds = append(inbounds, compiled)
+			xrayTags[inb.Tag] = append(xrayTags[inb.Tag], tag)
 		}
 	}
 	if len(inbounds) == 0 {
@@ -750,7 +745,7 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 
 	var rules []map[string]any
 	for _, rt := range sortedRoutes {
-		if len(rt.InboundTags) > 0 && !intersectsSet(rt.InboundTags, xrayTags) {
+		if len(rt.InboundTags) > 0 && !intersectsTagMap(rt.InboundTags, xrayTags) {
 			continue
 		}
 		rule, err := compileXrayRoute(rt, xrayTags)
@@ -1054,15 +1049,10 @@ func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[st
 	return m, nil
 }
 
-func compileXrayRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string]struct{}) (map[string]any, error) {
+func compileXrayRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string][]string) (map[string]any, error) {
 	rule := map[string]any{"type": "field", "outboundTag": rt.OutboundTag}
 	if len(rt.InboundTags) > 0 {
-		var matched []string
-		for _, t := range rt.InboundTags {
-			if _, ok := validInbounds[t]; ok {
-				matched = append(matched, t)
-			}
-		}
+		matched := expandCompiledTags(rt.InboundTags, validInbounds)
 		if len(matched) == 0 {
 			return nil, nil
 		}
@@ -1189,13 +1179,27 @@ func splitHostPortDefault(raw, fallback string) (string, int) {
 	return host, port
 }
 
-func intersectsSet(list []string, set map[string]struct{}) bool {
+func intersectsTagMap(list []string, tagMap map[string][]string) bool {
 	for _, s := range list {
-		if _, ok := set[s]; ok {
+		if len(tagMap[s]) > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+func expandCompiledTags(logicalTags []string, tagMap map[string][]string) []string {
+	var out []string
+	seen := make(map[string]struct{}, len(logicalTags)*2)
+	for _, lt := range logicalTags {
+		for _, ct := range tagMap[lt] {
+			if _, dup := seen[ct]; !dup {
+				seen[ct] = struct{}{}
+				out = append(out, ct)
+			}
+		}
+	}
+	return out
 }
 
 func strSetting(m map[string]any, key string) string {

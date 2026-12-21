@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -165,7 +166,23 @@ func TestDecoyDualLoopbackHotSwapAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected hot-swapped serial 202 without restart, got %d", serial2)
 	}
 
-	// 3. Optional public :80 301 redirect
+	// 3. Stalled raw TCP scanner must NOT head-of-line block concurrent HTTPS requests.
+	stalledConn, err := net.DialTimeout("tcp", mgr.HTTPSAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial stalled tcp: %v", err)
+	}
+	defer stalledConn.Close()
+	t0 := time.Now()
+	httpsResp3, err := httpClient.Get("https://" + mgr.HTTPSAddr() + "/")
+	if err != nil {
+		t.Fatalf("https get while slowloris connected failed: %v", err)
+	}
+	httpsResp3.Body.Close()
+	if time.Since(t0) > time.Second {
+		t.Fatalf("slowloris TCP connection head-of-line blocked HTTPS request (%v)", time.Since(t0))
+	}
+
+	// 4. Optional public :80 301 redirect
 	redResp, err := httpClient.Get("http://" + mgr.PublicHTTP80Addr() + "/hello?a=1")
 	if err != nil {
 		t.Fatalf("public 80 get: %v", err)
@@ -192,6 +209,12 @@ func TestDecoyConcurrencyCapAndCustomZip(t *testing.T) {
 	mgr.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when concurrency cap reached, got %d", rec.Code)
+	}
+	// RedirectHandler must also enforce the same concurrency cap.
+	recRedir := httptest.NewRecorder()
+	mgr.RedirectHandler().ServeHTTP(recRedir, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recRedir.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on RedirectHandler when concurrency cap reached, got %d", recRedir.Code)
 	}
 	<-mgr.sem
 

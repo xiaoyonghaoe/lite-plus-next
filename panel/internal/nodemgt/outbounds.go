@@ -1,0 +1,649 @@
+package nodemgt
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lite-plus/lite-plus-next/panel/internal/db"
+	"github.com/lite-plus/lite-plus-next/shared/apierr"
+	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
+)
+
+var allowedOutboundProtocols = []string{
+	"freedom", "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "http", "socks",
+}
+
+var allowedOutboundProtocolSet = map[string]struct{}{
+	"freedom":     {},
+	"vless":       {},
+	"vmess":       {},
+	"trojan":      {},
+	"shadowsocks": {},
+	"hysteria2":   {},
+	"tuic":        {},
+	"anytls":      {},
+	"http":        {},
+	"socks":       {},
+}
+
+// Outbound represents a simple single-hop proxy outbound (NO via_outbound / forward chains).
+type Outbound struct {
+	ID              string         `json:"id"`
+	Tag             string         `json:"tag"`
+	Protocol        string         `json:"protocol"`
+	Address         string         `json:"address"`
+	Port            int            `json:"port"`
+	SourceInboundID string         `json:"source_inbound_id,omitempty"`
+	NodeUUIDs       []string       `json:"node_uuids"`
+	Settings        map[string]any `json:"settings"`
+	Enabled         bool           `json:"enabled"`
+	CreatedAt       string         `json:"created_at"`
+	UpdatedAt       string         `json:"updated_at"`
+}
+
+// OutboundInput creates or updates a single-hop outbound.
+type OutboundInput struct {
+	Tag             string         `json:"tag"`
+	Protocol        string         `json:"protocol"`
+	Address         string         `json:"address"`
+	Port            int            `json:"port"`
+	SourceInboundID string         `json:"source_inbound_id,omitempty"`
+	NodeUUIDs       []string       `json:"node_uuids"`
+	Settings        map[string]any `json:"settings,omitempty"`
+	Secrets         map[string]any `json:"secrets,omitempty"` // password, uuid, ss_password, etc.
+	Enabled         *bool          `json:"enabled,omitempty"`
+	DryRun          bool           `json:"dry_run,omitempty"`
+}
+
+// OutboundProbeNodeResult is one row of the standardized parallel multi-node outbound probe matrix (Spec 7.2).
+type OutboundProbeNodeResult struct {
+	NodeUUID      string  `json:"node_uuid"`
+	NodeName      string  `json:"node_name"`
+	OK            bool    `json:"ok"`
+	TCPRTTMs      float64 `json:"tcp_rtt_ms"`
+	HTTPRTTMs     float64 `json:"http_rtt_ms"`
+	EgressIP      string  `json:"egress_ip,omitempty"`
+	ErrorCategory string  `json:"error_category,omitempty"`
+	ErrorDetail   string  `json:"error_detail,omitempty"`
+}
+
+// OutboundProbeRequest supports probing either a saved outbound ID OR an unsaved draft spec ("probe before save").
+type OutboundProbeRequest struct {
+	OutboundID string         `json:"outbound_id,omitempty"`
+	Draft      *OutboundInput `json:"draft,omitempty"`
+	NodeUUIDs  []string       `json:"node_uuids,omitempty"`
+	TestURL    string         `json:"test_url,omitempty"`
+	TimeoutSec int            `json:"timeout_sec,omitempty"`
+}
+
+func outboundSecretsAAD(outboundID string) []byte {
+	return []byte("outbounds:secrets:" + outboundID)
+}
+
+func (s *Service) validateOutboundInput(ctx context.Context, in *OutboundInput, excludeID string) error {
+	in.Tag = strings.TrimSpace(in.Tag)
+	if in.Tag == "" {
+		return apierr.BadRequest(apierr.CodeValidationFailed, "outbound tag is required").WithField("tag")
+	}
+	lowerTag := strings.ToLower(in.Tag)
+	if lowerTag == "direct" || lowerTag == "block" {
+		return apierr.BadRequest(apierr.CodeValidationFailed,
+			fmt.Sprintf("tag %q is reserved for built-in outbounds", in.Tag)).
+			WithField("tag").
+			WithSuggestion("choose a custom outbound tag other than 'direct' or 'block'")
+	}
+
+	in.Protocol = strings.ToLower(strings.TrimSpace(in.Protocol))
+	if in.Protocol == "" {
+		in.Protocol = "freedom"
+	}
+	if _, ok := allowedOutboundProtocolSet[in.Protocol]; !ok {
+		return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("unsupported outbound protocol %q", in.Protocol)).
+			WithField("protocol").WithAllowedValues(allowedOutboundProtocols...)
+	}
+
+	// Hard product-subtraction red line: strictly forbid via_outbound / forward chains!
+	if in.Settings != nil {
+		if _, hasVia := in.Settings["via_outbound"]; hasVia {
+			return apierr.BadRequest(apierr.CodeValidationFailed,
+				"via_outbound / multi-hop forward chains are forbidden in Lite-Plus Next").
+				WithField("settings.via_outbound").
+				WithSuggestion("use single-hop outbounds paired with virtual inbounds and route rules")
+		}
+	}
+
+	if in.Protocol != "freedom" {
+		in.Address = strings.TrimSpace(in.Address)
+		if in.Address == "" {
+			return apierr.BadRequest(apierr.CodeValidationFailed, "address is required for proxy outbound").WithField("address")
+		}
+		if in.Port < 1 || in.Port > 65535 {
+			return apierr.BadRequest(apierr.CodeValidationFailed, "port must be 1..65535").WithField("port")
+		}
+	}
+
+	in.NodeUUIDs = dedupStrings(in.NodeUUIDs)
+	// Verify servers exist & enforce per-node unique tag across outbound_nodes.
+	for _, nid := range in.NodeUUIDs {
+		srv, err := s.loadServer(ctx, nid)
+		if err != nil {
+			return err
+		}
+		var conflictID string
+		err = s.db.QueryRowContext(ctx, `
+			SELECT o.id FROM outbounds o
+			JOIN outbound_nodes onode ON onode.outbound_id = o.id
+			WHERE onode.node_uuid = ? AND lower(o.tag) = lower(?) AND o.id != ?
+			LIMIT 1
+		`, nid, in.Tag, excludeID).Scan(&conflictID)
+		if err == nil && conflictID != "" {
+			return apierr.Conflict(apierr.CodeConflict,
+				fmt.Sprintf("outbound tag %q already exists on node %q", in.Tag, srv.Name)).
+				WithField("tag")
+		}
+	}
+
+	return nil
+}
+
+func (s *Service) ListOutbounds(ctx context.Context, nodeUUID string) ([]Outbound, error) {
+	var rows *sql.Rows
+	var err error
+	if strings.TrimSpace(nodeUUID) != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id,
+			       o.settings_json, o.enabled, o.created_at, o.updated_at
+			FROM outbounds o
+			JOIN outbound_nodes onode ON onode.outbound_id = o.id
+			WHERE onode.node_uuid = ?
+			ORDER BY o.created_at DESC
+		`, strings.TrimSpace(nodeUUID))
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, tag, protocol, address, port, source_inbound_id,
+			       settings_json, enabled, created_at, updated_at
+			FROM outbounds
+			ORDER BY created_at DESC
+		`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Outbound, 0)
+	for rows.Next() {
+		ob, err := scanOutboundRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ob)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].NodeUUIDs = s.loadOutboundNodes(ctx, out[i].ID)
+	}
+	return out, nil
+}
+
+func (s *Service) GetOutbound(ctx context.Context, id string) (*Outbound, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, tag, protocol, address, port, source_inbound_id,
+		       settings_json, enabled, created_at, updated_at
+		FROM outbounds WHERE id = ?
+	`, id)
+	ob, err := scanOutboundRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apierr.NotFound(apierr.CodeNotFound, "outbound not found")
+		}
+		return nil, err
+	}
+	ob.NodeUUIDs = s.loadOutboundNodes(ctx, ob.ID)
+	return &ob, nil
+}
+
+func scanOutboundRow(sc rowScanner) (Outbound, error) {
+	var ob Outbound
+	var srcInb sql.NullString
+	var settingsJSON string
+	var enabled int
+	err := sc.Scan(&ob.ID, &ob.Tag, &ob.Protocol, &ob.Address, &ob.Port, &srcInb,
+		&settingsJSON, &enabled, &ob.CreatedAt, &ob.UpdatedAt)
+	if err != nil {
+		return Outbound{}, err
+	}
+	if srcInb.Valid {
+		ob.SourceInboundID = srcInb.String
+	}
+	ob.Enabled = enabled == 1
+	ob.Settings = make(map[string]any)
+	_ = json.Unmarshal([]byte(settingsJSON), &ob.Settings)
+	ob.NodeUUIDs = []string{}
+	return ob, nil
+}
+
+func (s *Service) loadOutboundNodes(ctx context.Context, outboundID string) []string {
+	rows, err := s.db.QueryContext(ctx, `SELECT node_uuid FROM outbound_nodes WHERE outbound_id = ? ORDER BY node_uuid`, outboundID)
+	if err != nil {
+		return []string{}
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var nid string
+		if rows.Scan(&nid) == nil {
+			out = append(out, nid)
+		}
+	}
+	return out
+}
+
+func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbound, *DryRunResult, error) {
+	if err := s.validateOutboundInput(ctx, &in, ""); err != nil {
+		return nil, nil, err
+	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	if in.DryRun {
+		return nil, &DryRunResult{
+			DryRun:        true,
+			Action:        "outbound.create",
+			Summary:       fmt.Sprintf("Create %s outbound %q on %d nodes", in.Protocol, in.Tag, len(in.NodeUUIDs)),
+			AffectedNodes: in.NodeUUIDs,
+		}, nil
+	}
+
+	id, err := crypto.NewUUIDv4()
+	if err != nil {
+		return nil, nil, err
+	}
+	settingsMap := in.Settings
+	if settingsMap == nil {
+		settingsMap = map[string]any{}
+	}
+	settingsJSON, _ := json.Marshal(settingsMap)
+
+	secretsEnc := ""
+	if len(in.Secrets) > 0 {
+		raw, _ := json.Marshal(in.Secrets)
+		secretsEnc, err = s.keys.Encrypt(crypto.PurposeDBSecrets, raw, outboundSecretsAAD(id))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var srcSQL sql.NullString
+	if strings.TrimSpace(in.SourceInboundID) != "" {
+		srcSQL = sql.NullString{String: strings.TrimSpace(in.SourceInboundID), Valid: true}
+	}
+	nowStr := db.FormatUTC(s.now())
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO outbounds(id, tag, protocol, address, port, source_inbound_id, settings_json, secrets_enc, enabled, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, nowStr); err != nil {
+		return nil, nil, fmt.Errorf("insert outbound: %w", err)
+	}
+	for _, nid := range in.NodeUUIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO outbound_nodes(outbound_id, node_uuid) VALUES(?, ?)`, id, nid); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	for _, nid := range in.NodeUUIDs {
+		_ = s.PushNodeSnapshot(ctx, nid)
+	}
+	ob, err := s.GetOutbound(ctx, id)
+	return ob, nil, err
+}
+
+func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInput) (*Outbound, *DryRunResult, error) {
+	existing, err := s.GetOutbound(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if in.Tag == "" {
+		in.Tag = existing.Tag
+	}
+	if in.Protocol == "" {
+		in.Protocol = existing.Protocol
+	}
+	if in.Address == "" {
+		in.Address = existing.Address
+	}
+	if in.Port == 0 {
+		in.Port = existing.Port
+	}
+	if in.NodeUUIDs == nil {
+		in.NodeUUIDs = existing.NodeUUIDs
+	}
+	if in.Settings == nil {
+		in.Settings = existing.Settings
+	}
+	if err := s.validateOutboundInput(ctx, &in, id); err != nil {
+		return nil, nil, err
+	}
+	enabled := existing.Enabled
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	if in.DryRun {
+		return nil, &DryRunResult{
+			DryRun:        true,
+			Action:        "outbound.update",
+			Summary:       fmt.Sprintf("Update outbound %q", in.Tag),
+			AffectedNodes: dedupStrings(append(existing.NodeUUIDs, in.NodeUUIDs...)),
+		}, nil
+	}
+
+	settingsJSON, _ := json.Marshal(in.Settings)
+	var curSecretsEnc string
+	_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, id).Scan(&curSecretsEnc)
+	secretsEnc := curSecretsEnc
+	if len(in.Secrets) > 0 {
+		raw, _ := json.Marshal(in.Secrets)
+		secretsEnc, err = s.keys.Encrypt(crypto.PurposeDBSecrets, raw, outboundSecretsAAD(id))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var srcSQL sql.NullString
+	src := strings.TrimSpace(in.SourceInboundID)
+	if src == "" {
+		src = existing.SourceInboundID
+	}
+	if src != "" {
+		srcSQL = sql.NullString{String: src, Valid: true}
+	}
+	nowStr := db.FormatUTC(s.now())
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE outbounds
+		SET tag = ?, protocol = ?, address = ?, port = ?, source_inbound_id = ?,
+		    settings_json = ?, secrets_enc = ?, enabled = ?, updated_at = ?
+		WHERE id = ?
+	`, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, id); err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbound_nodes WHERE outbound_id = ?`, id); err != nil {
+		return nil, nil, err
+	}
+	for _, nid := range in.NodeUUIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO outbound_nodes(outbound_id, node_uuid) VALUES(?, ?)`, id, nid); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	for _, nid := range dedupStrings(append(existing.NodeUUIDs, in.NodeUUIDs...)) {
+		_ = s.PushNodeSnapshot(ctx, nid)
+	}
+	ob, err := s.GetOutbound(ctx, id)
+	return ob, nil, err
+}
+
+func (s *Service) DeleteOutbound(ctx context.Context, id string) error {
+	existing, err := s.GetOutbound(ctx, id)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM outbounds WHERE id = ?`, id); err != nil {
+		return err
+	}
+	for _, nid := range existing.NodeUUIDs {
+		_ = s.PushNodeSnapshot(ctx, nid)
+	}
+	return nil
+}
+
+// BuildOutboundFromInbound constructs an OutboundInput one-click draft from an existing landing inbound.
+func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string) (*OutboundInput, error) {
+	inb, err := s.GetInbound(ctx, inboundID)
+	if err != nil {
+		return nil, err
+	}
+	srv, err := s.loadServer(ctx, inb.NodeUUID)
+	if err != nil {
+		return nil, err
+	}
+	host := srv.IPv4
+	if host == "" {
+		host = srv.IPv6
+	}
+	if inb.ShareStrategy == "other" && inb.PublicHost != "" {
+		host = inb.PublicHost
+	} else if inb.Settings.TLSDomain != "" {
+		host = inb.Settings.TLSDomain
+	}
+	port := inb.Port
+	if inb.PublicPort > 0 {
+		port = inb.PublicPort
+	}
+
+	settings := map[string]any{
+		"transport": inb.Transport,
+		"security":  inb.Security,
+	}
+	if inb.Flow != "" {
+		settings["flow"] = inb.Flow
+	}
+	if inb.Settings.SNI != "" {
+		settings["sni"] = inb.Settings.SNI
+	}
+	if inb.Security == "reality" {
+		settings["reality_public_key"] = inb.Settings.RealityPublicKey
+		settings["reality_short_id"] = inb.Settings.RealityShortID
+		settings["fingerprint"] = inb.Settings.Fingerprint
+	}
+	if inb.Protocol == "shadowsocks" {
+		settings["method"] = inb.Settings.SSMethod
+		settings["ss_method"] = inb.Settings.SSMethod
+	}
+	if inb.Protocol == "ws" || inb.Transport == "ws" {
+		settings["ws_path"] = inb.Settings.WSPath
+		settings["ws_host"] = inb.Settings.WSHost
+	}
+
+	secrets := map[string]any{}
+	var secEnc string
+	if err := s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM inbounds WHERE id = ?`, inboundID).Scan(&secEnc); err == nil && secEnc != "" {
+		if inbSec, derr := s.decryptInboundSecrets(inboundID, secEnc); derr == nil {
+			if inbSec.SSServerKey != "" {
+				secrets["password"] = inbSec.SSServerKey
+				secrets["server_key"] = inbSec.SSServerKey
+			}
+			if len(inbSec.Accounts) > 0 {
+				secrets["username"] = inbSec.Accounts[0].User
+				secrets["password"] = inbSec.Accounts[0].Pass
+			}
+		}
+	}
+
+	return &OutboundInput{
+		Tag:             inb.Name,
+		Protocol:        inb.Protocol,
+		Address:         host,
+		Port:            port,
+		SourceInboundID: inb.ID,
+		Settings:        settings,
+		Secrets:         secrets,
+	}, nil
+}
+
+// ProbeOutbound runs parallel multi-node proxy.outbound.probe RPCs supporting BOTH saved outbounds
+// and unsaved draft specs ("probe before save", Spec Section 7.2).
+func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) ([]OutboundProbeNodeResult, error) {
+	var spec wsproto.ProxyOutboundSpec
+	var targetNodes []string
+
+	if req.OutboundID != "" {
+		ob, err := s.GetOutbound(ctx, req.OutboundID)
+		if err != nil {
+			return nil, err
+		}
+		mergedSettings := make(map[string]any, len(ob.Settings))
+		for k, v := range ob.Settings {
+			mergedSettings[k] = v
+		}
+		var secEnc string
+		_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, ob.ID).Scan(&secEnc)
+		if secEnc != "" {
+			if raw, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, secEnc, outboundSecretsAAD(ob.ID)); derr == nil {
+				var secMap map[string]any
+				if json.Unmarshal(raw, &secMap) == nil {
+					for k, v := range secMap {
+						mergedSettings[k] = v
+					}
+				}
+			}
+		}
+		spec = wsproto.ProxyOutboundSpec{
+			ID:       ob.ID,
+			Tag:      ob.Tag,
+			Protocol: ob.Protocol,
+			Address:  ob.Address,
+			Port:     ob.Port,
+			Settings: mergedSettings,
+		}
+		targetNodes = ob.NodeUUIDs
+	} else if req.Draft != nil {
+		d := req.Draft
+		proto := strings.ToLower(strings.TrimSpace(d.Protocol))
+		if _, ok := allowedOutboundProtocolSet[proto]; !ok {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("unsupported protocol %q", proto)).
+				WithField("draft.protocol").WithAllowedValues(allowedOutboundProtocols...)
+		}
+		merged := make(map[string]any)
+		for k, v := range d.Settings {
+			merged[k] = v
+		}
+		for k, v := range d.Secrets {
+			merged[k] = v
+		}
+		spec = wsproto.ProxyOutboundSpec{
+			ID:       "draft",
+			Tag:      d.Tag,
+			Protocol: proto,
+			Address:  strings.TrimSpace(d.Address),
+			Port:     d.Port,
+			Settings: merged,
+		}
+		targetNodes = d.NodeUUIDs
+	} else {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "either outbound_id or draft is required")
+	}
+
+	if len(req.NodeUUIDs) > 0 {
+		targetNodes = req.NodeUUIDs
+	}
+	targetNodes = dedupStrings(targetNodes)
+	if len(targetNodes) == 0 {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "at least one node_uuid is required to run probe").WithField("node_uuids")
+	}
+
+	testURL := strings.TrimSpace(req.TestURL)
+	if testURL == "" {
+		testURL = "https://www.gstatic.com/generate_204"
+	}
+	timeoutSec := req.TimeoutSec
+	if timeoutSec <= 0 || timeoutSec > 30 {
+		timeoutSec = 8
+	}
+
+	results := make([]OutboundProbeNodeResult, len(targetNodes))
+	var wg sync.WaitGroup
+	for i, nid := range targetNodes {
+		wg.Add(1)
+		go func(idx int, nodeUUID string) {
+			defer wg.Done()
+			nodeName := nodeUUID
+			if srv, err := s.loadServer(ctx, nodeUUID); err == nil {
+				nodeName = srv.Name
+			}
+			if s.hub == nil || !s.isNodeOnline(nodeUUID) {
+				results[idx] = OutboundProbeNodeResult{
+					NodeUUID:      nodeUUID,
+					NodeName:      nodeName,
+					OK:            false,
+					ErrorCategory: wsproto.ProbeErrAgentOffline,
+					ErrorDetail:   "target agent is offline",
+				}
+				return
+			}
+			rpcCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec+3)*time.Second)
+			defer cancel()
+			respFrame, err := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeProxyOutboundProbe, wsproto.ProxyOutboundProbeRequest{
+				Outbound:   spec,
+				TestURL:    testURL,
+				TimeoutSec: timeoutSec,
+			})
+			if err != nil {
+				cat := wsproto.ProbeErrHTTPTimeout
+				if apiErr, ok := err.(*apierr.Error); ok && apiErr.Code == apierr.CodeAgentOffline {
+					cat = wsproto.ProbeErrAgentOffline
+				}
+				results[idx] = OutboundProbeNodeResult{
+					NodeUUID:      nodeUUID,
+					NodeName:      nodeName,
+					OK:            false,
+					ErrorCategory: cat,
+					ErrorDetail:   err.Error(),
+				}
+				return
+			}
+			var pr wsproto.ProxyOutboundProbeResponse
+			if err := respFrame.DecodePayload(&pr); err != nil {
+				results[idx] = OutboundProbeNodeResult{
+					NodeUUID:      nodeUUID,
+					NodeName:      nodeName,
+					OK:            false,
+					ErrorCategory: wsproto.ProbeErrHTTPTimeout,
+					ErrorDetail:   err.Error(),
+				}
+				return
+			}
+			results[idx] = OutboundProbeNodeResult{
+				NodeUUID:      nodeUUID,
+				NodeName:      nodeName,
+				OK:            pr.OK,
+				TCPRTTMs:      pr.TCPRTTMs,
+				HTTPRTTMs:     pr.HTTPRTTMs,
+				EgressIP:      pr.EgressIP,
+				ErrorCategory: pr.ErrorCategory,
+				ErrorDetail:   pr.ErrorDetail,
+			}
+		}(i, nid)
+	}
+	wg.Wait()
+	return results, nil
+}

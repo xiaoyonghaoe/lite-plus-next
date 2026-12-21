@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
@@ -209,6 +210,37 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 		}
 	}
 	return &manifest, changed, nil
+}
+
+// IsGeoRepoConfigured reports whether a geo-rules repository has been explicitly saved in system_settings.
+func (s *Service) IsGeoRepoConfigured(ctx context.Context) bool {
+	var raw string
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key = ?`, settingKeyGeoConfig).Scan(&raw); err != nil {
+		return false
+	}
+	var cfg GeoDataConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return false
+	}
+	return strings.TrimSpace(cfg.OwnerRepo) != "" && strings.Contains(cfg.OwnerRepo, "/")
+}
+
+// StartGeoManifestScheduler periodically syncs geo-rules manifest.json every 30 minutes when a repo is configured.
+func (s *Service) StartGeoManifestScheduler(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if s.IsGeoRepoConfigured(ctx) {
+					_, _, _ = s.SyncGeoManifest(ctx)
+				}
+			}
+		}
+	}()
 }
 
 // GetGeoCatalog returns the authoritative built-in geosite/geoip catalog + current config/manifest.

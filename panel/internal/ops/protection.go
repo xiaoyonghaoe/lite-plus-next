@@ -358,32 +358,58 @@ func (s *Service) autoUnbanWhitelistedIPs(ctx context.Context, nodeUUID string, 
 	}
 }
 
+type protectionPolicyWire struct {
+	wsproto.ProtectionPolicySpec
+	RequestThreshold int   `json:"request_threshold,omitempty"`
+	RequestWindowSec int   `json:"request_window_sec,omitempty"`
+	PathStatus       []int `json:"path_status,omitempty"`
+	PathThreshold    int   `json:"path_threshold,omitempty"`
+	PathWindowSec    int   `json:"path_window_sec,omitempty"`
+}
+
+type protectionApplyWire struct {
+	Revision       int64                  `json:"revision"`
+	Enabled        bool                   `json:"enabled"`
+	RuntimeEnabled bool                   `json:"runtime_enabled"`
+	WhitelistCIDRs []string               `json:"whitelist_cidrs,omitempty"`
+	Policies       []protectionPolicyWire `json:"policies,omitempty"`
+	LogSources     []ProtectionLogSource  `json:"log_sources,omitempty"`
+}
+
 func (s *Service) pushProtectionApply(ctx context.Context, cfg *ProtectionNodeConfig) {
 	if s.hub == nil || !s.isNodeConnected(cfg.NodeUUID) {
 		return
 	}
-	specs := make([]wsproto.ProtectionPolicySpec, 0, len(cfg.Policies))
+	specs := make([]protectionPolicyWire, 0, len(cfg.Policies))
 	for _, p := range cfg.Policies {
-		specs = append(specs, wsproto.ProtectionPolicySpec{
-			ID:           p.ID,
-			Mode:         p.Mode,
-			Protocol:     p.Protocol,
-			Port:         p.Port,
-			SynRate:      p.SynRate,
-			SynBurst:     p.SynBurst,
-			ConnLimit:    p.ConnLimit,
-			LogSourceID:  p.LogSourceID,
-			BanDurationS: p.BanDurationSec,
-			GroupID:      p.GroupID,
-			Paths:        p.Paths,
+		specs = append(specs, protectionPolicyWire{
+			ProtectionPolicySpec: wsproto.ProtectionPolicySpec{
+				ID:           p.ID,
+				Mode:         p.Mode,
+				Protocol:     p.Protocol,
+				Port:         p.Port,
+				SynRate:      p.SynRate,
+				SynBurst:     p.SynBurst,
+				ConnLimit:    p.ConnLimit,
+				LogSourceID:  p.LogSourceID,
+				BanDurationS: p.BanDurationSec,
+				GroupID:      p.GroupID,
+				Paths:        p.Paths,
+			},
+			RequestThreshold: p.RequestThreshold,
+			RequestWindowSec: p.RequestWindowSec,
+			PathStatus:       p.PathStatus,
+			PathThreshold:    p.PathThreshold,
+			PathWindowSec:    p.PathWindowSec,
 		})
 	}
-	_, _ = s.hub.CallRPC(ctx, cfg.NodeUUID, wsproto.TypeProtectionApply, wsproto.ProtectionApplyPayload{
+	_, _ = s.hub.CallRPC(ctx, cfg.NodeUUID, wsproto.TypeProtectionApply, protectionApplyWire{
 		Revision:       cfg.Revision,
 		Enabled:        cfg.Enabled,
 		RuntimeEnabled: cfg.RuntimeEnabled,
 		WhitelistCIDRs: cfg.Whitelist,
 		Policies:       specs,
+		LogSources:     cfg.LogSources,
 	})
 }
 
@@ -593,19 +619,31 @@ func (s *Service) ListProtectionGroups(ctx context.Context) ([]ProtectionGroup, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	out := make([]ProtectionGroup, 0)
 	for rows.Next() {
 		var g ProtectionGroup
 		if err := rows.Scan(&g.ID, &g.Name, &g.Revision, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
-		members, _ := s.listGroupMembers(ctx, g.ID)
-		g.Members = members
 		out = append(out, g)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	// Close rows before querying members to avoid SQLite MaxOpenConns(1) deadlock.
+	for i := range out {
+		members, err := s.listGroupMembers(ctx, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Members = members
+	}
+	return out, nil
 }
 
 // BroadcastGroupBan bumps group revision and fans out a shared ban to all other group members (skipping whitelisted nodes).

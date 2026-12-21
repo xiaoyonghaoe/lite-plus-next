@@ -156,9 +156,13 @@ func (s *Service) GetLatestFX(ctx context.Context) (*FXSnapshot, error) {
 	}, nil
 }
 
-// StartFXRefreshLoop periodically refreshes Frankfurter FX snapshots every 6 hours until ctx is cancelled.
+// StartFXRefreshLoop performs an immediate non-blocking startup FX fetch and then refreshes every 6 hours.
 func (s *Service) StartFXRefreshLoop(ctx context.Context) {
 	go func() {
+		initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, _ = s.FetchLatestFX(initCtx)
+		cancel()
+
 		ticker := time.NewTicker(FXRefreshInterval)
 		defer ticker.Stop()
 		for {

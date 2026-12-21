@@ -1,7 +1,6 @@
 package sub
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -18,15 +17,13 @@ import (
 // and admin subscription operations (/api/v1/sub/*), matching api.ModuleRegistrar.
 func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	// Panel-direct public subscription distribution endpoint:
-	// Mounts default /s/{token} AND any custom configured sub_path from cf_edge_config.
+	// Mounts default /s/{token} AND registers a live dynamic sub_path dispatcher so
+	// changes to cf_edge_config.sub_path take effect immediately without restarting Panel.
 	mux.HandleFunc("GET /s/{token}", s.handleDirectSubscription)
-	if s.cfSvc != nil {
-		if cfg, err := s.cfSvc.GetEdgeConfig(context.Background()); err == nil && cfg != nil {
-			p := strings.Trim(cfg.SubPath, "/")
-			if p != "" && p != "s" && !strings.HasPrefix(p, "api") {
-				mux.HandleFunc("GET /"+p+"/{token}", s.handleDirectSubscription)
-			}
-		}
+	if deps.RegisterDynamic != nil {
+		deps.RegisterDynamic(s.TryServeDynamicSubscription)
+	} else {
+		mux.HandleFunc("GET /{subpath}/{token}", s.handleDynamicSubscription)
 	}
 
 	readScoped := func(h http.HandlerFunc) http.Handler {
@@ -103,6 +100,51 @@ func (s *Service) ServeSubscription(w http.ResponseWriter, r *http.Request, rawT
 
 func (s *Service) handleDirectSubscription(w http.ResponseWriter, r *http.Request) {
 	s.ServeSubscription(w, r, r.PathValue("token"))
+}
+
+// TryServeDynamicSubscription inspects the live cf_edge_config.sub_path on each GET request
+// so updating sub_path takes effect immediately without restarting Panel.
+func (s *Service) TryServeDynamicSubscription(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	subPath := s.resolveLiveSubPath(r)
+	if subPath == "" || subPath == "s" || strings.HasPrefix(subPath, "api") {
+		return false
+	}
+	clean := strings.Trim(r.URL.Path, "/")
+	prefix := subPath + "/"
+	if !strings.HasPrefix(clean, prefix) {
+		return false
+	}
+	token := strings.TrimPrefix(clean, prefix)
+	if token == "" || strings.Contains(token, "/") {
+		return false
+	}
+	s.ServeSubscription(w, r, token)
+	return true
+}
+
+func (s *Service) handleDynamicSubscription(w http.ResponseWriter, r *http.Request) {
+	if s.TryServeDynamicSubscription(w, r) {
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Service) resolveLiveSubPath(r *http.Request) string {
+	if s.cfSvc != nil {
+		if cfg, err := s.cfSvc.GetEdgeConfig(r.Context()); err == nil && cfg != nil {
+			return strings.Trim(strings.TrimSpace(cfg.SubPath), "/")
+		}
+	}
+	if s.db != nil {
+		var p string
+		if err := s.db.QueryRowContext(r.Context(), `SELECT sub_path FROM cf_edge_config WHERE id = 1`).Scan(&p); err == nil {
+			return strings.Trim(strings.TrimSpace(p), "/")
+		}
+	}
+	return "s"
 }
 
 func (s *Service) handlePreviewUserSubscription(w http.ResponseWriter, r *http.Request) {

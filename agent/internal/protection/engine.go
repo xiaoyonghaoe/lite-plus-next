@@ -351,6 +351,50 @@ func (m *Manager) ApplyGroupSnapshot(ctx context.Context, snap wsproto.Protectio
 	return wsproto.GenericAckResponse{OK: true, Detail: fmt.Sprintf("group %s synced (%d bans)", snap.GroupID, len(snap.Bans))}, nil
 }
 
+// RecordHit processes a triggered L7 detection hit: skips whitelisted IPs, applies a local nftables ban
+// when the policy is in enforce mode, and emits event.notify (protection_hit) via onHit callback.
+func (m *Manager) RecordHit(ctx context.Context, hit L7Hit) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(hit.IP))
+	if err != nil {
+		return
+	}
+	addr = addr.Unmap()
+
+	m.mu.RLock()
+	whitelisted := isWhitelisted(addr, m.whitelist)
+	cb := m.onHit
+	m.mu.RUnlock()
+	if whitelisted {
+		return
+	}
+
+	dur := hit.BanDuration
+	if dur == 0 {
+		dur = DefaultBanDurationSec
+	}
+	if strings.EqualFold(hit.Mode, "enforce") {
+		_, _ = m.ApplyBan(ctx, wsproto.ProtectionBanPayload{
+			Action:      "ban",
+			IP:          addr.String(),
+			ReasonType:  "local",
+			GroupID:     hit.GroupID,
+			DurationSec: dur,
+		})
+	}
+	if cb != nil {
+		cb(map[string]any{
+			"ip":           addr.String(),
+			"policy_id":    hit.PolicyID,
+			"source_id":    hit.SourceID,
+			"reason":       hit.Reason,
+			"mode":         hit.Mode,
+			"count":        hit.Count,
+			"duration_sec": dur,
+			"group_id":     hit.GroupID,
+		})
+	}
+}
+
 // ActiveBans returns a snapshot of currently tracked ban IPs (for inspection/testing).
 func (m *Manager) ActiveBans() map[string]banEntry {
 	m.mu.RLock()

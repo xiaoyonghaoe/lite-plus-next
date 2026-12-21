@@ -88,7 +88,7 @@ func NewService(sqlDB *sql.DB, keys *crypto.KeyRing, hub HubClient, cfSvc *cf.Se
 		now:        db.NowUTC,
 		srsCache:   make(map[string]*cachedSRS),
 	}
-	s.acmeIssuer = &defaultACMEIssuer{now: s.now}
+	s.acmeIssuer = NewACMEv2Issuer(sqlDB, keys, "")
 	return s
 }
 

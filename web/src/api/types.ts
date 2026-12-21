@@ -1,0 +1,451 @@
+import type {
+  AddressStack,
+  InboundSecurity,
+  InboundTransport,
+  ProxyCore,
+  ProxyProtocol,
+  SsNetwork,
+} from '../lib/inboundRules';
+
+export interface ServerItem {
+  uuid: string;
+  name: string;
+  tags: string;
+  weight: number;
+  region: string;
+  region_override: string;
+  public_remark: string;
+  private_remark: string;
+  hidden: boolean;
+  bandwidth_text: string;
+  ipv4: string;
+  ipv6: string;
+  dial_stack: 'dual' | 'ipv4' | 'ipv6' | 'prefer_ipv4' | 'prefer_ipv6';
+  ssh_port: number;
+  ssh_whitelist_enabled: boolean;
+  traffic_limit_bytes: number;
+  traffic_limit_type: 'sum' | 'max' | 'min' | 'up' | 'down';
+  traffic_reset_day: number;
+  billing_price_micros: number;
+  billing_currency: string;
+  billing_cycle_days: number;
+  billing_expired_at: string | null;
+  auto_renewal: boolean;
+  online: boolean;
+  last_seen_at: string | null;
+  // Optional live metrics attached by server list / summary endpoint
+  cpu_pct?: number;
+  mem_pct?: number;
+  disk_pct?: number;
+  load_1?: number;
+  net_up_bps?: number;
+  net_down_bps?: number;
+  month_used_bytes?: number;
+  os?: string;
+  arch?: string;
+  previous_token_expires_at?: string | null;
+}
+
+export interface ServerInstallCommandResponse {
+  server_uuid: string;
+  token_masked: string;
+  previous_token_expires_at: string | null;
+  linux_cmd: string;
+  docker_cmd: string;
+}
+
+export interface VirtualInboundItem {
+  id: number;
+  inbound_id: string;
+  name: string;
+  grant_count?: number;
+  created_at: string;
+}
+
+export interface InboundSettings {
+  ss_method?: string;
+  ss_network?: SsNetwork;
+  tcp_header?: 'none' | 'http';
+  tcp_host?: string;
+  ws_path?: string;
+  ws_host?: string;
+  grpc_service?: string;
+  grpc_multi?: boolean;
+  http_path?: string;
+  http_host?: string;
+  http_mode?: 'auto' | 'packet-up' | 'stream-up' | 'stream-one';
+  alpn?: string;
+  sni?: string;
+  tls_domain?: string;
+  fallback_enabled?: boolean;
+  fallback_dest?: string;
+  reality_dest?: string;
+  reality_sni?: string;
+  reality_fingerprint?: string;
+  reality_short_id?: string;
+  reality_public_key?: string;
+  reality_spider_x?: string;
+  sniffing?: boolean;
+  dest_override?: string;
+  route_only?: boolean;
+  udp_fragment?: boolean;
+  anytls_keepalive?: string;
+  padding_scheme?: string;
+  allow_transparent?: boolean;
+  accounts_user?: string;
+}
+
+export interface InboundItem {
+  id: string;
+  node_uuid: string;
+  node_name?: string;
+  name: string;
+  enabled: boolean;
+  sort_index: number;
+  protocol: ProxyProtocol;
+  core: ProxyCore;
+  listen: string;
+  stack: AddressStack;
+  port: number;
+  transport: InboundTransport;
+  security: InboundSecurity;
+  cert_id: string | null;
+  flow: string;
+  share_strategy: 'node' | 'listen' | 'other' | 'none';
+  public_host: string;
+  public_port: number;
+  firewall_allow: boolean;
+  firewall_allow_nodes: string[];
+  max_conns_per_ip: number;
+  settings: InboundSettings;
+  virtual_inbounds: VirtualInboundItem[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RealityProbeResult {
+  ok: boolean;
+  rtt_ms: number;
+  tls13: boolean;
+  alpn: string;
+  san: string[];
+  error?: string;
+}
+
+export interface OutboundItem {
+  id: string;
+  tag: string;
+  protocol: ProxyProtocol | 'freedom';
+  address: string;
+  port: number;
+  source_inbound_id: string | null;
+  node_uuids: string[];
+  settings: Record<string, string | number | boolean>;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OutboundProbeNodeResult {
+  node_uuid: string;
+  node_name: string;
+  ok: boolean;
+  tcp_rtt_ms: number | null;
+  http_rtt_ms: number | null;
+  egress_ip: string;
+  error_category: string;
+  error_detail: string;
+}
+
+export interface RouteSourceRef {
+  inbound_id: string;
+  inbound_name?: string;
+  virtual_inbound_id: number | null;
+  virtual_inbound_name?: string;
+  core?: ProxyCore;
+}
+
+export interface RouteItem {
+  id: string;
+  name: string;
+  priority: number;
+  enabled: boolean;
+  node_uuids: string[];
+  sources: RouteSourceRef[];
+  domains: string[];
+  ips: string[];
+  ports: string;
+  network: string;
+  protocols: string[];
+  source_cidrs: string[];
+  target_outbound_tag: string;
+  failover_policy: 'none' | 'failover';
+  backup_outbound_tag: string;
+  created_at: string;
+}
+
+export interface GeoDataSourceConfig {
+  repo: string;
+  branch: string;
+  path_prefix: string;
+  mirror_base_url: string;
+  refresh_interval_hours: number;
+  strict_parity: boolean;
+  last_tag?: string;
+  last_sha256?: string;
+  last_checked_at?: string;
+}
+
+export interface RouteHitTestResult {
+  final_outbound: string;
+  matched_rule_id: string | null;
+  matched_rule_name: string | null;
+  dns_ips: string[];
+  user_authorized: boolean | null;
+  warnings: string[];
+  trace: Array<{
+    rule_id: string;
+    rule_name: string;
+    priority: number;
+    matched: boolean;
+    reason: string;
+  }>;
+}
+
+export interface UserExtraLinkItem {
+  id: string;
+  kind: 'link' | 'subscription';
+  url: string;
+  remark: string;
+  name_prefix: string;
+  enabled: boolean;
+  expires_at: string | null;
+  last_error: string;
+}
+
+export interface UserGrantRef {
+  inbound_id: string;
+  virtual_inbound_id: number | null;
+}
+
+export interface ProxyUserItem {
+  id: string;
+  username: string;
+  status: 'active' | 'disabled' | 'expired';
+  quota_bytes: number;
+  used_bytes: number;
+  traffic_reset_day: number;
+  expires_at: string | null;
+  rate_limit_bps: number;
+  device_limit: number;
+  remark: string;
+  grants: UserGrantRef[];
+  online_ips: Array<{ node_uuid: string; node_name?: string; ip: string; last_seen_at: string }>;
+  extra_links: UserExtraLinkItem[];
+  subscription_token?: string;
+  subscription_url?: string;
+  created_at: string;
+}
+
+export interface DecoySiteItem {
+  id: string;
+  node_uuid: string;
+  node_name?: string;
+  domain: string;
+  cert_id: string | null;
+  cf_credential_id: string | null;
+  template: 'corporate' | 'blog' | 'saas' | 'status';
+  enable_http80: boolean;
+  max_conns: number;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface CertItem {
+  id: string;
+  mode: 'root' | 'acme' | 'file';
+  domain: string;
+  node_uuid: string | null;
+  node_name?: string;
+  root_cert_id: string | null;
+  share_domain: string;
+  cf_credential_id: string | null;
+  cert_path: string;
+  key_path: string;
+  fingerprint_sha256: string;
+  issuer: string;
+  status: 'pending' | 'issued' | 'failed';
+  auto_renew: boolean;
+  expires_at: string | null;
+  last_error: string;
+  bound_count?: number;
+}
+
+export interface StatsOverviewResponse {
+  stats_enabled: boolean;
+  updated_at: string;
+  node_usage: Array<{
+    node_uuid: string;
+    node_name: string;
+    inbound_id: string;
+    inbound_name: string;
+    virtual_inbound_id: number | null;
+    virtual_inbound_name: string | null;
+    upload_bytes: number;
+    download_bytes: number;
+  }>;
+  domain_granularity: '5m' | '30m' | '1d';
+  time_buckets: Array<{
+    label: string;
+    upload_bytes: number;
+    download_bytes: number;
+  }>;
+  top_domains: Array<{
+    rank: number;
+    root_domain: string;
+    upload_bytes: number;
+    download_bytes: number;
+    total_bytes: number;
+    bucket_bytes: number[];
+  }>;
+}
+
+export interface MonitorTargetItem {
+  id: string;
+  kind: 'latency' | 'return_route';
+  name: string;
+  target: string;
+  mode: 'icmp' | 'tcping' | 'httping' | 'traceroute';
+  ip_version: 4 | 6;
+  isp: string;
+  expected_route: string;
+  default_on: boolean;
+  apply_to_new: boolean;
+  interval_sec: number;
+  bound_node_uuids: string[];
+  cn_reachability_nodes?: string[];
+}
+
+export interface NotifyTelegramConfig {
+  enabled: boolean;
+  bot_token_masked: string;
+  has_bot_token: boolean;
+  chat_id: string;
+  message_thread_id: string;
+  api_base_url: string;
+  event_login: boolean;
+  event_node_online_offline: boolean;
+  event_renewal_expiry: boolean;
+  event_return_route: boolean;
+  silence_mode: 'off' | '24h' | '3d' | '7d' | 'forever';
+  silence_until: string | null;
+}
+
+export interface BillingRecordItem {
+  id: string;
+  server_uuid: string | null;
+  server_name: string;
+  paid_date: string; // YYYY-MM-DD
+  type: 'renewal' | 'ip_change' | 'traffic_reset' | 'one_time';
+  amount_micros: number;
+  currency: string;
+  fx_rate_usd: string;
+  note: string;
+  created_at: string;
+}
+
+export interface FxRateSnapshot {
+  base_currency: string;
+  rates: Record<string, number>;
+  freshness: 'latest' | 'cached' | 'expired' | 'unavailable';
+  fetched_at: string | null;
+}
+
+export interface FirewallNodePolicy {
+  node_uuid: string;
+  revision: number;
+  default_deny_v4: boolean;
+  default_deny_v6: boolean;
+  block_ping_v4: boolean;
+  block_ping_v6: boolean;
+  protection_enabled?: boolean;
+}
+
+export interface FirewallRuleItem {
+  id: string;
+  node_uuid: string;
+  origin: 'web' | 'imported' | 'inbound' | 'file' | 'host';
+  inbound_id: string | null;
+  action: 'allow' | 'deny';
+  protocol: 'tcp' | 'udp';
+  port: string;
+  source: string;
+  stack: 'v4' | 'v6';
+  priority: number;
+  enabled: boolean;
+  comment: string;
+}
+
+export interface SshWhitelistEntry {
+  id: string;
+  scope: 'global' | 'node';
+  node_uuid: string | null;
+  cidr: string;
+  note: string;
+  created_at: string;
+}
+
+export interface SshTempGrant {
+  id: string;
+  node_uuid: string;
+  scope: 'my_ip' | 'all';
+  client_ip: string;
+  ttl_sec: number;
+  source: 'panel' | 'cf_2fa';
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface CfCredentialItem {
+  id: string;
+  name: string;
+  root_domain: string;
+  zone_id: string;
+  account_id: string;
+  token_masked: string;
+  status: 'ok' | 'failed' | 'unknown';
+  last_verified_at: string | null;
+}
+
+export interface CfEdgeConfig {
+  sub_mode: 'panel' | 'cf_kv';
+  sub_base_url: string;
+  sub_path: string;
+  public_kv_account_id: string;
+  public_kv_namespace_id: string;
+  has_public_kv_token: boolean;
+  probe_push_interval_min: number;
+  probe_admin_uuid: string;
+  ssh_kv_account_id: string;
+  ssh_kv_namespace_id: string;
+  has_ssh_kv_token: boolean;
+  has_ssh_totp_secret: boolean;
+}
+
+export interface DashboardSummary {
+  db_size_bytes: number;
+  today_upload_bytes: number;
+  today_download_bytes: number;
+  avg_latency_ms: number;
+  monitor_target_count: number;
+  loss_alert_count: number;
+  latency_trend_6h: number[];
+  alerts: {
+    offline: number;
+    load: number;
+    latency: number;
+    expiring_soon: number;
+  };
+  today_hourly: Array<{ hour: string; up_gib: number; down_gib: number }>;
+  daily_billed_30d: Array<{ date: string; gib: number }>;
+}

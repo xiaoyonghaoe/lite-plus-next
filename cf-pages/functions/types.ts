@@ -42,12 +42,95 @@ export interface EdgeEnv {
 
 export interface SubSnapshotKV {
   username: string;
-  used_bytes: number;
-  quota_bytes: number;
-  expires_at: string | null;
-  node_count: number;
-  targets: Partial<Record<SubscriptionTarget, string>>;
+  upload_bytes?: number;
+  download_bytes?: number;
+  used_bytes?: number;
+  quota_bytes?: number;
+  expires_at?: string | null;
+  node_count?: number;
+  userinfo?: string;
+  profile_title?: string;
+  targets?: Partial<Record<SubscriptionTarget, string>>;
+  updated_at?: string;
+}
+
+export interface ProbeLatencyTarget {
+  id: string;
+  name: string;
+  rtt_ms: number | null;
+  loss_pct: number;
+  bars_1h: Array<'ok' | 'warn' | 'down'>;
+}
+
+export interface ProbeLiveNode {
+  uuid: string;
+  name: string;
+  region: string;
+  os: string;
+  arch: string;
+  online: boolean;
+  last_seen_at: string;
+  cpu_pct: number;
+  mem_pct: number;
+  swap_pct: number;
+  disk_pct: number;
+  load_1: number;
+  net_up_bps: number;
+  net_down_bps: number;
+  total_up_bytes: number;
+  total_down_bytes: number;
+  month_used_bytes: number;
+  month_limit_bytes: number;
+  reset_in_days?: number;
+  billing_monthly_label?: string;
+  expiry_days_left?: number | null;
+  latency_targets: ProbeLatencyTarget[];
+  return_routes?: Array<{ isp: string; route: string; ok: boolean }>;
+}
+
+export interface ProbeLiveKV {
   updated_at: string;
+  nodes: ProbeLiveNode[];
+}
+
+export interface ProbeHistoryPoint {
+  ts: string;
+  up_bps: number;
+  down_bps: number;
+  cpu_pct?: number;
+  mem_pct?: number;
+  avg_rtt_ms?: number;
+}
+
+export interface ProbeHistoryKV {
+  updated_at: string;
+  aggregate: ProbeHistoryPoint[];
+  by_node: Record<
+    string,
+    {
+      load: Array<{ ts: string; cpu: number; mem: number; load: number }>;
+      ping: Array<{ ts: string; target: string; rtt_ms: number | null; loss_pct: number }>;
+    }
+  >;
+}
+
+export interface ProbeMetaKV {
+  site_title: string;
+  site_description?: string;
+  allow_public_billing?: boolean;
+  updated_at: string;
+  nodes: Array<{
+    uuid: string;
+    name: string;
+    region: string;
+    os: string;
+    arch: string;
+    cpu_cores: number;
+    mem_total_bytes: number;
+    disk_total_bytes: number;
+    bandwidth_text: string;
+    weight: number;
+  }>;
 }
 
 export interface SSHCommandQueueItem {
@@ -59,4 +142,18 @@ export interface SSHCommandQueueItem {
   ttl_sec: number;
   created_at: string;
   expires_at: string;
+}
+
+export interface SSHNodeStatusKV {
+  node_uuid: string;
+  open: boolean;
+  scope?: 'my_ip' | 'all';
+  client_ip?: string;
+  expires_at?: string;
+  updated_at: string;
+}
+
+export interface TOTPGuardRecord {
+  last_used_slot: number;
+  ip_failures: Record<string, { count: number; window_start_ms: number; locked_until_ms: number }>;
 }

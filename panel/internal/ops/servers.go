@@ -1038,7 +1038,7 @@ func (s *Service) GenerateInstallCommands(ctx context.Context, uuid string, rawT
 		scriptBase, panelURL, token, prof.Config.ServiceName,
 	)
 	dockerCmd := fmt.Sprintf(
-		"docker run -d --name %s --restart unless-stopped --user 10001:10001 --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e LITE_PANEL_URL=%s -e LITE_AGENT_TOKEN=%s -v %s:/opt/lite-plus-agent ghcr.io/lite-plus/lite-agent:latest",
+		"docker run -d --name %s --restart unless-stopped --user 10001:10001 --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e LITE_AGENT_ENDPOINT=%s -e LITE_AGENT_TOKEN=%s -v %s:/opt/lite-plus-agent ghcr.io/lite-plus/lite-agent:latest",
 		prof.Config.ServiceName, panelURL, token, prof.Config.InstallDir,
 	)
 

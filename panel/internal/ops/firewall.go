@@ -190,10 +190,14 @@ func (s *Service) UpdateFirewallPolicy(ctx context.Context, nodeUUID string, req
 	}
 
 	// Spec 3.1: Enabling default_deny requires live snapshot scan to verify no conflicting ufw/firewalld manager.
+	// Fail-closed: if the connected agent fails to snapshot, reject enabling default_deny.
 	turningDefaultDenyOn := newDefaultDeny && !(cur.DefaultDenyV4 && cur.DefaultDenyV6)
 	if turningDefaultDenyOn && !req.SkipSnapshotCheck && s.hub != nil && s.isNodeConnected(nodeUUID) {
 		snap, snapErr := s.SnapshotFirewall(ctx, nodeUUID)
-		if snapErr == nil && len(snap.ConflictMgrs) > 0 {
+		if snapErr != nil {
+			return nil, snapErr
+		}
+		if len(snap.ConflictMgrs) > 0 {
 			return nil, apierr.Conflict(apierr.CodeConflict,
 				"cannot enable default_deny while conflicting host firewall managers are active: "+strings.Join(snap.ConflictMgrs, ", ")).
 				WithSuggestion("disable or adopt conflicting ufw/firewalld rules first")
@@ -719,9 +723,12 @@ func (s *Service) CreateSSHWhitelistEntry(ctx context.Context, req CreateSSHWhit
 		return nil, err
 	}
 
-	// Push updated SSH whitelist to affected nodes.
+	// Push updated SSH whitelist to affected nodes (Spec 7.4.A: global changes push to all SSH-tightened nodes).
 	if scope == "node" && nodePtr != nil {
+		_, _ = s.db.ExecContext(ctx, `UPDATE firewall_node_policies SET revision = revision + 1, updated_at = ? WHERE node_uuid = ?`, nowStr, *nodePtr)
 		_, _ = s.PushFirewallApply(ctx, *nodePtr)
+	} else if scope == "global" {
+		s.pushFirewallToSSHEnabledNodes(ctx, nowStr)
 	}
 
 	return &SSHWhitelistEntry{
@@ -786,10 +793,34 @@ func (s *Service) DeleteSSHWhitelistEntry(ctx context.Context, id string) error 
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM ssh_whitelist_entries WHERE id = ?`, id); err != nil {
 		return err
 	}
+	nowStr := db.FormatUTC(s.now().UTC())
 	if scope == "node" && nodeSQL.Valid && nodeSQL.String != "" {
+		_, _ = s.db.ExecContext(ctx, `UPDATE firewall_node_policies SET revision = revision + 1, updated_at = ? WHERE node_uuid = ?`, nowStr, nodeSQL.String)
 		_, _ = s.PushFirewallApply(ctx, nodeSQL.String)
+	} else if scope == "global" {
+		s.pushFirewallToSSHEnabledNodes(ctx, nowStr)
 	}
 	return nil
+}
+
+func (s *Service) pushFirewallToSSHEnabledNodes(ctx context.Context, nowStr string) {
+	rows, err := s.db.QueryContext(ctx, `SELECT uuid FROM servers WHERE ssh_whitelist_enabled = 1`)
+	if err != nil {
+		return
+	}
+	var uuids []string
+	for rows.Next() {
+		var u string
+		if rows.Scan(&u) == nil {
+			uuids = append(uuids, u)
+		}
+	}
+	_ = rows.Close()
+
+	for _, u := range uuids {
+		_, _ = s.db.ExecContext(ctx, `UPDATE firewall_node_policies SET revision = revision + 1, updated_at = ? WHERE node_uuid = ?`, nowStr, u)
+		_, _ = s.PushFirewallApply(ctx, u)
+	}
 }
 
 // ListSSHNodes returns Tab 2 per-server SSH states (ssh_port, ssh_whitelist_enabled, effective CIDR count, active temp grants).

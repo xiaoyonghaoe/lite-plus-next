@@ -915,3 +915,155 @@ func TestOpsHTTPRoutesAndDashboardSummary(t *testing.T) {
 		t.Fatalf("unexpected dashboard summary: %+v", dash)
 	}
 }
+
+func TestGlobalSSHWhitelistPushAndDefaultDenySnapshotFailClosed(t *testing.T) {
+	env := setupOpsTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srvRes, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Live-FW-Node"})
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+
+	// Start a real WSS Hub server and connect a mock Agent that answers firewall.snapshot & firewall.apply.
+	wsSrv := httptest.NewServer(env.hub)
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+
+	agentConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + srvRes.AgentToken}},
+	})
+	if err != nil {
+		t.Fatalf("dial mock agent: %v", err)
+	}
+	defer func() { _ = agentConn.Close(websocket.StatusNormalClosure, "done") }()
+
+	// Wait until Hub registers the node online.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !env.svc.isNodeConnected(srvRes.Server.UUID) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !env.svc.isNodeConnected(srvRes.Server.UUID) {
+		t.Fatalf("mock agent did not register on hub")
+	}
+
+	var mu sync.Mutex
+	snapshotMode := "error" // "error" | "conflict" | "clean"
+	var appliedPayloads []wsproto.FirewallApplyPayload
+
+	go func() {
+		for {
+			_, data, readErr := agentConn.Read(ctx)
+			if readErr != nil {
+				return
+			}
+			f, uErr := wsproto.UnmarshalFrame(data)
+			if uErr != nil {
+				continue
+			}
+			switch f.Type {
+			case wsproto.TypeFirewallSnapshot:
+				mu.Lock()
+				mode := snapshotMode
+				mu.Unlock()
+				var reply wsproto.Frame
+				switch mode {
+				case "error":
+					reply = wsproto.NewErrorReply(f.Type, f.RequestID, 1, apierr.Internal("snapshot probe failed"))
+				case "conflict":
+					reply, _ = wsproto.NewReply(f.Type, f.RequestID, 1, wsproto.FirewallSnapshotResponse{
+						Backend:      "nftables",
+						ConflictMgrs: []string{"ufw"},
+					})
+				default:
+					reply, _ = wsproto.NewReply(f.Type, f.RequestID, 1, wsproto.FirewallSnapshotResponse{
+						Backend: "nftables",
+					})
+				}
+				raw, _ := wsproto.MarshalFrame(reply)
+				_ = agentConn.Write(ctx, websocket.MessageText, raw)
+			case wsproto.TypeFirewallApply:
+				var p wsproto.FirewallApplyPayload
+				_ = f.DecodePayload(&p)
+				mu.Lock()
+				appliedPayloads = append(appliedPayloads, p)
+				mu.Unlock()
+				reply, _ := wsproto.NewReply(f.Type, f.RequestID, 1, wsproto.GenericAckResponse{OK: true})
+				raw, _ := wsproto.MarshalFrame(reply)
+				_ = agentConn.Write(ctx, websocket.MessageText, raw)
+			}
+		}
+	}()
+
+	on := true
+	// 1. Snapshot failure MUST fail closed when enabling default_deny!
+	if _, err := env.svc.UpdateFirewallPolicy(ctx, srvRes.Server.UUID, UpdateFirewallPolicyRequest{DefaultDeny: &on}); err == nil {
+		t.Fatalf("expected UpdateFirewallPolicy to fail closed when snapshot fails")
+	}
+	polAfterFail, _ := env.svc.GetFirewallPolicy(ctx, srvRes.Server.UUID)
+	if polAfterFail.DefaultDenyV4 || polAfterFail.DefaultDenyV6 {
+		t.Fatalf("expected default_deny to remain OFF after failed snapshot")
+	}
+
+	// 2. Snapshot reporting conflict_managers=["ufw"] MUST reject enabling default_deny with 409 CONFLICT!
+	mu.Lock()
+	snapshotMode = "conflict"
+	mu.Unlock()
+	_, err = env.svc.UpdateFirewallPolicy(ctx, srvRes.Server.UUID, UpdateFirewallPolicyRequest{DefaultDeny: &on})
+	if apiErr, ok := err.(*apierr.Error); !ok || apiErr.Code != apierr.CodeConflict {
+		t.Fatalf("expected CONFLICT when ufw is active, got %v", err)
+	}
+
+	// 3. Clean snapshot allows enabling default_deny and pushes firewall.apply.
+	mu.Lock()
+	snapshotMode = "clean"
+	mu.Unlock()
+	if _, err := env.svc.UpdateFirewallPolicy(ctx, srvRes.Server.UUID, UpdateFirewallPolicyRequest{DefaultDeny: &on}); err != nil {
+		t.Fatalf("expected UpdateFirewallPolicy to succeed on clean snapshot, got %v", err)
+	}
+
+	// 4. Global SSH whitelist mutations MUST push firewall.apply to SSH-enabled nodes!
+	wl1, err := env.svc.CreateSSHWhitelistEntry(ctx, CreateSSHWhitelistRequest{Scope: "global", CIDR: "203.0.113.10/32"})
+	if err != nil {
+		t.Fatalf("create global wl1: %v", err)
+	}
+	if _, err := env.svc.UpdateSSHNode(ctx, srvRes.Server.UUID, UpdateSSHNodeRequest{SSHWhitelistEnabled: &on}); err != nil {
+		t.Fatalf("enable ssh whitelist: %v", err)
+	}
+
+	mu.Lock()
+	countBeforeGlobalAdd := len(appliedPayloads)
+	mu.Unlock()
+
+	wl2, err := env.svc.CreateSSHWhitelistEntry(ctx, CreateSSHWhitelistRequest{Scope: "global", CIDR: "198.51.100.20/32"})
+	if err != nil {
+		t.Fatalf("create global wl2: %v", err)
+	}
+	mu.Lock()
+	countAfterGlobalAdd := len(appliedPayloads)
+	lastAddPayload := appliedPayloads[countAfterGlobalAdd-1]
+	mu.Unlock()
+	if countAfterGlobalAdd != countBeforeGlobalAdd+1 || len(lastAddPayload.SSHWhitelistCIDRs) != 2 {
+		t.Fatalf("expected global SSH whitelist add to push firewall.apply with 2 CIDRs, got delta=%d cidrs=%v",
+			countAfterGlobalAdd-countBeforeGlobalAdd, lastAddPayload.SSHWhitelistCIDRs)
+	}
+
+	if err := env.svc.DeleteSSHWhitelistEntry(ctx, wl2.ID); err != nil {
+		t.Fatalf("delete global wl2: %v", err)
+	}
+	mu.Lock()
+	countAfterGlobalDel := len(appliedPayloads)
+	lastDelPayload := appliedPayloads[countAfterGlobalDel-1]
+	mu.Unlock()
+	if countAfterGlobalDel != countAfterGlobalAdd+1 || len(lastDelPayload.SSHWhitelistCIDRs) != 1 || lastDelPayload.SSHWhitelistCIDRs[0] != wl1.CIDR {
+		t.Fatalf("expected global SSH whitelist delete to push firewall.apply with 1 CIDR (%s), got delta=%d cidrs=%v",
+			wl1.CIDR, countAfterGlobalDel-countAfterGlobalAdd, lastDelPayload.SSHWhitelistCIDRs)
+	}
+
+	// 5. Verify Docker install command aligns on LITE_AGENT_ENDPOINT.
+	cmds, err := env.svc.GenerateInstallCommands(ctx, srvRes.Server.UUID, "tok")
+	if err != nil || !strings.Contains(cmds.Commands["docker"], "LITE_AGENT_ENDPOINT=") {
+		t.Fatalf("expected LITE_AGENT_ENDPOINT in docker command, got %q", cmds.Commands["docker"])
+	}
+}

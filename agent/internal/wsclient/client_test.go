@@ -196,3 +196,57 @@ func TestClientWSSAuthDedupAndUsageAckReplay(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestClientIdleKeepaliveSurvivesReadTimeout(t *testing.T) {
+	var connects atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connects.Add(1)
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "done")
+		// Keep reading so coder/websocket responds to client Ping frames,
+		// without sending any data frames back to the agent.
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	client := New(Config{
+		Endpoint:         wsURL,
+		BearerToken:      "idle-tok",
+		ReadTimeout:      200 * time.Millisecond,
+		PingInterval:     80 * time.Millisecond,
+		PendingUsagePath: filepath.Join(t.TempDir(), "pending-usage.json"),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !client.IsConnected() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !client.IsConnected() {
+		t.Fatal("agent failed to connect")
+	}
+
+	// Wait longer than ReadTimeout without any inbound data frames.
+	time.Sleep(450 * time.Millisecond)
+	if !client.IsConnected() {
+		t.Fatal("expected idle agent connection to remain connected via Ping/Pong")
+	}
+	if connects.Load() != 1 {
+		t.Fatalf("expected single persistent connection without reconnect flap, got %d", connects.Load())
+	}
+
+	cancel()
+	<-done
+}

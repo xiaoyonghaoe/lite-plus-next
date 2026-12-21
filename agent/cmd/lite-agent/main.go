@@ -36,9 +36,10 @@ type AgentRuntime struct {
 	Firewall   *firewall.Manager
 	Protection *protection.Manager
 	LogWatcher *protection.LogWatcher
-	Collector  *probe.Collector
-	Ledger     *probe.TrafficLedger
-	Logger     *slog.Logger
+	Collector            *probe.Collector
+	Ledger               *probe.TrafficLedger
+	Logger               *slog.Logger
+	DisablePublicIPProbe bool
 }
 
 // NewAgentRuntime constructs and wires all Agent subsystems and RPC handlers.
@@ -398,20 +399,32 @@ func (a *AgentRuntime) StartBackgroundLoops(ctx context.Context) {
 		return probe.ReadHostNetBytes(nil, nil)
 	})
 
-	// Public IP refresh loop (immediately + every 5 minutes).
-	go func() {
-		a.Collector.RefreshPublicIPs(ctx)
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				a.Collector.RefreshPublicIPs(ctx)
+	// Prime CPU/network baseline counters so the first heartbeat reports real deltas.
+	_ = a.Collector.Collect(ctx)
+
+	// Send an immediate metrics.system heartbeat as soon as WSS connects/reconnects.
+	a.Client.OnConnect(func(connCtx context.Context) {
+		a.Logger.Info("agent wss connected to panel")
+		metrics := a.Collector.Collect(connCtx)
+		_ = a.Client.Enqueue(wsproto.TypeMetricsSystem, metrics)
+	})
+
+	// Public IP refresh loop (immediately + every 5 minutes) unless disabled.
+	if !a.DisablePublicIPProbe {
+		go func() {
+			a.Collector.RefreshPublicIPs(ctx)
+			ticker := time.NewTicker(5 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					a.Collector.RefreshPublicIPs(ctx)
+				}
 			}
-		}
-	}()
+		}()
+	}
 
 	// Adaptive metrics.system reporting loop.
 	go func() {
@@ -486,12 +499,13 @@ func buildPanelConnectivityProbe(wsEndpoint, bearer string) firewall.Connectivit
 
 func main() {
 	var (
-		endpoint     = flag.String("endpoint", os.Getenv("LITE_AGENT_ENDPOINT"), "Panel WSS endpoint (e.g. wss://panel.example.com/api/agent/ws)")
-		token        = flag.String("token", os.Getenv("LITE_AGENT_TOKEN"), "Agent Bearer token")
-		dataDir      = flag.String("data-dir", envOr("AGENT_DATA_DIR", agentrt.DefaultDataDir), "Agent state directory")
-		insecureTLS  = flag.Bool("insecure-tls", false, "Skip TLS verification when connecting to Panel")
-		showVersion  = flag.Bool("version", false, "Print version and exit")
-		printSystemd = flag.Bool("print-systemd", false, "Print hardened non-root systemd unit and exit")
+		endpoint             = flag.String("endpoint", os.Getenv("LITE_AGENT_ENDPOINT"), "Panel WSS endpoint (e.g. wss://panel.example.com/api/agent/ws)")
+		token                = flag.String("token", os.Getenv("LITE_AGENT_TOKEN"), "Agent Bearer token")
+		dataDir              = flag.String("data-dir", firstEnv(agentrt.DefaultDataDir, "LITE_AGENT_DATA_DIR", "AGENT_DATA_DIR"), "Agent state directory")
+		insecureTLS          = flag.Bool("insecure-tls", false, "Skip TLS verification when connecting to Panel")
+		disablePublicIPProbe = flag.Bool("disable-public-ip-probe", envBool("LITE_AGENT_DISABLE_PUBLIC_IP_PROBE"), "Disable outbound public IP probing")
+		showVersion          = flag.Bool("version", false, "Print version and exit")
+		printSystemd         = flag.Bool("print-systemd", false, "Print hardened non-root systemd unit and exit")
 	)
 	flag.Parse()
 
@@ -536,6 +550,7 @@ func main() {
 		logger.Error("failed initializing agent runtime", "err", err)
 		os.Exit(1)
 	}
+	rt.DisablePublicIPProbe = *disablePublicIPProbe
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -556,9 +571,16 @@ func main() {
 	}
 }
 
-func envOr(k, fallback string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
+func firstEnv(fallback string, keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
 	}
 	return fallback
+}
+
+func envBool(k string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(k)))
+	return v == "1" || v == "true" || v == "yes"
 }

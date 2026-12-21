@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/pkg/migrate"
+	"github.com/lite-plus/lite-plus-next/panel/pkg/seed"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 )
 
@@ -101,6 +102,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	case "migrate-legacy-subs":
 		return cmdMigrateLegacySubs(opts, rest[1:], stdout, stderr)
+
+	case "seed-demo-nodes":
+		return cmdSeedDemoNodes(opts, rest[1:], stdout, stderr)
 
 	default:
 		printUsage(stderr)
@@ -687,6 +691,37 @@ func cmdMigrateLegacySubs(opts globalOpts, args []string, stdout, stderr io.Writ
 	return 0
 }
 
+func cmdSeedDemoNodes(opts globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("seed-demo-nodes")
+	dbPath := fs.String("db", firstEnv("/data/panel.db", "LITE_DB_PATH"), "Path to Lite-Plus Next panel.db")
+	masterKeyFile := fs.String("master-key-file", firstEnv("/data/master.key", "LITE_MASTER_KEY_FILE"), "Path to Lite-Plus Next master.key")
+	masterKeyHex := fs.String("master-key-hex", os.Getenv("LITE_MASTER_KEY_HEX"), "Optional 64-hex MasterKey override")
+	agent1Token := fs.String("agent1-token", os.Getenv("LITE_AGENT_1_TOKEN"), "22-char Base62 token for Demo Node 1 (东京-中转-01)")
+	agent2Token := fs.String("agent2-token", os.Getenv("LITE_AGENT_2_TOKEN"), "22-char Base62 token for Demo Node 2 (芝加哥-落地-02)")
+	if err := fs.Parse(args); err != nil {
+		return writeError(stderr, opts.jsonOut, apierr.BadRequest(apierr.CodeInvalidArgument, err.Error()))
+	}
+	if strings.TrimSpace(*agent1Token) == "" || strings.TrimSpace(*agent2Token) == "" {
+		return writeError(stderr, opts.jsonOut, apierr.BadRequest(apierr.CodeValidationFailed, "both --agent1-token and --agent2-token (or LITE_AGENT_1_TOKEN / LITE_AGENT_2_TOKEN) are required"))
+	}
+
+	res, err := seed.EnsureDemoNodes(context.Background(), seed.Options{
+		DBPath:        *dbPath,
+		MasterKeyFile: *masterKeyFile,
+		MasterKeyHex:  *masterKeyHex,
+		Nodes:         seed.DefaultDemoNodes(*agent1Token, *agent2Token),
+	})
+	if err != nil {
+		return writeError(stderr, opts.jsonOut, apierr.Internal(err.Error()))
+	}
+	if opts.jsonOut {
+		return writeJSON(stdout, res)
+	}
+	b, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Fprintln(stdout, string(b))
+	return 0
+}
+
 func doRequest(client *http.Client, opts globalOpts, method, path string, body any, stdout, stderr io.Writer) int {
 	base := strings.TrimRight(opts.serverURL, "/")
 	var reader io.Reader
@@ -844,5 +879,6 @@ Commands:
   firewall rule                    Create/update/delete Tab-1 port firewall rules
   ssh toggle                       Open or close temporary kernel-TTL SSH access
   audit list                       Query structured audit logs
-  migrate-legacy-subs              Read-only migration of legacy user tokens & sub_path`)
+  migrate-legacy-subs              Read-only migration of legacy user tokens & sub_path
+  seed-demo-nodes                  Idempotently register local Docker demo agent nodes`)
 }

@@ -22,7 +22,6 @@ import (
 
 const (
 	pingInterval   = 15 * time.Second
-	readTimeout    = 30 * time.Second
 	offlineGrace   = 15 * time.Second
 	defaultRPCTime = 15 * time.Second
 )
@@ -315,9 +314,8 @@ func (h *Hub) markNodeOfflineIfDisconnected(nodeUUID string) {
 
 func (h *Hub) readLoop(ctx context.Context, ac *agentConn) {
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, readTimeout)
-		_, data, err := ac.ws.Read(readCtx)
-		cancel()
+		// Liveness is enforced by pingLoop (15s Ping / 10s Pong timeout -> ac.cancel()).
+		_, data, err := ac.ws.Read(ctx)
 		if err != nil {
 			return
 		}

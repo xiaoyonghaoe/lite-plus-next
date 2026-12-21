@@ -16,9 +16,69 @@ services:
       LITE_RP_ORIGINS: "${LITE_RP_ORIGINS:-http://localhost:28888,http://127.0.0.1:28888,http://localhost:8080}"
       LITE_COOKIE_SECURE: "${LITE_COOKIE_SECURE:-false}"
       TZ: "${TZ:-UTC}"
+    networks:
+      default:
+        aliases:
+          - panel
     volumes:
       - lite_plus_next_data:/data
+
+  agent-1:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    image: lite-plus-next-agent:local
+    container_name: lite-plus-next-agent-1
+    hostname: jp-relay-01
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - NET_BIND_SERVICE
+    depends_on:
+      lite-panel:
+        condition: service_healthy
+    environment:
+      LITE_AGENT_ENDPOINT: "ws://panel:8080/api/agent/ws"
+      LITE_AGENT_TOKEN: "${LITE_AGENT_1_TOKEN:?set LITE_AGENT_1_TOKEN in .env}"
+      LITE_AGENT_DATA_DIR: "/opt/lite-plus-agent"
+      LITE_AGENT_DISABLE_PUBLIC_IP_PROBE: "${LITE_AGENT_DISABLE_PUBLIC_IP_PROBE:-true}"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - lite_plus_next_agent1_data:/opt/lite-plus-agent
+
+  agent-2:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    image: lite-plus-next-agent:local
+    container_name: lite-plus-next-agent-2
+    hostname: us-landing-02
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - NET_BIND_SERVICE
+    depends_on:
+      lite-panel:
+        condition: service_healthy
+    environment:
+      LITE_AGENT_ENDPOINT: "ws://panel:8080/api/agent/ws"
+      LITE_AGENT_TOKEN: "${LITE_AGENT_2_TOKEN:?set LITE_AGENT_2_TOKEN in .env}"
+      LITE_AGENT_DATA_DIR: "/opt/lite-plus-agent"
+      LITE_AGENT_DISABLE_PUBLIC_IP_PROBE: "${LITE_AGENT_DISABLE_PUBLIC_IP_PROBE:-true}"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - lite_plus_next_agent2_data:/opt/lite-plus-agent
 
 volumes:
   lite_plus_next_data:
     name: lite_plus_next_data
+  lite_plus_next_agent1_data:
+    name: lite_plus_next_agent1_data
+  lite_plus_next_agent2_data:
+    name: lite_plus_next_agent2_data

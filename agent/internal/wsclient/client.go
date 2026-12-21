@@ -303,9 +303,9 @@ func (c *Client) pingLoop(ctx context.Context, cancel context.CancelFunc, conn *
 
 func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, c.cfg.ReadTimeout)
-		_, data, err := conn.Read(readCtx)
-		cancel()
+		// Liveness is enforced by pingLoop (PingInterval / <=10s Pong timeout -> cancels ctx),
+		// so idle connections without inbound Panel->Agent RPC frames stay open cleanly.
+		_, data, err := conn.Read(ctx)
 		if err != nil {
 			return err
 		}

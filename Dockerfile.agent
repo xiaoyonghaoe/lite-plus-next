@@ -1,0 +1,51 @@
+ARG DEBIAN_IMAGE=debian:bookworm-slim
+ARG GO_IMAGE=golang:1.26-bookworm
+ARG GO_BUILDER_PLATFORM=linux/amd64
+
+# -----------------------------------------------------------------------------
+# Stage 1: Build static Go binary (lite-agent)
+# -----------------------------------------------------------------------------
+FROM --platform=${GO_BUILDER_PLATFORM} ${GO_IMAGE} AS go-builder
+
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG GOPROXY=https://goproxy.cn,direct
+
+WORKDIR /src
+
+ENV CGO_ENABLED=0 \
+    GOTOOLCHAIN=local \
+    GOPROXY=${GOPROXY}
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY shared/ ./shared/
+COPY agent/ ./agent/
+
+RUN mkdir -p /out \
+    && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/lite-agent ./agent/cmd/lite-agent
+
+# -----------------------------------------------------------------------------
+# Stage 2: Minimal non-root Agent runtime image (uid=10002, writable data dir)
+# -----------------------------------------------------------------------------
+FROM ${DEBIAN_IMAGE} AS runtime
+
+RUN groupadd --gid 10002 lite-agent \
+    && useradd --uid 10002 --gid lite-agent --home-dir /opt/lite-plus-agent --shell /usr/sbin/nologin lite-agent \
+    && mkdir -p /opt/lite-plus-agent /etc/ssl/certs \
+    && chown -R lite-agent:lite-agent /opt/lite-plus-agent
+
+WORKDIR /opt/lite-plus-agent
+
+COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=go-builder --chown=lite-agent:lite-agent /out/lite-agent /usr/local/bin/lite-agent
+
+ENV LITE_AGENT_DATA_DIR=/opt/lite-plus-agent \
+    AGENT_DATA_DIR=/opt/lite-plus-agent
+
+VOLUME ["/opt/lite-plus-agent"]
+
+USER lite-agent
+
+ENTRYPOINT ["/usr/local/bin/lite-agent"]

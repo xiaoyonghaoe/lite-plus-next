@@ -276,6 +276,12 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.auth.SetSessionCookie(w, rawTok, sess.ExpiresAt)
+	s.auth.EmitLoginEvent(r.Context(), auth.LoginEvent{
+		Success:  true,
+		Username: admin.Username,
+		Method:   "passkey",
+		IP:       ip,
+	})
 	_ = s.audit.RecordMap(r.Context(), audit.Entry{
 		ActorType:  audit.ActorAdmin,
 		ActorID:    admin.ID,

@@ -88,6 +88,11 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 	}
 
 	// 1. Update server metadata (IP, region, capabilities, last_seen_at).
+	var oldIP4, oldIP6 string
+	_ = s.db.QueryRowContext(ctx, `SELECT ipv4, ipv6 FROM servers WHERE uuid = ?`, nodeUUID).Scan(&oldIP4, &oldIP6)
+	ipChanged := (payload.PublicIPv4 != "" && payload.PublicIPv4 != oldIP4) ||
+		(payload.PublicIPv6 != "" && payload.PublicIPv6 != oldIP6)
+
 	nowStr := db.FormatUTC(now)
 	capsBytes := "{}"
 	if payload.Capabilities != nil {
@@ -107,6 +112,14 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 		WHERE uuid = ?
 	`, payload.PublicIPv4, payload.PublicIPv4, payload.PublicIPv6, payload.PublicIPv6,
 		payload.Region, payload.Region, capsBytes, capsBytes, nowStr, nowStr, nodeUUID)
+	if ipChanged {
+		s.mu.RLock()
+		cb := s.onIPChanged
+		s.mu.RUnlock()
+		if cb != nil {
+			cb(ctx, nodeUUID)
+		}
+	}
 
 	// 2. Compute safe traffic delta with glitch/reboot protection.
 	s.mu.Lock()
@@ -179,6 +192,12 @@ func (s *Service) HandleEventNotify(ctx context.Context, nodeUUID string, frame 
 				updated_at = ?
 			WHERE uuid = ?
 		`, ev.PublicIP4, ev.PublicIP4, ev.PublicIP6, ev.PublicIP6, nowStr, nodeUUID)
+		s.mu.RLock()
+		cb := s.onIPChanged
+		s.mu.RUnlock()
+		if cb != nil {
+			cb(ctx, nodeUUID)
+		}
 	case wsproto.EventProtectionHit:
 		if ev.Meta != nil {
 			ip, _ := ev.Meta["ip"].(string)

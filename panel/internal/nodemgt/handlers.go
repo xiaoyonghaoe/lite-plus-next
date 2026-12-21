@@ -46,6 +46,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("POST /api/v1/certs", operateScoped(s.handleCreateCert(deps.Audit)))
 	mux.Handle("GET /api/v1/certs/{id}", readScoped(s.handleGetCert))
 	mux.Handle("POST /api/v1/certs/{id}/bind", operateScoped(s.handleBindRootCert(deps.Audit)))
+	mux.Handle("POST /api/v1/certs/{id}/renew", operateScoped(s.handleRenewCert(deps.Audit)))
 	mux.Handle("DELETE /api/v1/certs/{id}", operateScoped(s.handleDeleteCert(deps.Audit)))
 
 	mux.Handle("GET /api/v1/decoys", readScoped(s.handleListDecoys))
@@ -385,6 +386,19 @@ func (s *Service) handleBindRootCert(auditSvc *audit.Service) http.HandlerFunc {
 		}
 		recordAudit(r, auditSvc, "nodemgt.cert.bind", "cert", c.ID, map[string]any{"node_uuid": in.NodeUUID, "share_domain": c.ShareDomain})
 		apierr.WriteJSON(w, http.StatusCreated, c)
+	}
+}
+
+func (s *Service) handleRenewCert(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		c, err := s.RenewCert(r.Context(), id)
+		if err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		recordAudit(r, auditSvc, "nodemgt.cert.renew", "cert", c.ID, map[string]any{"domain": c.Domain, "status": c.Status})
+		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "cert": c})
 	}
 }
 

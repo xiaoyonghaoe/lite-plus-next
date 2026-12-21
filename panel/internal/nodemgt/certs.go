@@ -830,6 +830,34 @@ func (s *Service) RunCertRenewSweep(ctx context.Context) (int, error) {
 	return renewed, nil
 }
 
+// RenewCert forces immediate DNS-01 renewal for a single root or node-acme certificate.
+func (s *Service) RenewCert(ctx context.Context, id string) (*Cert, error) {
+	c, err := s.GetCert(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	switch c.Mode {
+	case "root":
+		if c.RootCertID != "" {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "renew the parent root wildcard certificate instead of a node binding")
+		}
+		if err := s.issueRootCert(ctx, c.ID, strings.TrimPrefix(c.Domain, "*."), c.CFCredentialID); err != nil {
+			_, _ = s.db.ExecContext(ctx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
+				err.Error(), db.FormatUTC(s.now()), c.ID)
+			return nil, err
+		}
+	case "acme":
+		if err := s.issueNodeACMECert(ctx, c.ID, c.NodeUUID, c.Domain, c.CFCredentialID); err != nil {
+			_, _ = s.db.ExecContext(ctx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
+				err.Error(), db.FormatUTC(s.now()), c.ID)
+			return nil, err
+		}
+	default:
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "file-mode certificates cannot be renewed automatically")
+	}
+	return s.GetCert(ctx, c.ID)
+}
+
 // StartCertRenewScheduler runs RunCertRenewSweep at startup and every 15 minutes until ctx is cancelled.
 func (s *Service) StartCertRenewScheduler(ctx context.Context) {
 	go func() {

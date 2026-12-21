@@ -36,10 +36,11 @@ type Service struct {
 	audit    *audit.Service
 	notifier notify.Notifier
 	billing  *billing.Service
-	kv       KVClient
-	panelURL string
-	dbPath   string
-	now      func() time.Time
+	kv            KVClient
+	onIPChanged   func(ctx context.Context, nodeUUID string)
+	panelURL      string
+	dbPath        string
+	now           func() time.Time
 
 	// In-memory telemetry, traffic glitch tracker, alert machines, deleted-node guard, and CF sync state.
 	mu             sync.RWMutex
@@ -92,6 +93,20 @@ func WithDBPath(p string) Option {
 	return func(s *Service) {
 		s.dbPath = p
 	}
+}
+
+// WithOnPublicIPChanged registers a callback invoked whenever a server's public IPv4/IPv6 changes.
+func WithOnPublicIPChanged(fn func(ctx context.Context, nodeUUID string)) Option {
+	return func(s *Service) {
+		s.onIPChanged = fn
+	}
+}
+
+// SetOnPublicIPChanged registers or replaces the callback invoked on server public IP changes.
+func (s *Service) SetOnPublicIPChanged(fn func(ctx context.Context, nodeUUID string)) {
+	s.mu.Lock()
+	s.onIPChanged = fn
+	s.mu.Unlock()
 }
 
 // NewService creates a new ops.Service.

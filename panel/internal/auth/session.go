@@ -57,6 +57,19 @@ type pendingTOTPChallenge struct {
 	ExpiresAt time.Time
 }
 
+// LoginEvent describes a completed admin login or 3m-5-fail brute-force lockout for security notifications.
+type LoginEvent struct {
+	Success  bool
+	Locked   bool
+	Username string
+	Method   string // "password" | "password+totp" | "passkey"
+	IP       string
+	Reason   string
+}
+
+// LoginEventHook is invoked asynchronously/synchronously when an admin logs in or triggers lockout.
+type LoginEventHook func(ctx context.Context, ev LoginEvent)
+
 // Service implements full authentication, sessions, TOTP, Passkeys, and scoped API tokens.
 type Service struct {
 	db      *sql.DB
@@ -66,8 +79,26 @@ type Service struct {
 	nowFn   func() time.Time
 
 	mu                 sync.Mutex
+	onLoginEvent       LoginEventHook
 	totpChallenges     map[string]pendingTOTPChallenge
 	webauthnChallenges map[string]pendingWebAuthn
+}
+
+// SetLoginEventHook registers a callback invoked on admin login success or 3m-5-fail lockout.
+func (s *Service) SetLoginEventHook(fn LoginEventHook) {
+	s.mu.Lock()
+	s.onLoginEvent = fn
+	s.mu.Unlock()
+}
+
+// EmitLoginEvent notifies the registered login hook (if any).
+func (s *Service) EmitLoginEvent(ctx context.Context, ev LoginEvent) {
+	s.mu.Lock()
+	fn := s.onLoginEvent
+	s.mu.Unlock()
+	if fn != nil {
+		fn(ctx, ev)
+	}
 }
 
 // NewService creates an auth.Service backed by SQLite and KeyRing.
@@ -178,14 +209,32 @@ func (s *Service) LoginWithPassword(ctx context.Context, username, password, ip,
 		FROM admins WHERE username = ?
 	`, username).Scan(&adminID, &hash, &passEn, &totpEn)
 	if err != nil {
-		s.limiter.RecordLoginFailure(ip, username)
+		if s.limiter.RecordLoginFailure(ip, username) {
+			s.EmitLoginEvent(ctx, LoginEvent{
+				Success:  false,
+				Locked:   true,
+				Username: username,
+				Method:   "password",
+				IP:       ip,
+				Reason:   "3 分钟内连续 5 次登录失败，已触发防爆破锁定",
+			})
+		}
 		if err == sql.ErrNoRows {
 			return nil, apierr.Unauthorized(apierr.CodeAuthInvalidCredentials, "invalid username or password")
 		}
 		return nil, fmt.Errorf("query admin by username: %w", err)
 	}
 	if passEn == 0 {
-		s.limiter.RecordLoginFailure(ip, username)
+		if s.limiter.RecordLoginFailure(ip, username) {
+			s.EmitLoginEvent(ctx, LoginEvent{
+				Success:  false,
+				Locked:   true,
+				Username: username,
+				Method:   "password",
+				IP:       ip,
+				Reason:   "3 分钟内连续 5 次登录失败，已触发防爆破锁定",
+			})
+		}
 		return nil, apierr.Unauthorized(apierr.CodeAuthInvalidCredentials, "password login is disabled for this account").
 			WithSuggestion("sign in with your registered Passkey")
 	}
@@ -195,7 +244,16 @@ func (s *Service) LoginWithPassword(ctx context.Context, username, password, ip,
 		return nil, fmt.Errorf("verify password: %w", err)
 	}
 	if !ok {
-		s.limiter.RecordLoginFailure(ip, username)
+		if s.limiter.RecordLoginFailure(ip, username) {
+			s.EmitLoginEvent(ctx, LoginEvent{
+				Success:  false,
+				Locked:   true,
+				Username: username,
+				Method:   "password",
+				IP:       ip,
+				Reason:   "3 分钟内连续 5 次密码错误，已触发防爆破锁定",
+			})
+		}
 		return nil, apierr.Unauthorized(apierr.CodeAuthInvalidCredentials, "invalid username or password")
 	}
 
@@ -226,6 +284,12 @@ func (s *Service) LoginWithPassword(ctx context.Context, username, password, ip,
 	if err != nil {
 		return nil, err
 	}
+	s.EmitLoginEvent(ctx, LoginEvent{
+		Success:  true,
+		Username: admin.Username,
+		Method:   "password",
+		IP:       ip,
+	})
 	return &LoginResult{
 		RequiresTOTP: false,
 		SessionToken: rawTok,
@@ -249,7 +313,16 @@ func (s *Service) CompleteTOTPLogin(ctx context.Context, challengeToken, code, i
 	}
 
 	if err := s.VerifyTOTP(ctx, ch.AdminID, code); err != nil {
-		s.limiter.RecordLoginFailure(ip, ch.Username)
+		if s.limiter.RecordLoginFailure(ip, ch.Username) {
+			s.EmitLoginEvent(ctx, LoginEvent{
+				Success:  false,
+				Locked:   true,
+				Username: ch.Username,
+				Method:   "password+totp",
+				IP:       ip,
+				Reason:   "3 分钟内连续 5 次 2FA 验证失败，已触发防爆破锁定",
+			})
+		}
 		return nil, err
 	}
 
@@ -264,6 +337,12 @@ func (s *Service) CompleteTOTPLogin(ctx context.Context, challengeToken, code, i
 	if err != nil {
 		return nil, err
 	}
+	s.EmitLoginEvent(ctx, LoginEvent{
+		Success:  true,
+		Username: admin.Username,
+		Method:   "password+totp",
+		IP:       ip,
+	})
 	return &LoginResult{
 		RequiresTOTP: false,
 		SessionToken: rawTok,

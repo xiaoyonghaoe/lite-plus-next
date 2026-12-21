@@ -8,7 +8,6 @@ import {
   useServers,
 } from '../api/endpoints';
 import { FeedbackBanner } from '../components/ui/Feedback';
-import { Pill } from '../components/ui/Pill';
 import { BarChart30d, DualLineChart } from '../components/ui/SvgCharts';
 import {
   convertMicros,
@@ -19,6 +18,13 @@ import {
 } from '../lib/billing';
 import { formatBytes } from '../lib/format';
 
+const RECORD_TYPE_LABEL: Record<string, string> = {
+  renewal: '周期续费',
+  ip_change: '更换 IP',
+  traffic_reset: '流量重置',
+  one_time: '一次性 / 其他',
+};
+
 export function DashboardPage() {
   const navigate = useNavigate();
   const serversQuery = useServers();
@@ -27,7 +33,7 @@ export function DashboardPage() {
   const fxQuery = useFxRates();
   const createBillingMutation = useCreateBillingRecordMutation();
 
-  const now = new Date();
+  const now = useMemo(() => new Date(), []);
   const todayStr = formatYmd({
     year: now.getFullYear(),
     month: now.getMonth() + 1,
@@ -130,21 +136,38 @@ export function DashboardPage() {
         currency: srv.billing_currency || 'USD',
         note: '仪表盘续费日历快捷标记已续费',
       });
-      setNotice(`已记录「${srv.name}」续费流水（${formatMicros(srv.billing_price_micros, srv.billing_currency)}）`);
+      setNotice(
+        `已记录「${srv.name}」续费流水（${formatMicros(srv.billing_price_micros, srv.billing_currency)}）`,
+      );
     } catch (err) {
       setErrState(err);
     }
   };
 
-  const calMonthPaidTotalCny = useMemo(() => {
-    let sum = 0;
+  const calMonthSummary = useMemo(() => {
+    let paidCount = 0;
+    let paidCnyMicros = 0;
     for (const list of paidByDay.values()) {
       for (const r of list) {
-        sum += convertMicros(r.amount_micros, r.currency, 'CNY', fxRates);
+        paidCount += 1;
+        paidCnyMicros += convertMicros(r.amount_micros, r.currency, 'CNY', fxRates);
       }
     }
-    return sum;
-  }, [paidByDay, fxRates]);
+    let upCount = 0;
+    let upCnyMicros = 0;
+    for (const list of upcomingByDay.values()) {
+      for (const s of list) {
+        upCount += 1;
+        upCnyMicros += convertMicros(
+          s.billing_price_micros,
+          s.billing_currency || 'USD',
+          'CNY',
+          fxRates,
+        );
+      }
+    }
+    return { paidCount, paidCnyMicros, upCount, upCnyMicros };
+  }, [paidByDay, upcomingByDay, fxRates]);
 
   const selectedPaid = paidByDay.get(selectedDay) ?? [];
   const selectedUpcoming = upcomingByDay.get(selectedDay) ?? [];
@@ -154,6 +177,15 @@ export function DashboardPage() {
   const hourly = summary?.today_hourly ?? [];
   const daily30 = summary?.daily_billed_30d ?? [];
   const latency6h = summary?.latency_trend_6h ?? [];
+
+  const latencyLabels = useMemo(() => {
+    const count = Math.max(latency6h.length, 6);
+    const curHour = now.getHours();
+    return Array.from({ length: count }, (_, idx) => {
+      const h = (curHour - (count - 1 - idx) + 24) % 24;
+      return `${String(h).padStart(2, '0')}:00`;
+    });
+  }, [latency6h.length, now]);
 
   const expiringSoonCount = useMemo(() => {
     if (summary?.alerts.expiring_soon !== undefined) return summary.alerts.expiring_soon;
@@ -188,25 +220,37 @@ export function DashboardPage() {
           onClick={() => navigate('/servers')}
           className="text-left p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] transition"
         >
-          <div className="flex items-center justify-between text-[var(--muted-foreground)]">
+          <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
             <span>服务器状态</span>
-            <Pill variant={offlineCount > 0 ? 'warning' : 'success'}>🖥️ 节点</Pill>
+            <span
+              className={`w-6 h-6 rounded-md ${
+                offlineCount > 0 ? 'pill-warning' : 'pill-success'
+              } justify-center text-[11px]`}
+            >
+              🖥️
+            </span>
           </div>
           <div className="mt-1.5 text-xl font-bold tabular-nums leading-tight">
             {onlineCount} / {servers.length}
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] tabular-nums">
             <span className="text-[var(--muted-foreground)]">在线 {onlineCount} 台</span>
-            <span className={offlineCount > 0 ? 'text-[var(--error)] font-medium' : 'text-[var(--success)] font-medium'}>
+            <span
+              className={
+                offlineCount > 0
+                  ? 'text-[var(--error)] font-medium'
+                  : 'text-[var(--success)] font-medium'
+              }
+            >
               离线 {offlineCount} 台
             </span>
           </div>
         </button>
 
         <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="flex items-center justify-between text-[var(--muted-foreground)]">
+          <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
             <span>今日流量概览</span>
-            <Pill variant="primary">📊 流量</Pill>
+            <span className="w-6 h-6 rounded-md pill-primary justify-center text-[11px]">📊</span>
           </div>
           <div className="mt-1.5 text-xl font-bold tabular-nums leading-tight">
             {formatBytes(todayUpload + todayDownload)}
@@ -218,15 +262,15 @@ export function DashboardPage() {
         </div>
 
         <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="flex items-center justify-between text-[var(--muted-foreground)]">
+          <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
             <span>数据库占用</span>
-            <Pill variant="muted">🗄️ SQLite</Pill>
+            <span className="w-6 h-6 rounded-md pill-muted justify-center text-[11px]">🗄️</span>
           </div>
           <div className="mt-1.5 text-xl font-bold tabular-nums leading-tight">
             {formatBytes(summary?.db_size_bytes ?? 0)}
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--muted-foreground)] tabular-nums">
-            <span>WAL 模式</span>
+            <span>SQLite WAL 模式</span>
             <span>UTC 规范存储</span>
           </div>
         </div>
@@ -236,9 +280,9 @@ export function DashboardPage() {
           onClick={() => navigate('/billing')}
           className="text-left p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] transition"
         >
-          <div className="flex items-center justify-between text-[var(--muted-foreground)]">
+          <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
             <span>本月费用</span>
-            <Pill variant="primary">💳 成本</Pill>
+            <span className="w-6 h-6 rounded-md pill-primary justify-center text-[11px]">💳</span>
           </div>
           <div className="mt-1.5 text-xl font-bold tabular-nums leading-tight">
             {formatMicros(monthSpendCnyMicros, 'CNY')}
@@ -250,14 +294,14 @@ export function DashboardPage() {
         </button>
       </div>
 
-      {/* ROW 2: 6+6 Strictly Aligned Latency Overview | Alert Overview (NO 3-carrier return-route card) */}
+      {/* ROW 2: 6:6 Aligned Latency Overview | Alert Overview */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
         <div className="md:col-span-6 p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-2">
           <div className="flex items-start justify-between gap-2">
             <div>
               <div className="text-xs font-semibold">时延监测概览</div>
               <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                监测目标与最近 6 小时平均时延趋势
+                监测目标与最近 6 小时时延趋势
               </div>
             </div>
             <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted-foreground)]">
@@ -269,7 +313,7 @@ export function DashboardPage() {
             <div className="col-span-5 grid grid-cols-3 gap-2 tabular-nums">
               <div className="pr-2 border-r border-[var(--card-border)]">
                 <div className="text-sm font-bold leading-tight">
-                  {(summary?.avg_latency_ms ?? 0).toFixed(1)}
+                  {(summary?.avg_latency_ms ?? 0).toFixed(2)}
                   <span className="block text-[11px] font-semibold">ms</span>
                 </div>
                 <div className="text-[10px] text-[var(--muted-foreground)] mt-0.5">平均时延</div>
@@ -281,7 +325,7 @@ export function DashboardPage() {
                 <div className="text-[10px] text-[var(--muted-foreground)] mt-0.5">监测目标</div>
               </div>
               <div>
-                <div className="text-sm font-bold text-[var(--warning)]">
+                <div className="text-sm font-bold text-[#ea580c]">
                   {summary?.loss_alert_count ?? 0}
                 </div>
                 <div className="text-[10px] text-[var(--muted-foreground)] mt-0.5">丢包告警</div>
@@ -289,10 +333,12 @@ export function DashboardPage() {
             </div>
             <div className="col-span-7">
               <DualLineChart
-                labels={latency6h.map((_, idx) => `${idx + 1}h`)}
+                compact
+                labels={latencyLabels}
                 seriesA={latency6h}
                 seriesB={[]}
-                height={62}
+                colorA="var(--primary)"
+                className="w-full h-14"
               />
             </div>
           </div>
@@ -301,39 +347,76 @@ export function DashboardPage() {
         <button
           type="button"
           onClick={() => navigate('/notify')}
-          className="text-left md:col-span-6 p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] transition flex flex-col justify-between gap-2.5"
+          className="text-left md:col-span-6 p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] transition flex flex-col justify-between gap-2.5 text-xs"
         >
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <div className="font-semibold">监测告警概览</div>
-              <div className="text-[11px] text-[var(--muted-foreground)]">
-                点击进入「通知管理」配置 Telegram 4 类推送
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-6 h-6 rounded-md ${
+                  anyAlert ? 'pill-warning' : 'pill-success'
+                } justify-center text-[11px]`}
+              >
+                🔔
+              </span>
+              <div className="min-w-0">
+                <div className="font-semibold">监测告警概览</div>
+                <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                  点击进入「通知管理」配置 Telegram 4 类推送
+                </div>
               </div>
             </div>
-            <Pill variant={anyAlert ? 'warning' : 'success'}>{anyAlert ? '存在告警' : '运行正常'}</Pill>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] ${
+                anyAlert ? 'pill-warning' : 'pill-success'
+              }`}
+            >
+              {anyAlert ? '存在告警' : '运行正常'}
+            </span>
           </div>
           <div className="grid grid-cols-2 gap-2 tabular-nums">
             <div className="px-2.5 py-1.5 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between">
               <span className="text-[var(--muted-foreground)]">离线</span>
-              <strong className={offlineCount > 0 ? 'text-[var(--error)]' : 'text-[var(--success)]'}>
+              <strong
+                className={
+                  (summary?.alerts.offline ?? offlineCount) > 0
+                    ? 'text-[var(--error)]'
+                    : 'text-[var(--success)]'
+                }
+              >
                 {summary?.alerts.offline ?? offlineCount}
               </strong>
             </div>
             <div className="px-2.5 py-1.5 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between">
               <span className="text-[var(--muted-foreground)]">负载</span>
-              <strong className={(summary?.alerts.load ?? 0) > 0 ? 'text-[var(--warning)]' : 'text-[var(--success)]'}>
+              <strong
+                className={
+                  (summary?.alerts.load ?? 0) > 0
+                    ? 'text-[var(--warning)]'
+                    : 'text-[var(--success)]'
+                }
+              >
                 {summary?.alerts.load ?? 0}
               </strong>
             </div>
             <div className="px-2.5 py-1.5 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between">
               <span className="text-[var(--muted-foreground)]">延迟 / 丢包</span>
-              <strong className={(summary?.alerts.latency ?? 0) > 0 ? 'text-[var(--warning)]' : 'text-[var(--success)]'}>
+              <strong
+                className={
+                  (summary?.alerts.latency ?? 0) > 0
+                    ? 'text-[var(--warning)]'
+                    : 'text-[var(--success)]'
+                }
+              >
                 {summary?.alerts.latency ?? 0}
               </strong>
             </div>
             <div className="px-2.5 py-1.5 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between">
-              <span className="text-[var(--muted-foreground)]">即将到期 (7天)</span>
-              <strong className={expiringSoonCount > 0 ? 'text-[var(--warning)]' : 'text-[var(--success)]'}>
+              <span className="text-[var(--muted-foreground)]">即将到期</span>
+              <strong
+                className={
+                  expiringSoonCount > 0 ? 'text-[var(--warning)]' : 'text-[var(--success)]'
+                }
+              >
                 {expiringSoonCount}
               </strong>
             </div>
@@ -341,32 +424,34 @@ export function DashboardPage() {
         </button>
       </div>
 
-      {/* ROW 3 (2/1/1 LAYOUT): Left 6-col Full-Height Renewal Calendar | Right 6-col Stacked Charts */}
+      {/* ROW 3 (2/1/1 LAYOUT): Left Full-Height Renewal Calendar | Right Stacked Two Traffic Charts */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
-        <div className="md:col-span-6 p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-2.5">
+        <div className="md:col-span-6 p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-2.5 text-xs">
           <div className="flex items-start justify-between gap-2">
             <div>
               <div className="text-xs font-semibold">续费日历</div>
               <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                绿 = 过往已续费实付 · 橙 = 即将到期 · 本月实付 {formatMicros(calMonthPaidTotalCny, 'CNY')}
+                按服务器到期与过往续费汇总（绿=已续费 · 橙=待续费）
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => shiftMonth(-1)}
-                className="w-6 h-6 rounded-md hover:bg-[var(--content)] border border-[var(--border)] inline-flex items-center justify-center"
+                title="上一月（查过往续费）"
+                className="w-6 h-6 rounded-md hover:bg-[var(--content)] inline-flex items-center justify-center text-[var(--muted-foreground)]"
                 aria-label="上一月"
               >
                 ‹
               </button>
               <span className="min-w-[5.25rem] text-center font-semibold tabular-nums">
-                {calYear}年{String(calMonth).padStart(2, '0')}月
+                {calYear}年{calMonth}月
               </span>
               <button
                 type="button"
                 onClick={() => shiftMonth(1)}
-                className="w-6 h-6 rounded-md hover:bg-[var(--content)] border border-[var(--border)] inline-flex items-center justify-center"
+                title="下一月"
+                className="w-6 h-6 rounded-md hover:bg-[var(--content)] inline-flex items-center justify-center text-[var(--muted-foreground)]"
                 aria-label="下一月"
               >
                 ›
@@ -382,16 +467,16 @@ export function DashboardPage() {
           </div>
 
           <div className="flex-1 flex flex-col justify-center gap-1">
-            <div className="grid grid-cols-7 gap-1 text-center text-[10px] text-[var(--muted-foreground)]">
+            <div className="grid grid-cols-7 gap-1 text-center">
               {['一', '二', '三', '四', '五', '六', '日'].map((d) => (
-                <div key={d} className="py-0.5">
+                <div key={d} className="py-0.5 text-[10px] text-[var(--muted-foreground)]">
                   {d}
                 </div>
               ))}
             </div>
             <div className="grid grid-cols-7 gap-1">
               {Array.from({ length: firstWeekdayMon0 }).map((_, idx) => (
-                <div key={`blank-${idx}`} className="h-11 rounded-lg" />
+                <div key={`blank-${idx}`} className="h-12" />
               ))}
               {Array.from({ length: totalDays }).map((_, idx) => {
                 const dayNum = idx + 1;
@@ -406,78 +491,107 @@ export function DashboardPage() {
                     key={ymd}
                     type="button"
                     onClick={() => setSelectedDay(ymd)}
-                    className={`h-11 p-1 rounded-lg border text-left flex flex-col justify-between transition ${
+                    className={`h-12 rounded-lg border flex flex-col items-center justify-center transition ${
                       isSelected
-                        ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
-                        : 'border-[var(--card-border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                        ? 'border-[var(--primary)] bg-[color-mix(in_srgb,var(--primary)_9%,var(--card))]'
+                        : 'border-transparent hover:bg-[var(--content)]'
                     }`}
                   >
                     <span
-                      className={`text-[10px] tabular-nums leading-none ${
-                        isToday ? 'font-bold text-[var(--primary)]' : 'text-[var(--muted-foreground)]'
+                      className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] tabular-nums ${
+                        isToday
+                          ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold'
+                          : 'text-[var(--foreground)]'
                       }`}
                     >
                       {dayNum}
                     </span>
-                    <div className="flex items-center gap-1 flex-wrap">
-                      {paidList.length > 0 && (
-                        <span className="px-1 rounded text-[9px] pill-success">+{paidList.length}</span>
-                      )}
-                      {upList.length > 0 && (
-                        <span className="px-1 rounded text-[9px] pill-warning">{upList.length}期</span>
-                      )}
-                    </div>
+                    <span className="h-3 leading-none mt-0.5 tabular-nums">
+                      {paidList.length > 0 && upList.length > 0 ? (
+                        <span className="text-[10px] text-[var(--primary)] font-medium">
+                          {paidList.length}已/{upList.length}待
+                        </span>
+                      ) : paidList.length > 0 ? (
+                        <span className="text-[10px] text-[var(--success)] font-medium">
+                          {paidList.length}笔
+                        </span>
+                      ) : upList.length > 0 ? (
+                        <span className="text-[10px] text-[#ea580c] font-medium">
+                          {upList.length}台
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
 
+          {/* Selected Day + Month Summary Strip */}
           <div className="px-3 py-2.5 rounded-lg bg-[var(--content)] border border-[var(--card-border)] space-y-1.5 text-[11px]">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold tabular-nums">{selectedDay} 明细</span>
-              <span className="text-[var(--muted-foreground)]">
-                已付 {selectedPaid.length} 笔 · 到期 {selectedUpcoming.length} 台
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[var(--card-border)] tabular-nums">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-[var(--success)] font-medium">
+                  本月已付 {calMonthSummary.paidCount} 笔 (
+                  {formatMicros(calMonthSummary.paidCnyMicros, 'CNY')})
+                </span>
+                <span className="text-[#ea580c] font-medium">
+                  待续 {calMonthSummary.upCount} 台 (
+                  {formatMicros(calMonthSummary.upCnyMicros, 'CNY')})
+                </span>
+              </div>
+              <span className="text-[var(--muted-foreground)]">{selectedDay}</span>
             </div>
-            {selectedPaid.length === 0 && selectedUpcoming.length === 0 && (
-              <div className="text-[var(--muted-foreground)]">当日无续费或消费记录</div>
+
+            {selectedPaid.length === 0 && selectedUpcoming.length === 0 ? (
+              <div className="text-[var(--muted-foreground)]">
+                当日无消费或到期记录 · 与成本中心账本实时同源，点左上角 ‹ 可查过往月份
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {selectedPaid.map((r) => (
+                  <div key={r.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] pill-success">✓ 已付</span>
+                      <span className="font-medium truncate">{r.server_name || '通用费用'}</span>
+                      <span className="text-[var(--muted-foreground)] truncate">
+                        {RECORD_TYPE_LABEL[r.type] ?? r.type}
+                        {r.note ? ` · ${r.note}` : ''}
+                      </span>
+                    </div>
+                    <span className="font-semibold tabular-nums shrink-0">
+                      {formatMicros(r.amount_micros, r.currency)}
+                    </span>
+                  </div>
+                ))}
+                {selectedUpcoming.map((s) => (
+                  <div key={s.uuid} className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] pill-warning">待续</span>
+                      <span className="font-medium truncate">{s.name}</span>
+                      <span className="text-[var(--muted-foreground)] truncate">计划到期续费</span>
+                    </div>
+                    <div className="flex items-center gap-2 tabular-nums shrink-0">
+                      <span className="font-semibold">
+                        {formatMicros(s.billing_price_micros, s.billing_currency || 'USD')}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={createBillingMutation.isPending}
+                        onClick={() => void handleMarkRenewed(s.uuid)}
+                        className="px-1.5 py-0.5 rounded border border-[var(--primary)] text-[var(--primary)] text-[10px] hover:bg-[var(--primary-soft)]"
+                      >
+                        标记已续
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
-            {selectedPaid.map((r) => (
-              <div key={r.id} className="flex items-center justify-between gap-2">
-                <span className="truncate">
-                  <Pill variant="success" className="mr-1.5 text-[10px] px-1.5 py-0">
-                    已付
-                  </Pill>
-                  {r.server_name || '通用费用'} · {r.note || r.type}
-                </span>
-                <span className="font-mono font-semibold tabular-nums shrink-0">
-                  {formatMicros(r.amount_micros, r.currency)}
-                </span>
-              </div>
-            ))}
-            {selectedUpcoming.map((s) => (
-              <div key={s.uuid} className="flex items-center justify-between gap-2">
-                <span className="truncate">
-                  <Pill variant="warning" className="mr-1.5 text-[10px] px-1.5 py-0">
-                    到期
-                  </Pill>
-                  {s.name} ({formatMicros(s.billing_price_micros, s.billing_currency)})
-                </span>
-                <button
-                  type="button"
-                  disabled={createBillingMutation.isPending}
-                  onClick={() => void handleMarkRenewed(s.uuid)}
-                  className="shrink-0 px-2 py-0.5 rounded border border-[var(--primary)] text-[var(--primary)] hover:bg-[var(--primary-soft)]"
-                >
-                  标记已续费
-                </button>
-              </div>
-            ))}
           </div>
         </div>
 
-        {/* Right 6 Cols: Stacked Today Live Traffic + Daily Billed Traffic 30d */}
+        {/* Right 6 Cols: Stacked Today Realtime Traffic | Daily Billable Traffic */}
         <div className="md:col-span-6 flex flex-col gap-3">
           <div className="flex-1 p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-2">
             <div className="flex items-start justify-between gap-2">
@@ -490,19 +604,21 @@ export function DashboardPage() {
               <div className="flex items-center gap-3 text-[11px] text-[var(--muted-foreground)]">
                 <span className="inline-flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-[var(--primary)]" />
-                  下载
+                  上传
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
-                  上传
+                  <span className="w-2 h-2 rounded-full" style={{ background: '#f97316' }} />
+                  下载
                 </span>
               </div>
             </div>
             <DualLineChart
               labels={hourly.map((h) => h.hour)}
-              seriesA={hourly.map((h) => h.down_gib)}
-              seriesB={hourly.map((h) => h.up_gib)}
-              height={128}
+              seriesA={hourly.map((h) => h.up_gib)}
+              seriesB={hourly.map((h) => h.down_gib)}
+              colorA="var(--primary)"
+              colorB="#f97316"
+              className="w-full h-36"
             />
           </div>
 
@@ -511,10 +627,10 @@ export function DashboardPage() {
               <div>
                 <div className="text-xs font-semibold">每日计费流量</div>
                 <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                  最近 30 天，按各服务器计费方式汇总（含人工校准）
+                  最近 30 天，按各服务器计费方式汇总
                 </div>
               </div>
-              <Pill variant="primary">最近 30 天</Pill>
+              <span className="px-2 py-0.5 rounded-full pill-primary text-[10px]">最近一个月</span>
             </div>
             <BarChart30d
               items={daily30.map((d, idx) => ({
@@ -522,7 +638,7 @@ export function DashboardPage() {
                 value: d.gib,
                 highlight: idx === daily30.length - 1,
               }))}
-              height={124}
+              className="w-full h-36"
             />
           </div>
         </div>

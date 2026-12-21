@@ -58,8 +58,16 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		settingsMap := make(map[string]any)
 		rawSt, _ := json.Marshal(inb.Settings)
 		_ = json.Unmarshal(rawSt, &settingsMap)
+		// Align key names with Agent proxy compiler (agent/internal/proxy/compiler.go).
+		if inb.Settings.RealityDest != "" {
+			settingsMap["reality_target"] = inb.Settings.RealityDest
+		}
+		if inb.Settings.SSMethod != "" {
+			settingsMap["method"] = inb.Settings.SSMethod
+		}
 
 		// Include decrypted inbound-level server secrets (REALITY private key, SS-2022 server key, HTTP/SOCKS accounts).
+		var staticAccounts []StaticAccount
 		var secEnc string
 		_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM inbounds WHERE id = ?`, inb.ID).Scan(&secEnc)
 		if secEnc != "" {
@@ -69,9 +77,11 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 				}
 				if sec.SSServerKey != "" {
 					settingsMap["ss_server_key"] = sec.SSServerKey
+					settingsMap["server_password"] = sec.SSServerKey
 				}
 				if len(sec.Accounts) > 0 {
 					settingsMap["accounts"] = sec.Accounts
+					staticAccounts = sec.Accounts
 				}
 			}
 		}
@@ -88,6 +98,26 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		creds, err := s.compileInboundCredentials(ctx, inb.ID, inb.Protocol)
 		if err != nil {
 			return payload, err
+		}
+		// Append HTTP/SOCKS static accounts into ExplicitCredential list expected by Agent compiler.
+		if (inb.Protocol == "http" || inb.Protocol == "socks") && len(staticAccounts) > 0 {
+			seenAuth := make(map[string]struct{}, len(creds))
+			for _, c := range creds {
+				seenAuth[c.AuthUser] = struct{}{}
+			}
+			for _, a := range staticAccounts {
+				if a.User == "" {
+					continue
+				}
+				if _, dup := seenAuth[a.User]; dup {
+					continue
+				}
+				seenAuth[a.User] = struct{}{}
+				creds = append(creds, wsproto.ExplicitCredential{
+					AuthUser: a.User,
+					Password: a.Pass,
+				})
+			}
 		}
 		for _, c := range creds {
 			var vid int64
@@ -137,6 +167,17 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 						merged[k] = v
 					}
 				}
+			}
+		}
+		// Normalize outbound keys for Agent proxy compiler (method & password).
+		if _, hasMethod := merged["method"]; !hasMethod {
+			if sm, ok := merged["ss_method"]; ok && sm != "" {
+				merged["method"] = sm
+			}
+		}
+		if _, hasPassword := merged["password"]; !hasPassword {
+			if sk, ok := merged["server_key"]; ok && sk != "" {
+				merged["password"] = sk
 			}
 		}
 		payload.Outbounds = append(payload.Outbounds, wsproto.ProxyOutboundSpec{
@@ -229,7 +270,7 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 			ID:           dc.ID,
 			Domain:       dc.Domain,
 			CertID:       dc.CertID,
-			Template:     dc.Template,
+			Template:     normalizeDecoyTemplate(dc.Template),
 			EnableHTTP80: dc.EnableHTTP80,
 			MaxConns:     dc.MaxConns,
 		})

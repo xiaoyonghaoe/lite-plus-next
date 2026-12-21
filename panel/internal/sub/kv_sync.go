@@ -20,6 +20,11 @@ type KVSubPayload struct {
 	Status         string            `json:"status"`
 	ProfileTitle   string            `json:"profile_title"`
 	Userinfo       string            `json:"userinfo"`
+	UploadBytes    int64             `json:"upload_bytes"`
+	DownloadBytes  int64             `json:"download_bytes"`
+	UsedBytes      int64             `json:"used_bytes"`
+	QuotaBytes     int64             `json:"quota_bytes"`
+	ExpiresAt      *string           `json:"expires_at"`
 	UpdateInterval int               `json:"update_interval_hours"`
 	NodeCount      int               `json:"node_count"`
 	ContentHash    string            `json:"content_hash"`
@@ -59,8 +64,11 @@ func (s *Service) BuildKVPayload(u *UserSubContext) KVSubPayload {
 	}
 	contentHash := hex.EncodeToString(h.Sum(nil))
 
+	var expPtr *string
 	expText := ""
 	if u.ExpiresAt != nil {
+		iso := db.FormatUTC(*u.ExpiresAt)
+		expPtr = &iso
 		expText = u.ExpiresAt.UTC().Format("2006-01-02")
 	}
 	landing := RenderLandingHTML(LandingPageData{
@@ -77,6 +85,11 @@ func (s *Service) BuildKVPayload(u *UserSubContext) KVSubPayload {
 		Status:         u.Status,
 		ProfileTitle:   "base64:" + base64.StdEncoding.EncodeToString([]byte(u.Username)),
 		Userinfo:       u.BuildUserinfoHeader(),
+		UploadBytes:    u.UploadBytes,
+		DownloadBytes:  u.DownloadBytes,
+		UsedBytes:      u.UsedBytes,
+		QuotaBytes:     u.QuotaBytes,
+		ExpiresAt:      expPtr,
 		UpdateInterval: 24,
 		NodeCount:      len(u.Nodes),
 		ContentHash:    contentHash,

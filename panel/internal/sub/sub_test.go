@@ -350,6 +350,9 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 	if err := json.Unmarshal(kvRaw, &kvPayload); err != nil || len(kvPayload.Targets) != 8 {
 		t.Fatalf("expected all 8 pre-rendered targets in CF KV, got %d err=%v", len(kvPayload.Targets), err)
 	}
+	if kvPayload.UploadBytes != 1234 || kvPayload.DownloadBytes != 5678 || kvPayload.QuotaBytes != quota || kvPayload.ExpiresAt == nil || *kvPayload.ExpiresAt == "" {
+		t.Fatalf("expected cf-pages numeric KV fields (upload/download/quota/expires_at), got %+v", kvPayload)
+	}
 
 	// Small usage change (1 MB < 10 MB threshold) MUST be throttled (not pushed)!
 	_, _ = store.DB.Exec(`UPDATE proxy_users SET used_bytes = 1048576 WHERE id = ?`, user.ID)

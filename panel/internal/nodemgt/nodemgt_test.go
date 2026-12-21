@@ -1020,3 +1020,106 @@ func TestNodeMgtHTTPDryRunAndIdempotency(t *testing.T) {
 		t.Fatalf("expected 409 IDEMPOTENCY_CONFLICT, got %d: %s", r3.StatusCode, string(b3))
 	}
 }
+
+func TestAgentSnapshotContractAlignment(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, _, svc := setupTestEnv(t)
+
+	// 1. REALITY inbound with external steal target
+	_, _, err := svc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "node-relay", Name: "Reality-Ext", Protocol: "vless", Core: "xray",
+		Port: 7443, Security: "reality",
+		Settings: nodemgt.InboundSettings{RealityDest: "www.apple.com:443", SNI: "www.apple.com"},
+	})
+	if err != nil {
+		t.Fatalf("create reality inbound: %v", err)
+	}
+
+	// 2. SS-2022 256-GCM inbound
+	ssInb, _, err := svc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "node-relay", Name: "SS-256", Protocol: "shadowsocks", Core: "sing-box",
+		Port: 7388, Settings: nodemgt.InboundSettings{SSMethod: "2022-blake3-aes-256-gcm"},
+	})
+	if err != nil {
+		t.Fatalf("create ss inbound: %v", err)
+	}
+
+	// 3. SOCKS5 inbound with static accounts
+	_, _, err = svc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "node-relay", Name: "Socks-Static", Protocol: "socks", Core: "xray",
+		Port: 7080, Accounts: []nodemgt.StaticAccount{{User: "suser", Pass: "spass"}},
+	})
+	if err != nil {
+		t.Fatalf("create socks inbound: %v", err)
+	}
+
+	// 4. Outbound built from SS-2022 inbound
+	draft, err := svc.BuildOutboundFromInbound(ctx, ssInb.ID)
+	if err != nil {
+		t.Fatalf("build outbound from inbound: %v", err)
+	}
+	if draft.Settings["method"] != "2022-blake3-aes-256-gcm" || draft.Secrets["password"] == "" {
+		t.Fatalf("expected method & password in outbound draft, got settings=%+v secrets=%+v", draft.Settings, draft.Secrets)
+	}
+	draft.Tag = "SS-Out"
+	draft.NodeUUIDs = []string{"node-relay"}
+	if _, _, err := svc.CreateOutbound(ctx, *draft); err != nil {
+		t.Fatalf("create ss outbound: %v", err)
+	}
+
+	// 5. Decoy templates normalized to Agent enum ("saas", "status")
+	if _, _, err := svc.CreateDecoySite(ctx, nodemgt.DecoySiteInput{
+		NodeUUID: "node-relay", Domain: "docs.example.com", Template: "saas_docs",
+	}); err != nil {
+		t.Fatalf("create saas_docs decoy: %v", err)
+	}
+	if _, _, err := svc.CreateDecoySite(ctx, nodemgt.DecoySiteInput{
+		NodeUUID: "node-relay", Domain: "status.example.com", Template: "api_status",
+	}); err != nil {
+		t.Fatalf("create api_status decoy: %v", err)
+	}
+
+	snap, err := svc.CompileNodeSnapshot(ctx, "node-relay")
+	if err != nil {
+		t.Fatalf("compile snapshot: %v", err)
+	}
+
+	var foundReality, foundSS, foundSocks bool
+	for _, inb := range snap.Inbounds {
+		switch inb.Protocol {
+		case "vless":
+			foundReality = true
+			if inb.Settings["reality_target"] != "www.apple.com:443" {
+				t.Fatalf("expected reality_target=www.apple.com:443, got %v", inb.Settings["reality_target"])
+			}
+		case "shadowsocks":
+			foundSS = true
+			if inb.Settings["method"] != "2022-blake3-aes-256-gcm" {
+				t.Fatalf("expected method=2022-blake3-aes-256-gcm, got %v", inb.Settings["method"])
+			}
+			if pw, _ := inb.Settings["server_password"].(string); pw == "" {
+				t.Fatalf("expected non-empty server_password in SS inbound snapshot")
+			}
+		case "socks":
+			foundSocks = true
+			if len(inb.Credentials) != 1 || inb.Credentials[0].AuthUser != "suser" || inb.Credentials[0].Password != "spass" {
+				t.Fatalf("expected static socks account in inb.Credentials, got %+v", inb.Credentials)
+			}
+		}
+	}
+	if !foundReality || !foundSS || !foundSocks {
+		t.Fatalf("missing inbounds in snapshot: reality=%v ss=%v socks=%v", foundReality, foundSS, foundSocks)
+	}
+
+	if len(snap.Outbounds) != 1 || snap.Outbounds[0].Settings["method"] != "2022-blake3-aes-256-gcm" || snap.Outbounds[0].Settings["password"] == "" {
+		t.Fatalf("expected outbound snapshot method & password, got %+v", snap.Outbounds)
+	}
+
+	tmplSet := map[string]bool{}
+	for _, dc := range snap.Decoys {
+		tmplSet[dc.Template] = true
+	}
+	if !tmplSet["saas"] || !tmplSet["status"] {
+		t.Fatalf("expected decoy templates normalized to 'saas' and 'status', got %+v", snap.Decoys)
+	}
+}

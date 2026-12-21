@@ -466,6 +466,7 @@ func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string
 		settings["fingerprint"] = inb.Settings.Fingerprint
 	}
 	if inb.Protocol == "shadowsocks" {
+		settings["method"] = inb.Settings.SSMethod
 		settings["ss_method"] = inb.Settings.SSMethod
 	}
 	if inb.Protocol == "ws" || inb.Transport == "ws" {
@@ -478,6 +479,7 @@ func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string
 	if err := s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM inbounds WHERE id = ?`, inboundID).Scan(&secEnc); err == nil && secEnc != "" {
 		if inbSec, derr := s.decryptInboundSecrets(inboundID, secEnc); derr == nil {
 			if inbSec.SSServerKey != "" {
+				secrets["password"] = inbSec.SSServerKey
 				secrets["server_key"] = inbSec.SSServerKey
 			}
 			if len(inbSec.Accounts) > 0 {

@@ -12,7 +12,24 @@ import (
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
 )
 
-var allowedDecoyTemplates = []string{"corporate", "blog", "saas_docs", "api_status", "custom"}
+var allowedDecoyTemplates = []string{"corporate", "blog", "saas", "status", "saas_docs", "api_status", "custom"}
+
+func normalizeDecoyTemplate(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "corporate":
+		return "corporate"
+	case "blog":
+		return "blog"
+	case "saas", "saas_docs", "docs":
+		return "saas"
+	case "status", "api_status":
+		return "status"
+	case "custom":
+		return "custom"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
 
 // DecoyAntiSlowlorisBaseline documents the locked Agent decoy server hardening baseline (Spec 7.5 & Appendix A.1).
 type DecoyAntiSlowlorisBaseline struct {
@@ -166,8 +183,9 @@ func (s *Service) CreateDecoySite(ctx context.Context, in DecoySiteInput) (*Deco
 	}
 	if !containsString(allowedDecoyTemplates, tmpl) {
 		return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid decoy template").
-			WithField("template").WithAllowedValues(allowedDecoyTemplates...)
+			WithField("template").WithAllowedValues("corporate", "blog", "saas", "status", "custom")
 	}
+	tmpl = normalizeDecoyTemplate(tmpl)
 
 	maxConns := 128
 	if in.MaxConns != nil {
@@ -276,8 +294,9 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 		tmpl = strings.ToLower(strings.TrimSpace(in.Template))
 		if !containsString(allowedDecoyTemplates, tmpl) {
 			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid decoy template").
-				WithField("template").WithAllowedValues(allowedDecoyTemplates...)
+				WithField("template").WithAllowedValues("corporate", "blog", "saas", "status", "custom")
 		}
+		tmpl = normalizeDecoyTemplate(tmpl)
 	}
 	maxConns := existing.MaxConns
 	if in.MaxConns != nil {

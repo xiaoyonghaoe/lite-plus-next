@@ -247,12 +247,15 @@ func (i *Instance) Start(ctx context.Context) {
 		i.Billing.StartSchedulers(bgCtx, i.leadDays)
 		i.Billing.StartFXRefreshLoop(bgCtx)
 		i.Ops.StartSSHQueuePoller(bgCtx)
+		i.Ops.StartMonitorProbeLoop(bgCtx)
 		i.NodeMgt.StartCertRenewScheduler(bgCtx)
 
-		// Offline-grace evaluator (180s) & periodic CF probe KV sync loop (probe:live / history / meta).
+		// Offline-grace evaluator (180s), periodic CF probe KV sync loop, and SQLite WAL checkpoint.
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
+			walTicker := time.NewTicker(5 * time.Minute)
 			defer ticker.Stop()
+			defer walTicker.Stop()
 			for {
 				select {
 				case <-bgCtx.Done():
@@ -260,6 +263,11 @@ func (i *Instance) Start(ctx context.Context) {
 				case <-ticker.C:
 					i.Ops.CheckOfflineGrace(bgCtx, db.NowUTC(), 0)
 					_, _ = i.Ops.SyncPublicProbeToKV(bgCtx, false)
+				case <-walTicker.C:
+					i.Ops.FlushPendingTraffic(bgCtx, "")
+					if i.Store != nil {
+						_ = i.Store.CheckpointWAL(bgCtx)
+					}
 				}
 			}
 		}()
@@ -270,6 +278,7 @@ func (i *Instance) Start(ctx context.Context) {
 func (i *Instance) Shutdown() {
 	if i.Ops != nil {
 		i.Ops.SetPanelShuttingDown(true)
+		i.Ops.FlushPendingTraffic(context.Background(), "")
 	}
 	if i.cancelBg != nil {
 		i.cancelBg()

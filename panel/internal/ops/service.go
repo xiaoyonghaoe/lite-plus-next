@@ -53,6 +53,8 @@ type Service struct {
 	pingLossAlerts map[string]*pingLossState
 	ewmaMachines   map[string]*EWMAStateMachine
 	reachability   map[string]*reachabilityGroupState
+	lastProbeAt    map[string]time.Time
+	lastPruneAt    map[string]time.Time
 	sshDedup       map[string]time.Time
 	lastProbeLive  time.Time
 	lastProbeHist  time.Time
@@ -138,6 +140,8 @@ func NewService(
 		pingLossAlerts: make(map[string]*pingLossState),
 		ewmaMachines:   make(map[string]*EWMAStateMachine),
 		reachability:   make(map[string]*reachabilityGroupState),
+		lastProbeAt:    make(map[string]time.Time),
+		lastPruneAt:    make(map[string]time.Time),
 		sshDedup:       make(map[string]time.Time),
 	}
 	for _, opt := range opts {

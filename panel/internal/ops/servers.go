@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
@@ -34,6 +35,15 @@ var (
 		"dual": {}, "ipv4": {}, "ipv6": {}, "prefer_ipv4": {}, "prefer_ipv6": {},
 	}
 )
+
+// ServerLatencySample summarizes the most recent probe result for one monitor target on a server.
+type ServerLatencySample struct {
+	TargetID   string  `json:"target_id"`
+	TargetName string  `json:"target_name"`
+	AvgRTTMs   float64 `json:"avg_rtt_ms"`
+	LossPct    float64 `json:"loss_pct"`
+	UpdatedAt  string  `json:"updated_at"`
+}
 
 // Server is the API representation of a managed VPS node (STRICTLY NO server groups).
 type Server struct {
@@ -67,6 +77,34 @@ type Server struct {
 	Capabilities           wsproto.AgentCaps     `json:"capabilities"`
 	CreatedAt              string                `json:"created_at"`
 	UpdatedAt              string                `json:"updated_at"`
+
+	// Live system telemetry & cycle traffic (populated from in-memory telemetry & daily ledgers)
+	CPUPct         float64               `json:"cpu_pct"`
+	MemPct         float64               `json:"mem_pct"`
+	MemUsedBytes   uint64                `json:"mem_used_bytes"`
+	MemTotalBytes  uint64                `json:"mem_total_bytes"`
+	DiskPct        float64               `json:"disk_pct"`
+	DiskUsedBytes  uint64                `json:"disk_used_bytes"`
+	DiskTotalBytes uint64                `json:"disk_total_bytes"`
+	Load1          float64               `json:"load_1"`
+	Load5          float64               `json:"load_5"`
+	Load15         float64               `json:"load_15"`
+	NetUpBPS       uint64                `json:"net_up_bps"`
+	NetDownBPS     uint64                `json:"net_down_bps"`
+	NetInTotal     uint64                `json:"net_in_total"`
+	NetOutTotal    uint64                `json:"net_out_total"`
+	MonthUsedBytes int64                 `json:"month_used_bytes"`
+	OS             string                `json:"os,omitempty"`
+	Arch           string                `json:"arch,omitempty"`
+	CPUCores       int                   `json:"cpu_cores,omitempty"`
+	CPUModel       string                `json:"cpu_model,omitempty"`
+	UptimeSec      uint64                `json:"uptime_sec,omitempty"`
+	TCPConns       int                   `json:"tcp_conns,omitempty"`
+	UDPConns       int                   `json:"udp_conns,omitempty"`
+	Processes      int                   `json:"processes,omitempty"`
+	AgentVersion   string                `json:"agent_version,omitempty"`
+	AvgLatencyMs   float64               `json:"avg_latency_ms,omitempty"`
+	Latencies      []ServerLatencySample `json:"latencies,omitempty"`
 }
 
 // CreateServerRequest creates a new managed server.
@@ -511,7 +549,13 @@ func (s *Service) ListServers(ctx context.Context, search, tag, region string) (
 		}
 		out = append(out, srv)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Explicitly close rows before enrichment queries (SQLite uses MaxOpenConns=1).
+	_ = rows.Close()
+	s.enrichServersWithTelemetry(ctx, out)
+	return out, nil
 }
 
 // GetServer retrieves a single server by UUID.
@@ -534,7 +578,9 @@ func (s *Service) GetServer(ctx context.Context, uuid string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &srv, nil
+	one := []Server{srv}
+	s.enrichServersWithTelemetry(ctx, one)
+	return &one[0], nil
 }
 
 // UpdateServer updates a server and synchronizes ssh_port with firewall if changed.
@@ -789,6 +835,12 @@ func (s *Service) DeleteServer(ctx context.Context, uuid string) error {
 			delete(s.reachability, k)
 		}
 	}
+	for k := range s.lastProbeAt {
+		if strings.HasPrefix(k, uuid+":") {
+			delete(s.lastProbeAt, k)
+		}
+	}
+	delete(s.lastPruneAt, uuid)
 	s.mu.Unlock()
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1251,6 +1303,153 @@ func scanServer(sc serverScanner) (Server, error) {
 		_ = json.Unmarshal([]byte(capsJSON), &srv.Capabilities)
 	}
 	return srv, nil
+}
+
+func (s *Service) enrichServersWithTelemetry(ctx context.Context, servers []Server) {
+	if len(servers) == 0 {
+		return
+	}
+	// Resolve monitor target names once for any latency samples attached to servers.
+	targetNames := make(map[string]string)
+	if rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM monitor_targets`); err == nil {
+		for rows.Next() {
+			var id, name string
+			if err := rows.Scan(&id, &name); err == nil {
+				targetNames[id] = name
+			}
+		}
+		_ = rows.Close()
+	}
+
+	nowUTC := s.now().UTC()
+	today := nowUTC.In(BeijingTZ).Format("2006-01-02")
+
+	for i := range servers {
+		srv := &servers[i]
+
+		var pendingUp, pendingDown int64
+		s.mu.RLock()
+		if nt, ok := s.telemetry[srv.UUID]; ok {
+			pendingUp = nt.pendingUp
+			pendingDown = nt.pendingDown
+			if nt.latest != nil {
+				m := nt.latest.Metrics
+				srv.CPUPct = math.Round(m.CPUUsage*100) / 100
+				srv.MemUsedBytes = m.MemUsed
+				srv.MemTotalBytes = m.MemTotal
+				if m.MemTotal > 0 {
+					srv.MemPct = math.Round((float64(m.MemUsed)*100.0/float64(m.MemTotal))*100) / 100
+				}
+				srv.DiskUsedBytes = m.DiskUsed
+				srv.DiskTotalBytes = m.DiskTotal
+				if m.DiskTotal > 0 {
+					srv.DiskPct = math.Round((float64(m.DiskUsed)*100.0/float64(m.DiskTotal))*100) / 100
+				}
+				srv.Load1 = math.Round(m.Load1*100) / 100
+				srv.Load5 = math.Round(m.Load5*100) / 100
+				srv.Load15 = math.Round(m.Load15*100) / 100
+				srv.NetUpBPS = m.NetOutRate
+				srv.NetDownBPS = m.NetInRate
+				srv.NetInTotal = m.NetInTotal
+				srv.NetOutTotal = m.NetOutTotal
+				srv.OS = m.OS
+				srv.Arch = m.Arch
+				srv.CPUCores = m.CPUCores
+				srv.CPUModel = m.CPUModel
+				srv.UptimeSec = m.UptimeSec
+				srv.TCPConns = m.TCPConns
+				srv.UDPConns = m.UDPConns
+				srv.Processes = m.Processes
+				srv.AgentVersion = m.AgentVersion
+				tsStr := db.FormatUTC(nt.latest.Timestamp)
+				if srv.LastSeenAt == nil || tsStr > *srv.LastSeenAt {
+					srv.LastSeenAt = &tsStr
+				}
+			}
+			var rttSum float64
+			var rttCount int
+			for tid, pts := range nt.pingSamples {
+				if len(pts) == 0 {
+					continue
+				}
+				last := pts[len(pts)-1]
+				srv.Latencies = append(srv.Latencies, ServerLatencySample{
+					TargetID:   tid,
+					TargetName: targetNames[tid],
+					AvgRTTMs:   math.Round(last.rttMs*100) / 100,
+					LossPct:    math.Round(last.lossPct*100) / 100,
+					UpdatedAt:  db.FormatUTC(last.ts),
+				})
+				if last.rttMs > 0 {
+					rttSum += last.rttMs
+					rttCount++
+				}
+			}
+			if rttCount > 0 {
+				srv.AvgLatencyMs = math.Round((rttSum/float64(rttCount))*100) / 100
+			}
+		}
+		s.mu.RUnlock()
+
+		// Compute current billing-cycle effective used bytes directly (without calling GetServerTraffic -> GetServer).
+		srv.MonthUsedBytes = s.computeCycleUsedBytesForServer(ctx, srv.UUID, srv.TrafficLimitType, srv.TrafficResetDay, nowUTC, today, pendingUp, pendingDown)
+	}
+}
+
+func (s *Service) computeCycleUsedBytesForServer(ctx context.Context, serverUUID, limitType string, resetDay int, nowUTC time.Time, today string, pendingUp, pendingDown int64) int64 {
+	_, resetTime := s.getServerResetSchedule(ctx, serverUUID)
+	cycleKey, startDate, nonMidnight := CurrentCycleWindow(nowUTC, resetDay, resetTime)
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT biz_date, upload_bytes, download_bytes
+		FROM traffic_daily_ledgers
+		WHERE server_uuid = ? AND biz_date >= ? AND biz_date <= ?
+	`, serverUUID, startDate, today)
+	if err != nil {
+		return CalculateBilledTraffic(limitType, pendingUp, pendingDown)
+	}
+	dayMap := make(map[string][2]int64)
+	for rows.Next() {
+		var d string
+		var up, down int64
+		if err := rows.Scan(&d, &up, &down); err == nil {
+			dayMap[d] = [2]int64{up, down}
+		}
+	}
+	_ = rows.Close()
+
+	if nonMidnight {
+		var fUp, fDown int64
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT upload_bytes, download_bytes
+			FROM traffic_cycle_first_days
+			WHERE server_uuid = ? AND cycle_key = ?
+		`, serverUUID, cycleKey).Scan(&fUp, &fDown); err == nil {
+			dayMap[startDate] = [2]int64{fUp, fDown}
+		}
+	}
+	if pendingUp > 0 || pendingDown > 0 {
+		cur := dayMap[today]
+		cur[0] += pendingUp
+		cur[1] += pendingDown
+		dayMap[today] = cur
+	}
+
+	var billed int64
+	for _, pair := range dayMap {
+		billed += CalculateBilledTraffic(limitType, pair[0], pair[1])
+	}
+	var adj int64
+	_ = s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(delta_bytes), 0)
+		FROM traffic_calibration_adjustments
+		WHERE server_uuid = ? AND cycle_key = ?
+	`, serverUUID, cycleKey).Scan(&adj)
+	effective := billed + adj
+	if effective < 0 {
+		effective = 0
+	}
+	return effective
 }
 
 func effectiveRegion(region, override string) string {

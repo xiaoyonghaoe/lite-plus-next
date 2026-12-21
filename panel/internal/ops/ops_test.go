@@ -1067,3 +1067,194 @@ func TestGlobalSSHWhitelistPushAndDefaultDenySnapshotFailClosed(t *testing.T) {
 		t.Fatalf("expected LITE_AGENT_ENDPOINT in docker command, got %q", cmds.Commands["docker"])
 	}
 }
+
+func TestServerLiveMetricsEnrichmentAndMonitorProbeScheduler(t *testing.T) {
+	env := setupOpsTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srvRes, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Metrics-Node", Region: "JP"})
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+
+	// 1. Ingest 2 metrics.system frames (to generate real traffic delta + live CPU/Mem/Disk/Net).
+	f1, _ := wsproto.NewFrame(wsproto.TypeMetricsSystem, "", 1, wsproto.SystemMetricsPayload{
+		CPUUsage:    18.5,
+		CPUCores:    4,
+		OS:          "linux",
+		Arch:        "amd64",
+		MemUsed:     2 << 30,
+		MemTotal:    8 << 30,
+		DiskUsed:    15 << 30,
+		DiskTotal:   50 << 30,
+		Load1:       0.42,
+		NetInRate:   12_000,
+		NetOutRate:  8_000,
+		NetInTotal:  1_000_000,
+		NetOutTotal: 2_000_000,
+		UptimeSec:   3600,
+	})
+	if _, err := env.svc.HandleMetricsSystem(ctx, srvRes.Server.UUID, f1); err != nil {
+		t.Fatalf("metrics frame 1: %v", err)
+	}
+	*env.now = env.now.Add(12 * time.Second)
+	f2, _ := wsproto.NewFrame(wsproto.TypeMetricsSystem, "", 2, wsproto.SystemMetricsPayload{
+		CPUUsage:    24.75,
+		CPUCores:    4,
+		OS:          "linux",
+		Arch:        "amd64",
+		MemUsed:     2 << 30,
+		MemTotal:    8 << 30,
+		DiskUsed:    15 << 30,
+		DiskTotal:   50 << 30,
+		Load1:       0.55,
+		NetInRate:   15_000,
+		NetOutRate:  9_000,
+		NetInTotal:  1_150_000,
+		NetOutTotal: 2_100_000,
+		UptimeSec:   3612,
+	})
+	if _, err := env.svc.HandleMetricsSystem(ctx, srvRes.Server.UUID, f2); err != nil {
+		t.Fatalf("metrics frame 2: %v", err)
+	}
+
+	list, err := env.svc.ListServers(ctx, "", "", "")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list servers: %+v err=%v", list, err)
+	}
+	s := list[0]
+	if s.CPUPct != 24.75 || s.MemPct != 25 || s.DiskPct != 30 {
+		t.Fatalf("expected cpu=24.75 mem=25 disk=30, got cpu=%.2f mem=%.2f disk=%.2f", s.CPUPct, s.MemPct, s.DiskPct)
+	}
+	if s.MemUsedBytes != 2<<30 || s.MemTotalBytes != 8<<30 || s.DiskUsedBytes != 15<<30 || s.DiskTotalBytes != 50<<30 {
+		t.Fatalf("unexpected raw mem/disk bytes: %+v", s)
+	}
+	if s.NetUpBPS != 9_000 || s.NetDownBPS != 15_000 || s.Load1 != 0.55 || s.OS != "linux" || s.Arch != "amd64" {
+		t.Fatalf("unexpected net/load/os fields: %+v", s)
+	}
+	if s.MonthUsedBytes != 250_000 {
+		t.Fatalf("expected month_used_bytes=250000 (including buffered delta), got %d", s.MonthUsedBytes)
+	}
+
+	// 2. Connect mock agent handling net.ping and net.traceroute, then run RunDueMonitorProbes.
+	wsSrv := httptest.NewServer(env.hub)
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+
+	agentConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + srvRes.AgentToken}},
+	})
+	if err != nil {
+		t.Fatalf("dial mock agent: %v", err)
+	}
+	defer func() { _ = agentConn.Close(websocket.StatusNormalClosure, "done") }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !env.svc.isNodeConnected(srvRes.Server.UUID) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !env.svc.isNodeConnected(srvRes.Server.UUID) {
+		t.Fatalf("mock agent did not register on hub")
+	}
+
+	go func() {
+		for {
+			_, data, readErr := agentConn.Read(ctx)
+			if readErr != nil {
+				return
+			}
+			f, uErr := wsproto.UnmarshalFrame(data)
+			if uErr != nil {
+				continue
+			}
+			switch f.Type {
+			case wsproto.TypeNetPing:
+				var req wsproto.NetPingRequest
+				_ = f.DecodePayload(&req)
+				reply, _ := wsproto.NewReply(f.Type, f.RequestID, 1, wsproto.NetPingResponse{
+					Target:   req.Target,
+					OK:       true,
+					AvgRTTMs: 36.4,
+					MinRTTMs: 34.1,
+					MaxRTTMs: 39.2,
+					LossPct:  0,
+				})
+				raw, _ := wsproto.MarshalFrame(reply)
+				_ = agentConn.Write(ctx, websocket.MessageText, raw)
+			case wsproto.TypeNetTraceroute:
+				var req wsproto.NetTracerouteRequest
+				_ = f.DecodePayload(&req)
+				reply, _ := wsproto.NewReply(f.Type, f.RequestID, 1, wsproto.NetTracerouteResponse{
+					Target:  req.Target,
+					Reached: true,
+					Hops: []wsproto.TracerouteHop{
+						{TTL: 1, IP: "59.43.10.1", RTTMs: 12.5, ASN: "AS4809"},
+						{TTL: 2, IP: "1.1.1.1", RTTMs: 28.0},
+					},
+				})
+				raw, _ := wsproto.MarshalFrame(reply)
+				_ = agentConn.Write(ctx, websocket.MessageText, raw)
+			}
+		}
+	}()
+
+	latTarget, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+		Kind:        "latency",
+		Name:        "Cloudflare TCPing",
+		Target:      "1.1.1.1:443",
+		Mode:        "tcping",
+		IntervalSec: 30,
+		NodeUUIDs:   []string{srvRes.Server.UUID},
+	})
+	if err != nil {
+		t.Fatalf("create latency target: %v", err)
+	}
+	rrTarget, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+		Kind:          "return_route",
+		Name:          "BJ-CT Return Route",
+		Target:        "bj-ct-v4.ip.zstaticcdn.com",
+		Mode:          "traceroute",
+		ISP:           "telecom",
+		ExpectedRoute: "CN2 GIA",
+		IntervalSec:   60,
+		NodeUUIDs:     []string{srvRes.Server.UUID},
+	})
+	if err != nil {
+		t.Fatalf("create return_route target: %v", err)
+	}
+
+	dispatched := env.svc.RunDueMonitorProbes(ctx, *env.now)
+	if dispatched != 2 {
+		t.Fatalf("expected 2 due probes dispatched, got %d", dispatched)
+	}
+	// Immediate re-run within interval_sec MUST dispatch 0.
+	if again := env.svc.RunDueMonitorProbes(ctx, env.now.Add(5*time.Second)); again != 0 {
+		t.Fatalf("expected 0 probes within interval_sec, got %d", again)
+	}
+
+	// Verify DashboardSummary has live AvgRTTMs and non-empty LatencyTrend6h.
+	sum, err := env.svc.GetDashboardSummary(ctx, 2026, 6, "CNY")
+	if err != nil {
+		t.Fatalf("dashboard summary: %v", err)
+	}
+	if sum.LatencyOverview.AvgRTTMs != 36.4 || len(sum.LatencyOverview.LatencyTrend6h) == 0 {
+		t.Fatalf("expected dashboard latency 36.4ms with trend, got %+v", sum.LatencyOverview)
+	}
+
+	// Verify GetServer returns AvgLatencyMs & Latencies.
+	gotSrv, err := env.svc.GetServer(ctx, srvRes.Server.UUID)
+	if err != nil || gotSrv.AvgLatencyMs != 36.4 || len(gotSrv.Latencies) != 1 || gotSrv.Latencies[0].TargetID != latTarget.ID {
+		t.Fatalf("expected enriched server latency 36.4ms, got %+v err=%v", gotSrv, err)
+	}
+
+	// Verify GetBindingsByTarget returns live RTT for latency target & CurrentRoute for return_route target.
+	latViews, _ := env.svc.GetBindingsByTarget(ctx, "latency")
+	if len(latViews) != 1 || len(latViews[0].Bindings) != 1 || latViews[0].Bindings[0].AvgRTTMs == nil || *latViews[0].Bindings[0].AvgRTTMs != 36.4 {
+		t.Fatalf("expected live AvgRTTMs in latency bindings, got %+v", latViews)
+	}
+	rrViews, _ := env.svc.GetBindingsByTarget(ctx, "return_route")
+	if len(rrViews) != 1 || len(rrViews[0].Bindings) != 1 || rrViews[0].Bindings[0].CurrentRoute != "CN2 GIA" || rrViews[0].Target.ID != rrTarget.ID {
+		t.Fatalf("expected CN2 GIA in return_route bindings, got %+v", rrViews)
+	}
+}

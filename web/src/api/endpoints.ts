@@ -13,10 +13,12 @@ import type {
   FxRateSnapshot,
   GeoDataSourceConfig,
   InboundItem,
+  MonitorNodeReading,
   MonitorTargetItem,
   NotifyTelegramConfig,
   OutboundItem,
   OutboundProbeNodeResult,
+  PingProbeResult,
   ProxyUserItem,
   RealityProbeResult,
   RouteHitTestResult,
@@ -27,6 +29,7 @@ import type {
   SshTempGrant,
   SshWhitelistEntry,
   StatsOverviewResponse,
+  TracerouteProbeResult,
 } from './types';
 
 export type APITokenSummary = components['schemas']['APITokenSummary'];
@@ -61,6 +64,7 @@ interface BackendDashboardSummary {
     avg_rtt_ms: number;
     target_count: number;
     loss_alert_count: number;
+    latency_trend_6h?: number[];
   };
   alert_overview: {
     offline_count: number;
@@ -145,8 +149,16 @@ interface BackendFxSnapshot {
 }
 
 interface BackendTargetBindingView {
-  target: Omit<MonitorTargetItem, 'bound_node_uuids' | 'cn_reachability_nodes'>;
-  bindings: Array<{ server_uuid: string; check_cn_reachability: boolean }>;
+  target: Omit<MonitorTargetItem, 'bound_node_uuids' | 'cn_reachability_nodes' | 'node_metrics'>;
+  bindings: Array<{
+    server_uuid: string;
+    check_cn_reachability: boolean;
+    avg_rtt_ms?: number;
+    loss_pct?: number;
+    updated_at?: string;
+    current_route?: string;
+    route_state?: string;
+  }>;
 }
 
 interface BackendSSHNodeState {
@@ -280,6 +292,7 @@ export function useServers() {
     queryKey: ['servers'],
     queryFn: async () =>
       unwrapList(await apiRequest<ServerItem[] | ListWrap<ServerItem>>('/api/v1/servers')),
+    refetchInterval: 10_000,
     retry: false,
   });
 }
@@ -297,7 +310,7 @@ export function useDashboardSummary() {
         avg_latency_ms: raw.latency_overview?.avg_rtt_ms ?? 0,
         monitor_target_count: raw.latency_overview?.target_count ?? 0,
         loss_alert_count: raw.latency_overview?.loss_alert_count ?? 0,
-        latency_trend_6h: [],
+        latency_trend_6h: raw.latency_overview?.latency_trend_6h ?? [],
         alerts: {
           offline: raw.alert_overview?.offline_count ?? 0,
           load: raw.alert_overview?.load_count ?? 0,
@@ -315,6 +328,7 @@ export function useDashboardSummary() {
         })),
       };
     },
+    refetchInterval: 10_000,
     retry: false,
   });
 }
@@ -964,15 +978,81 @@ export function useMonitorTargets(kind: 'latency' | 'return_route') {
           `/api/v1/monitor/bindings/by-target?kind=${kind}`,
         ),
       );
-      return views.map((v) => ({
-        ...v.target,
-        bound_node_uuids: (v.bindings ?? []).map((b) => b.server_uuid),
-        cn_reachability_nodes: (v.bindings ?? [])
-          .filter((b) => b.check_cn_reachability)
-          .map((b) => b.server_uuid),
-      }));
+      return views.map((v) => {
+        const nodeMetrics: Record<string, MonitorNodeReading> = {};
+        for (const b of v.bindings ?? []) {
+          if (
+            b.avg_rtt_ms !== undefined ||
+            b.loss_pct !== undefined ||
+            b.current_route !== undefined
+          ) {
+            nodeMetrics[b.server_uuid] = {
+              avg_rtt_ms: b.avg_rtt_ms,
+              loss_pct: b.loss_pct,
+              updated_at: b.updated_at,
+              current_route: b.current_route,
+              route_state: b.route_state,
+            };
+          }
+        }
+        return {
+          ...v.target,
+          bound_node_uuids: (v.bindings ?? []).map((b) => b.server_uuid),
+          cn_reachability_nodes: (v.bindings ?? [])
+            .filter((b) => b.check_cn_reachability)
+            .map((b) => b.server_uuid),
+          node_metrics: nodeMetrics,
+        };
+      });
     },
+    refetchInterval: 15_000,
     retry: false,
+  });
+}
+
+export function useRunPingMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      node_uuid: string;
+      target_id?: string;
+      target: string;
+      mode: 'icmp' | 'tcping' | 'httping';
+      timeout_sec?: number;
+      count?: number;
+    }) =>
+      apiRequest<PingProbeResult>('/api/v1/monitor/ping', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['monitor'] });
+      void qc.invalidateQueries({ queryKey: ['servers'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
+}
+
+export function useRunTracerouteMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      node_uuid: string;
+      target_id?: string;
+      target: string;
+      ip_version: 4 | 6;
+      isp?: string;
+      expected_route?: string;
+      max_hops?: number;
+      timeout_ms?: number;
+    }) =>
+      apiRequest<TracerouteProbeResult>('/api/v1/monitor/traceroute', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['monitor'] });
+    },
   });
 }
 

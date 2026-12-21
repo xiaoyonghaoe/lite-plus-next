@@ -7,6 +7,14 @@ import type {
   SsNetwork,
 } from '../lib/inboundRules';
 
+export interface ServerLatencySample {
+  target_id: string;
+  target_name: string;
+  avg_rtt_ms: number;
+  loss_pct: number;
+  updated_at: string;
+}
+
 export interface ServerItem {
   uuid: string;
   name: string;
@@ -33,16 +41,33 @@ export interface ServerItem {
   auto_renewal: boolean;
   online: boolean;
   last_seen_at: string | null;
-  // Optional live metrics attached by server list / summary endpoint
+  // Live metrics attached by server list / summary endpoint
   cpu_pct?: number;
   mem_pct?: number;
+  mem_used_bytes?: number;
+  mem_total_bytes?: number;
   disk_pct?: number;
+  disk_used_bytes?: number;
+  disk_total_bytes?: number;
   load_1?: number;
+  load_5?: number;
+  load_15?: number;
   net_up_bps?: number;
   net_down_bps?: number;
+  net_in_total?: number;
+  net_out_total?: number;
   month_used_bytes?: number;
   os?: string;
   arch?: string;
+  cpu_cores?: number;
+  cpu_model?: string;
+  uptime_sec?: number;
+  tcp_conns?: number;
+  udp_conns?: number;
+  processes?: number;
+  agent_version?: string;
+  avg_latency_ms?: number;
+  latencies?: ServerLatencySample[];
   previous_token_expires_at?: string | null;
 }
 
@@ -310,6 +335,14 @@ export interface StatsOverviewResponse {
   }>;
 }
 
+export interface MonitorNodeReading {
+  avg_rtt_ms?: number;
+  loss_pct?: number;
+  updated_at?: string;
+  current_route?: string;
+  route_state?: string;
+}
+
 export interface MonitorTargetItem {
   id: string;
   kind: 'latency' | 'return_route';
@@ -324,6 +357,31 @@ export interface MonitorTargetItem {
   interval_sec: number;
   bound_node_uuids: string[];
   cn_reachability_nodes?: string[];
+  node_metrics?: Record<string, MonitorNodeReading>;
+}
+
+export interface PingProbeResult {
+  target: string;
+  ok: boolean;
+  avg_rtt_ms: number;
+  min_rtt_ms: number;
+  max_rtt_ms: number;
+  loss_pct: number;
+  error?: string;
+}
+
+export interface TracerouteHopItem {
+  ttl: number;
+  ip?: string;
+  rtt_ms?: number;
+  asn?: string;
+}
+
+export interface TracerouteProbeResult {
+  target: string;
+  reached: boolean;
+  hops: TracerouteHopItem[];
+  error?: string;
 }
 
 export interface NotifyTelegramConfig {

@@ -241,5 +241,18 @@ func readLinuxDisks(allowlist []string) (uint64, uint64) {
 			UsedBytes:  used,
 		})
 	}
-	return DeduplicateMounts(entries, allowlist)
+	used, total := DeduplicateMounts(entries, allowlist)
+	// Container fallback: when rootfs is overlay/tmpfs with no physical block mount,
+	// stat "/" directly so containerized agents report real root filesystem usage.
+	if total == 0 && len(allowlist) == 0 {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs("/", &st); err == nil && st.Blocks > 0 && st.Bsize > 0 {
+			total = st.Blocks * uint64(st.Bsize)
+			avail := st.Bfree * uint64(st.Bsize)
+			if total > avail {
+				used = total - avail
+			}
+		}
+	}
+	return used, total
 }

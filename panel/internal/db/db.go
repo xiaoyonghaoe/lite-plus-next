@@ -39,7 +39,7 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	// Ensure foreign_keys and busy_timeout apply on every connection opened by database/sql.
 	dsn = dsn + sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
 	if dbPath != ":memory:" {
-		dsn += "&_pragma=journal_mode(WAL)"
+		dsn += "&_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(200)&_pragma=journal_size_limit(2097152)"
 	}
 
 	sqlDB, err := sql.Open("sqlite", dsn)
@@ -74,11 +74,21 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	return store, nil
 }
 
+// CheckpointWAL truncates the SQLite WAL file back into the main database file.
+func (s *Store) CheckpointWAL(ctx context.Context) error {
+	if s == nil || s.DB == nil {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	return err
+}
+
 // Close closes the underlying database handle.
 func (s *Store) Close() error {
 	if s == nil || s.DB == nil {
 		return nil
 	}
+	_, _ = s.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return s.DB.Close()
 }
 

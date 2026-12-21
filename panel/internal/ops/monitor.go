@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
@@ -70,10 +71,15 @@ type TargetBindingView struct {
 	Bindings []TargetNodeBinding `json:"bindings"`
 }
 
-// TargetNodeBinding represents a server bound to a target.
+// TargetNodeBinding represents a server bound to a target, enriched with the latest live probe reading.
 type TargetNodeBinding struct {
-	ServerUUID          string `json:"server_uuid"`
-	CheckCNReachability bool   `json:"check_cn_reachability"`
+	ServerUUID          string   `json:"server_uuid"`
+	CheckCNReachability bool     `json:"check_cn_reachability"`
+	AvgRTTMs            *float64 `json:"avg_rtt_ms,omitempty"`
+	LossPct             *float64 `json:"loss_pct,omitempty"`
+	UpdatedAt           string   `json:"updated_at,omitempty"`
+	CurrentRoute        string   `json:"current_route,omitempty"`
+	RouteState          string   `json:"route_state,omitempty"`
 }
 
 // SetServerBindingsRequest sets all bindings for a server within a tab kind (latency or return_route).
@@ -345,6 +351,14 @@ func (s *Service) GetBindingsByTarget(ctx context.Context, kind string) ([]Targe
 	if err != nil {
 		return nil, err
 	}
+	// Load return_route_states BEFORE opening monitor_bindings rows (SQLite MaxOpenConns=1).
+	rrStates := make(map[string]ReturnRouteStateRow)
+	if rrList, rrErr := s.ListReturnRouteStates(ctx, ""); rrErr == nil {
+		for _, rs := range rrList {
+			rrStates[rs.NodeUUID+":"+rs.TargetID] = rs
+		}
+	}
+
 	rows, err := s.db.QueryContext(ctx, `SELECT target_id, node_uuid, check_cn_reachability FROM monitor_bindings`)
 	if err != nil {
 		return nil, err
@@ -358,10 +372,30 @@ func (s *Service) GetBindingsByTarget(ctx context.Context, kind string) ([]Targe
 		if err := rows.Scan(&tid, &nuuid, &cn); err != nil {
 			return nil, err
 		}
-		byTarget[tid] = append(byTarget[tid], TargetNodeBinding{
+		binding := TargetNodeBinding{
 			ServerUUID:          nuuid,
 			CheckCNReachability: cn == 1,
-		})
+		}
+		s.mu.RLock()
+		if nt, ok := s.telemetry[nuuid]; ok {
+			if pts := nt.pingSamples[tid]; len(pts) > 0 {
+				last := pts[len(pts)-1]
+				rtt := math.Round(last.rttMs*100) / 100
+				loss := math.Round(last.lossPct*100) / 100
+				binding.AvgRTTMs = &rtt
+				binding.LossPct = &loss
+				binding.UpdatedAt = db.FormatUTC(last.ts)
+			}
+		}
+		s.mu.RUnlock()
+		if rs, ok := rrStates[nuuid+":"+tid]; ok {
+			binding.CurrentRoute = rs.CurrentRoute
+			binding.RouteState = rs.State
+			if binding.UpdatedAt == "" {
+				binding.UpdatedAt = rs.LastCheckedAt
+			}
+		}
+		byTarget[tid] = append(byTarget[tid], binding)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -595,6 +629,7 @@ func (s *Service) handleSetBindingsByTarget(w http.ResponseWriter, r *http.Reque
 func (s *Service) handleRunPingRPC(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		NodeUUID   string `json:"node_uuid"`
+		TargetID   string `json:"target_id,omitempty"`
 		Target     string `json:"target"`
 		Mode       string `json:"mode"`
 		TimeoutSec int    `json:"timeout_sec,omitempty"`
@@ -620,16 +655,22 @@ func (s *Service) handleRunPingRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	var resp wsproto.NetPingResponse
 	_ = frame.DecodePayload(&resp)
+	if req.TargetID != "" {
+		s.RecordPingResult(r.Context(), req.NodeUUID, req.TargetID, resp, s.now().UTC())
+	}
 	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		NodeUUID  string `json:"node_uuid"`
-		Target    string `json:"target"`
-		IPVersion int    `json:"ip_version"`
-		MaxHops   int    `json:"max_hops,omitempty"`
-		TimeoutMs int    `json:"timeout_ms,omitempty"`
+		NodeUUID      string `json:"node_uuid"`
+		TargetID      string `json:"target_id,omitempty"`
+		Target        string `json:"target"`
+		IPVersion     int    `json:"ip_version"`
+		ISP           string `json:"isp,omitempty"`
+		ExpectedRoute string `json:"expected_route,omitempty"`
+		MaxHops       int    `json:"max_hops,omitempty"`
+		TimeoutMs     int    `json:"timeout_ms,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
@@ -651,5 +692,9 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 	}
 	var resp wsproto.NetTracerouteResponse
 	_ = frame.DecodePayload(&resp)
+	if req.TargetID != "" && (resp.Error == "" || len(resp.Hops) > 0) {
+		detected := ClassifyReturnRoute(req.ISP, resp.Hops, nil)
+		_, _, _ = s.ProcessReturnRouteCheck(r.Context(), req.NodeUUID, req.TargetID, detected, req.ExpectedRoute, 2, 3, s.now().UTC())
+	}
 	apierr.WriteJSON(w, http.StatusOK, resp)
 }

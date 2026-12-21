@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,10 +17,13 @@ import (
 )
 
 const (
-	rawRingRetention = 15 * time.Minute
-	rollup1mKeep     = 48 * time.Hour
-	rollup5mKeep     = 14 * 24 * time.Hour
-	rollup1hKeep     = 14 * 24 * time.Hour
+	rawRingRetention    = 15 * time.Minute
+	rollup1mKeep        = 48 * time.Hour
+	rollup5mKeep        = 14 * 24 * time.Hour
+	rollup1hKeep        = 14 * 24 * time.Hour
+	dbLastSeenSyncEvery = 60 * time.Second
+	dbTrafficFlushEvery = 60 * time.Second
+	dbTrafficFlushBytes = int64(1 << 20) // 1 MiB immediate flush threshold
 )
 
 // MetricSample is a timestamped raw system metric point.
@@ -48,15 +52,24 @@ type HourlyTrafficPoint struct {
 }
 
 type nodeTelemetry struct {
-	latest      *MetricSample
-	raw         []MetricSample
-	rollup1m    []RollupBucket
-	rollup5m    []RollupBucket
-	rollup1h    []RollupBucket
-	hourlyDate  string
-	hourlyUp    [24]int64
-	hourlyDown  [24]int64
-	pingSamples map[string][]pingMetricPoint // targetID -> recent points
+	latest             *MetricSample
+	raw                []MetricSample
+	rollup1m           []RollupBucket
+	rollup5m           []RollupBucket
+	rollup1h           []RollupBucket
+	hourlyDate         string
+	hourlyUp           [24]int64
+	hourlyDown         [24]int64
+	pingSamples        map[string][]pingMetricPoint // targetID -> recent points
+	lastDBSyncAt       time.Time
+	lastTrafficFlushAt time.Time
+	pendingUp          int64
+	pendingDown        int64
+	lastIPv4           string
+	lastIPv6           string
+	lastRegion         string
+	lastCapsJSON       string
+	lastOnline         bool
 }
 
 type pingMetricPoint struct {
@@ -87,31 +100,53 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 		}
 	}
 
-	// 1. Update server metadata (IP, region, capabilities, last_seen_at).
-	var oldIP4, oldIP6 string
-	_ = s.db.QueryRowContext(ctx, `SELECT ipv4, ipv6 FROM servers WHERE uuid = ?`, nodeUUID).Scan(&oldIP4, &oldIP6)
-	ipChanged := (payload.PublicIPv4 != "" && payload.PublicIPv4 != oldIP4) ||
-		(payload.PublicIPv6 != "" && payload.PublicIPv6 != oldIP6)
-
-	nowStr := db.FormatUTC(now)
+	// 1. Check whether server metadata (IP, region, capabilities, online) needs a DB write.
+	// High-frequency metrics & last_seen_at live in memory; DB sync is throttled to 60s
+	// unless metadata changed so SQLite WAL stays small.
 	capsBytes := "{}"
 	if payload.Capabilities != nil {
 		if b, err := json.Marshal(payload.Capabilities); err == nil {
 			capsBytes = string(b)
 		}
 	}
-	_, _ = s.db.ExecContext(ctx, `
-		UPDATE servers SET
-			ipv4 = CASE WHEN ? != '' THEN ? ELSE ipv4 END,
-			ipv6 = CASE WHEN ? != '' THEN ? ELSE ipv6 END,
-			region = CASE WHEN ? != '' THEN ? ELSE region END,
-			capabilities_json = CASE WHEN ? != '{}' THEN ? ELSE capabilities_json END,
-			online = 1,
-			last_seen_at = ?,
-			updated_at = ?
-		WHERE uuid = ?
-	`, payload.PublicIPv4, payload.PublicIPv4, payload.PublicIPv6, payload.PublicIPv6,
-		payload.Region, payload.Region, capsBytes, capsBytes, nowStr, nowStr, nodeUUID)
+
+	s.mu.RLock()
+	prevNT := s.telemetry[nodeUUID]
+	needInitialMeta := prevNT == nil || prevNT.lastDBSyncAt.IsZero()
+	needPeriodicSync := !needInitialMeta && now.Sub(prevNT.lastDBSyncAt) >= dbLastSeenSyncEvery
+	metaChanged := false
+	if !needInitialMeta {
+		if (payload.PublicIPv4 != "" && payload.PublicIPv4 != prevNT.lastIPv4) ||
+			(payload.PublicIPv6 != "" && payload.PublicIPv6 != prevNT.lastIPv6) ||
+			(payload.Region != "" && payload.Region != prevNT.lastRegion) ||
+			(capsBytes != "{}" && capsBytes != prevNT.lastCapsJSON) ||
+			!prevNT.lastOnline {
+			metaChanged = true
+		}
+	}
+	s.mu.RUnlock()
+
+	ipChanged := false
+	if needInitialMeta || metaChanged || needPeriodicSync {
+		var oldIP4, oldIP6 string
+		_ = s.db.QueryRowContext(ctx, `SELECT ipv4, ipv6 FROM servers WHERE uuid = ?`, nodeUUID).Scan(&oldIP4, &oldIP6)
+		ipChanged = (payload.PublicIPv4 != "" && payload.PublicIPv4 != oldIP4) ||
+			(payload.PublicIPv6 != "" && payload.PublicIPv6 != oldIP6)
+
+		nowStr := db.FormatUTC(now)
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE servers SET
+				ipv4 = CASE WHEN ? != '' THEN ? ELSE ipv4 END,
+				ipv6 = CASE WHEN ? != '' THEN ? ELSE ipv6 END,
+				region = CASE WHEN ? != '' THEN ? ELSE region END,
+				capabilities_json = CASE WHEN ? != '{}' THEN ? ELSE capabilities_json END,
+				online = 1,
+				last_seen_at = ?,
+				updated_at = ?
+			WHERE uuid = ?
+		`, payload.PublicIPv4, payload.PublicIPv4, payload.PublicIPv6, payload.PublicIPv6,
+			payload.Region, payload.Region, capsBytes, capsBytes, nowStr, nowStr, nodeUUID)
+	}
 	if ipChanged {
 		s.mu.RLock()
 		cb := s.onIPChanged
@@ -136,6 +171,22 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 		nt = &nodeTelemetry{pingSamples: make(map[string][]pingMetricPoint)}
 		s.telemetry[nodeUUID] = nt
 	}
+	if needInitialMeta || metaChanged || needPeriodicSync {
+		nt.lastDBSyncAt = now
+		nt.lastOnline = true
+		if payload.PublicIPv4 != "" {
+			nt.lastIPv4 = payload.PublicIPv4
+		}
+		if payload.PublicIPv6 != "" {
+			nt.lastIPv6 = payload.PublicIPv6
+		}
+		if payload.Region != "" {
+			nt.lastRegion = payload.Region
+		}
+		if capsBytes != "{}" {
+			nt.lastCapsJSON = capsBytes
+		}
+	}
 	sample := MetricSample{Timestamp: now, Metrics: payload}
 	nt.latest = &sample
 	nt.raw = append(nt.raw, sample)
@@ -159,20 +210,63 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 	hr := nowCST.Hour()
 	if deltaUp > 0 {
 		nt.hourlyUp[hr] += deltaUp
+		nt.pendingUp += deltaUp
 	}
 	if deltaDown > 0 {
 		nt.hourlyDown[hr] += deltaDown
+		nt.pendingDown += deltaDown
+	}
+
+	var flushUp, flushDown int64
+	if (nt.pendingUp > 0 || nt.pendingDown > 0) &&
+		(nt.lastTrafficFlushAt.IsZero() || now.Sub(nt.lastTrafficFlushAt) >= dbTrafficFlushEvery || (nt.pendingUp+nt.pendingDown) >= dbTrafficFlushBytes) {
+		flushUp = nt.pendingUp
+		flushDown = nt.pendingDown
+		nt.pendingUp = 0
+		nt.pendingDown = 0
+		nt.lastTrafficFlushAt = now
 	}
 	s.mu.Unlock()
 
-	// 4. Persist traffic daily ledger + evaluate load & stepped traffic alerts.
-	if deltaUp > 0 || deltaDown > 0 {
-		_ = s.RecordTrafficDelta(ctx, nodeUUID, deltaUp, deltaDown, now)
+	// 4. Persist batched traffic daily ledger + evaluate load & stepped traffic alerts.
+	if flushUp > 0 || flushDown > 0 {
+		_ = s.RecordTrafficDelta(ctx, nodeUUID, flushUp, flushDown, now)
 	}
 	s.EvaluateLoadAlertsForNode(ctx, nodeUUID, payload, now)
-	s.EvaluateSteppedTrafficAlert(ctx, nodeUUID, now)
+	if flushUp > 0 || flushDown > 0 {
+		s.EvaluateSteppedTrafficAlert(ctx, nodeUUID, now)
+	}
 
 	return nil, nil
+}
+
+// FlushPendingTraffic flushes any buffered in-memory traffic deltas for all nodes (or one node) to SQLite.
+func (s *Service) FlushPendingTraffic(ctx context.Context, nodeUUID string) {
+	type pendingItem struct {
+		uuid string
+		up   int64
+		down int64
+	}
+	now := s.now().UTC()
+	var items []pendingItem
+
+	s.mu.Lock()
+	for uid, nt := range s.telemetry {
+		if nodeUUID != "" && uid != nodeUUID {
+			continue
+		}
+		if nt.pendingUp > 0 || nt.pendingDown > 0 {
+			items = append(items, pendingItem{uuid: uid, up: nt.pendingUp, down: nt.pendingDown})
+			nt.pendingUp = 0
+			nt.pendingDown = 0
+			nt.lastTrafficFlushAt = now
+		}
+	}
+	s.mu.Unlock()
+
+	for _, it := range items {
+		_ = s.RecordTrafficDelta(ctx, it.uuid, it.up, it.down, now)
+	}
 }
 
 // HandleEventNotify ingests immediate Agent events (public_ip_changed, firewall_tampered, cert_reloaded, protection_hit).
@@ -223,6 +317,15 @@ func (s *Service) HandleEventNotify(ctx context.Context, nodeUUID string, frame 
 
 // HandleNodeStateChange hooks into ws.Hub.OnNodeState for offline/online grace alerts, auto-renewal on connect, and CF probe sync.
 func (s *Service) HandleNodeStateChange(ctx context.Context, nodeUUID string, online bool) {
+	if !online {
+		s.FlushPendingTraffic(ctx, nodeUUID)
+	}
+	s.mu.Lock()
+	if nt, ok := s.telemetry[nodeUUID]; ok {
+		nt.lastOnline = online
+	}
+	s.mu.Unlock()
+
 	s.HandleOfflineOnlineTransition(ctx, nodeUUID, online, s.now().UTC())
 	if online && s.billing != nil {
 		_, _ = s.billing.RunAutoRenewal(ctx, nodeUUID)
@@ -300,9 +403,10 @@ type DashboardMonthBilling struct {
 }
 
 type DashboardLatencyOverview struct {
-	AvgRTTMs        float64 `json:"avg_rtt_ms"`
-	TargetCount     int     `json:"target_count"`
-	LossAlertCount  int     `json:"loss_alert_count"`
+	AvgRTTMs       float64   `json:"avg_rtt_ms"`
+	TargetCount    int       `json:"target_count"`
+	LossAlertCount int       `json:"loss_alert_count"`
+	LatencyTrend6h []float64 `json:"latency_trend_6h"`
 }
 
 type DashboardAlertOverview struct {
@@ -346,6 +450,10 @@ func (s *Service) GetDashboardSummary(ctx context.Context, calYear, calMonth int
 	var inRate, outRate uint64
 	var rttSum float64
 	var rttCount int
+	var trendSums [6]float64
+	var trendCounts [6]int
+	var recentRTTs []float64
+	cutoff6h := nowUTC.Add(-6 * time.Hour)
 
 	s.mu.RLock()
 	for _, nt := range s.telemetry {
@@ -367,9 +475,52 @@ func (s *Service) GetDashboardSummary(ctx context.Context, calYear, calMonth int
 					rttCount++
 				}
 			}
+			for _, pt := range pts {
+				if pt.rttMs <= 0 || pt.ts.Before(cutoff6h) {
+					continue
+				}
+				age := nowUTC.Sub(pt.ts)
+				if age < 0 {
+					age = 0
+				}
+				bucket := 5 - int(age/time.Hour)
+				if bucket < 0 {
+					bucket = 0
+				}
+				if bucket > 5 {
+					bucket = 5
+				}
+				trendSums[bucket] += pt.rttMs
+				trendCounts[bucket]++
+				recentRTTs = append(recentRTTs, math.Round(pt.rttMs*100)/100)
+			}
 		}
 	}
 	s.mu.RUnlock()
+
+	latencyTrend6h := make([]float64, 0, 6)
+	nonZeroBuckets := 0
+	for i := 0; i < 6; i++ {
+		if trendCounts[i] > 0 {
+			nonZeroBuckets++
+		}
+	}
+	if nonZeroBuckets >= 2 {
+		for i := 0; i < 6; i++ {
+			if trendCounts[i] > 0 {
+				latencyTrend6h = append(latencyTrend6h, math.Round((trendSums[i]/float64(trendCounts[i]))*100)/100)
+			} else {
+				latencyTrend6h = append(latencyTrend6h, 0)
+			}
+		}
+	} else if len(recentRTTs) > 0 {
+		// Newly started panel (< 1h of probe history): plot the most recent up to 6 probe readings so the chart renders immediately.
+		start := 0
+		if len(recentRTTs) > 6 {
+			start = len(recentRTTs) - 6
+		}
+		latencyTrend6h = append(latencyTrend6h, recentRTTs[start:]...)
+	}
 
 	hourly := make([]HourlyTrafficPoint, 24)
 	var todayUp, todayDown int64
@@ -396,11 +547,14 @@ func (s *Service) GetDashboardSummary(ctx context.Context, calYear, calMonth int
 		todayDown = ledgerDown
 	}
 
-	// Database size in bytes.
+	// Database size in bytes (main DB + WAL if present).
 	var dbBytes int64
 	if s.dbPath != "" {
 		if info, statErr := os.Stat(s.dbPath); statErr == nil {
 			dbBytes = info.Size()
+		}
+		if walInfo, walErr := os.Stat(s.dbPath + "-wal"); walErr == nil {
+			dbBytes += walInfo.Size()
 		}
 	}
 	if dbBytes == 0 {
@@ -456,9 +610,10 @@ func (s *Service) GetDashboardSummary(ctx context.Context, calYear, calMonth int
 		DatabaseBytes: dbBytes,
 		MonthBilling:  monthBill,
 		LatencyOverview: DashboardLatencyOverview{
-			AvgRTTMs:       avgRTT,
+			AvgRTTMs:       math.Round(avgRTT*100) / 100,
 			TargetCount:    latencyTargets,
 			LossAlertCount: latencyAlerts,
+			LatencyTrend6h: latencyTrend6h,
 		},
 		AlertOverview: DashboardAlertOverview{
 			OfflineCount:  status.Offline,

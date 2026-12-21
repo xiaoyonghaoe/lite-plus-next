@@ -31,7 +31,10 @@ RUN mkdir -p /out \
 # -----------------------------------------------------------------------------
 FROM ${DEBIAN_IMAGE} AS runtime
 
-RUN groupadd --gid 10002 lite-agent \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10002 lite-agent \
     && useradd --uid 10002 --gid lite-agent --home-dir /opt/lite-plus-agent --shell /usr/sbin/nologin lite-agent \
     && mkdir -p /opt/lite-plus-agent /etc/ssl/certs \
     && chown -R lite-agent:lite-agent /opt/lite-plus-agent
@@ -40,6 +43,7 @@ WORKDIR /opt/lite-plus-agent
 
 COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=go-builder --chown=lite-agent:lite-agent /out/lite-agent /usr/local/bin/lite-agent
+RUN setcap 'cap_net_admin,cap_net_raw,cap_net_bind_service+ep' /usr/local/bin/lite-agent
 
 ENV LITE_AGENT_DATA_DIR=/opt/lite-plus-agent \
     AGENT_DATA_DIR=/opt/lite-plus-agent

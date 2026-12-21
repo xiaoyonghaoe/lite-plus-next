@@ -334,9 +334,18 @@ func (s *Service) RecordTrafficDelta(ctx context.Context, serverUUID string, upD
 		}
 	}
 
-	// Prune ledgers older than 35 days.
-	cutoff := tsCST.AddDate(0, 0, -35).Format("2006-01-02")
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM traffic_daily_ledgers WHERE server_uuid = ? AND biz_date < ?`, serverUUID, cutoff)
+	// Prune ledgers older than 35 days at most once per hour per server to avoid WAL churn.
+	shouldPrune := false
+	s.mu.Lock()
+	if lastP, ok := s.lastPruneAt[serverUUID]; !ok || ts.Sub(lastP) >= time.Hour {
+		s.lastPruneAt[serverUUID] = ts
+		shouldPrune = true
+	}
+	s.mu.Unlock()
+	if shouldPrune {
+		cutoff := tsCST.AddDate(0, 0, -35).Format("2006-01-02")
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM traffic_daily_ledgers WHERE server_uuid = ? AND biz_date < ?`, serverUUID, cutoff)
+	}
 	return nil
 }
 
@@ -442,10 +451,20 @@ func (s *Service) GetServerTraffic(ctx context.Context, serverUUID string) (*Ser
 		}
 	}
 
-	// Ensure today is always present if any positive adjustment exists.
+	// Ensure today is always present and include any unflushed in-memory deltas.
 	if _, ok := dayMap[today]; !ok {
 		dayMap[today] = &DailyTrafficPoint{BizDate: today}
 	}
+	s.mu.RLock()
+	if nt, ok := s.telemetry[serverUUID]; ok {
+		if nt.pendingUp > 0 {
+			dayMap[today].UploadBytes += nt.pendingUp
+		}
+		if nt.pendingDown > 0 {
+			dayMap[today].DownloadBytes += nt.pendingDown
+		}
+	}
+	s.mu.RUnlock()
 
 	// Sort dates ascending from cycle start to today.
 	dates := make([]string, 0, len(dayMap))

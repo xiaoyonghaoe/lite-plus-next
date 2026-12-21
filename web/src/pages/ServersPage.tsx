@@ -19,7 +19,7 @@ import {
   formatMicros,
   MICROS_PER_UNIT,
 } from '../lib/billing';
-import { copyToClipboard, formatBytes, formatDateShort } from '../lib/format';
+import { copyToClipboard, formatBytes, formatDateShort, formatSpeed } from '../lib/format';
 
 type EditTab = 'basic' | 'traffic' | 'billing';
 
@@ -337,16 +337,30 @@ export function ServersPage() {
                         </div>
                       </td>
                       <td className="py-3 px-4 tabular-nums">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <Pill variant={s.online ? 'success' : 'error'}>
                             {s.online ? '在线' : '离线'}
                           </Pill>
-                          <span className="text-[var(--muted-foreground)]">
-                            CPU {Math.round(s.cpu_pct ?? 0)}% · RAM {Math.round(s.mem_pct ?? 0)}%
+                          <span className="text-[var(--foreground)] font-medium">
+                            CPU {(s.cpu_pct ?? 0).toFixed(1)}% · 内存 {Math.round(s.mem_pct ?? 0)}% · 磁盘{' '}
+                            {Math.round(s.disk_pct ?? 0)}%
                           </span>
                         </div>
                         <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                          Load {(s.load_1 ?? 0).toFixed(2)} · 栈 {s.dial_stack}
+                          {(s.mem_total_bytes ?? 0) > 0 && (
+                            <span>
+                              RAM {formatBytes(s.mem_used_bytes ?? 0)}/{formatBytes(s.mem_total_bytes ?? 0)} ·{' '}
+                            </span>
+                          )}
+                          {(s.disk_total_bytes ?? 0) > 0 && (
+                            <span>
+                              盘 {formatBytes(s.disk_used_bytes ?? 0)}/{formatBytes(s.disk_total_bytes ?? 0)} ·{' '}
+                            </span>
+                          )}
+                          Load {(s.load_1 ?? 0).toFixed(2)}
+                          {(s.avg_latency_ms ?? 0) > 0 && (
+                            <span> · 延迟 {(s.avg_latency_ms ?? 0).toFixed(1)}ms</span>
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-4 tabular-nums">
@@ -360,6 +374,13 @@ export function ServersPage() {
                             style={{ width: `${pct}%` }}
                           />
                         </div>
+                        {s.online && (
+                          <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                            <span className="text-[var(--success)]">↑ {formatSpeed(s.net_up_bps ?? 0)}</span>
+                            {' · '}
+                            <span className="text-[var(--primary)]">↓ {formatSpeed(s.net_down_bps ?? 0)}</span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 tabular-nums">
                         <div className="font-medium">

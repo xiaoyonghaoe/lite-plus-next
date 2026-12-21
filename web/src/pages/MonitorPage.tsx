@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import {
   useDeleteMonitorTargetMutation,
   useMonitorTargets,
+  useRunPingMutation,
+  useRunTracerouteMutation,
   useServers,
   useUpdateMonitorBindingsMutation,
   useUpsertMonitorTargetMutation,
@@ -68,6 +70,64 @@ export function MonitorPage() {
   const upsertMutation = useUpsertMonitorTargetMutation();
   const deleteMutation = useDeleteMonitorTargetMutation();
   const bindMutation = useUpdateMonitorBindingsMutation();
+  const pingMutation = useRunPingMutation();
+  const traceMutation = useRunTracerouteMutation();
+  const [probingKey, setProbingKey] = useState<string | null>(null);
+
+  const handleInstantProbe = async (target: MonitorTargetItem, serverUuid: string, serverName: string) => {
+    const key = `${serverUuid}:${target.id}`;
+    setProbingKey(key);
+    setErrorState(null);
+    setNotice(null);
+    try {
+      if (target.kind === 'return_route' || target.mode === 'traceroute') {
+        const res = await traceMutation.mutateAsync({
+          node_uuid: serverUuid,
+          target_id: target.id,
+          target: target.target,
+          ip_version: target.ip_version,
+          isp: target.isp,
+          expected_route: target.expected_route,
+          max_hops: 20,
+          timeout_ms: 800,
+        });
+        if (res.error && res.hops.length === 0) {
+          setNotice(`${serverName} → ${target.name} 路由探测失败：${res.error}`);
+        } else {
+          const hopIps = res.hops
+            .filter((h) => h.ip)
+            .slice(0, 6)
+            .map((h) => `#${h.ttl} ${h.ip}${h.rtt_ms ? `(${h.rtt_ms.toFixed(1)}ms)` : ''}`)
+            .join(' → ');
+          setNotice(
+            `${serverName} → ${target.name} Traceroute ${res.reached ? '已到达' : '未到达'}（${res.hops.length} 跳）${hopIps ? `: ${hopIps}` : ''}`,
+          );
+        }
+      } else {
+        const res = await pingMutation.mutateAsync({
+          node_uuid: serverUuid,
+          target_id: target.id,
+          target: target.target,
+          mode: target.mode,
+          timeout_sec: 3,
+          count: 3,
+        });
+        if (!res.ok) {
+          setNotice(
+            `${serverName} → ${target.name} (${target.mode}) 探测失败：丢包 ${res.loss_pct.toFixed(0)}%${res.error ? ` (${res.error})` : ''}`,
+          );
+        } else {
+          setNotice(
+            `${serverName} → ${target.name} (${target.mode})：平均 ${res.avg_rtt_ms.toFixed(1)}ms（最小 ${res.min_rtt_ms.toFixed(1)}ms / 最大 ${res.max_rtt_ms.toFixed(1)}ms · 丢包 ${res.loss_pct.toFixed(0)}%）`,
+          );
+        }
+      }
+    } catch (err) {
+      setErrorState(err);
+    } finally {
+      setProbingKey(null);
+    }
+  };
 
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const targets = useMemo(() => targetsQuery.data ?? [], [targetsQuery.data]);
@@ -311,20 +371,41 @@ export function MonitorPage() {
               <div className="flex flex-wrap gap-1.5">
                 {targets.map((t) => {
                   const bound = t.bound_node_uuids.includes(srv.uuid);
+                  const reading = t.node_metrics?.[srv.uuid];
+                  const probeKey = `${srv.uuid}:${t.id}`;
+                  const metricBadge =
+                    reading?.current_route
+                      ? ` · ${reading.current_route}`
+                      : reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0
+                        ? ` · ${reading.avg_rtt_ms.toFixed(1)}ms`
+                        : reading?.loss_pct !== undefined && reading.loss_pct >= 100
+                          ? ' · 不可达'
+                          : '';
                   return (
                     <div key={t.id} className="inline-flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => void handleToggleBinding(t, srv.uuid)}
-                        className={`px-2.5 py-1 rounded-lg border transition ${
+                        className={`px-2.5 py-1 rounded-lg border transition tabular-nums ${
                           bound
                             ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
                             : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]'
                         }`}
                       >
                         {bound ? '✓ ' : '+ '}
-                        {t.name} ({t.mode})
+                        {t.name} ({t.mode}){metricBadge}
                       </button>
+                      {bound && srv.online && (
+                        <button
+                          type="button"
+                          disabled={probingKey === probeKey}
+                          onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
+                          title="立即执行一次探测"
+                          className="px-1.5 py-1 rounded border border-[var(--border)] text-[10px] text-[var(--primary)] hover:border-[var(--primary)] disabled:opacity-50"
+                        >
+                          {probingKey === probeKey ? '…' : '⚡'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openEdit(t)}
@@ -391,20 +472,43 @@ export function MonitorPage() {
               <div className="flex flex-wrap gap-1.5">
                 {servers.map((srv) => {
                   const bound = t.bound_node_uuids.includes(srv.uuid);
+                  const reading = t.node_metrics?.[srv.uuid];
+                  const probeKey = `${srv.uuid}:${t.id}`;
+                  const metricBadge =
+                    reading?.current_route
+                      ? ` · ${reading.current_route}`
+                      : reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0
+                        ? ` · ${reading.avg_rtt_ms.toFixed(1)}ms`
+                        : reading?.loss_pct !== undefined && reading.loss_pct >= 100
+                          ? ' · 不可达'
+                          : '';
                   return (
-                    <button
-                      key={srv.uuid}
-                      type="button"
-                      onClick={() => void handleToggleBinding(t, srv.uuid)}
-                      className={`px-2.5 py-1 rounded-lg border transition ${
-                        bound
-                          ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
-                          : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]'
-                      }`}
-                    >
-                      {bound ? '✓ ' : '+ '}
-                      {srv.name}
-                    </button>
+                    <div key={srv.uuid} className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleBinding(t, srv.uuid)}
+                        className={`px-2.5 py-1 rounded-lg border transition tabular-nums ${
+                          bound
+                            ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
+                            : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]'
+                        }`}
+                      >
+                        {bound ? '✓ ' : '+ '}
+                        {srv.name}
+                        {metricBadge}
+                      </button>
+                      {bound && srv.online && (
+                        <button
+                          type="button"
+                          disabled={probingKey === probeKey}
+                          onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
+                          title="立即执行一次探测"
+                          className="px-1.5 py-1 rounded border border-[var(--border)] text-[10px] text-[var(--primary)] hover:border-[var(--primary)] disabled:opacity-50"
+                        >
+                          {probingKey === probeKey ? '…' : '⚡'}
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

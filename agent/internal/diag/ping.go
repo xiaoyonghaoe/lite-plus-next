@@ -170,6 +170,12 @@ func pingICMPOnce(ctx context.Context, target string, seq uint16, timeout time.D
 		return 0, fmt.Errorf("resolve %s: %w", host, err)
 	}
 	dstIP := ips[0].IP
+	for _, cand := range ips {
+		if cand.IP.To4() != nil {
+			dstIP = cand.IP.To4()
+			break
+		}
+	}
 	ipv6 := dstIP.To4() == nil
 
 	network := "ip4:icmp"

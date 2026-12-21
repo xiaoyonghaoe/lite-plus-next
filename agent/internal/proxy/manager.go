@@ -1,0 +1,270 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+
+	agentrt "github.com/lite-plus/lite-plus-next/agent/internal/runtime"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
+)
+
+// ApplyResult summarizes a dual-core proxy.config.apply execution.
+type ApplyResult struct {
+	Revision       int64
+	SingBoxActive  bool
+	XrayActive     bool
+	DrainedAnyTLS  int
+	RolledBack     bool
+	ActiveInbounds int
+}
+
+// Manager orchestrates both embedded proxy cores (sing-box + xray-core),
+// the unified single-layer Interceptor, Geodata sync, local CertManager,
+// AnyTLS hot-reload pool draining, and automatic rollback to last known good snapshot.
+type Manager struct {
+	layout      *agentrt.Layout
+	logger      *slog.Logger
+	singRunner  CoreRunner
+	xrayRunner  CoreRunner
+	interceptor *Interceptor
+	geo         *GeoManager
+	certs       *CertManager
+	canOverlap  bool
+
+	mu            sync.Mutex
+	lastGood      *wsproto.ProxyConfigApplyPayload
+	lastGoodSing  []byte
+	lastGoodXray  []byte
+	onDecoyApply  func(context.Context, []wsproto.DecoySiteSpec) error
+	onInboundsChg func(activeInbounds int)
+}
+
+// ManagerConfig configures the dual-core Proxy Manager.
+type ManagerConfig struct {
+	Layout        *agentrt.Layout
+	SingRunner    CoreRunner
+	XrayRunner    CoreRunner
+	Logger        *slog.Logger
+	OnDecoyApply  func(context.Context, []wsproto.DecoySiteSpec) error
+	OnInboundsChg func(activeInbounds int)
+}
+
+// NewManager creates a dual-core Proxy Manager.
+func NewManager(cfg ManagerConfig) *Manager {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.SingRunner == nil {
+		cfg.SingRunner = NewCoreRunner(CoreSingBox)
+	}
+	if cfg.XrayRunner == nil {
+		cfg.XrayRunner = NewCoreRunner(CoreXray)
+	}
+	layout := cfg.Layout
+	if layout == nil {
+		layout = agentrt.NewLayout("")
+	}
+	m := &Manager{
+		layout:        layout,
+		logger:        cfg.Logger,
+		singRunner:    cfg.SingRunner,
+		xrayRunner:    cfg.XrayRunner,
+		interceptor:   NewInterceptor(layout),
+		geo:           NewGeoManager(layout.GeodataDir(), cfg.Logger),
+		certs:         NewCertManager(layout.CertsDir()),
+		canOverlap:    DetectDualStackOverlap(),
+		onDecoyApply:  cfg.OnDecoyApply,
+		onInboundsChg: cfg.OnInboundsChg,
+	}
+	return m
+}
+
+func (m *Manager) Interceptor() *Interceptor { return m.interceptor }
+func (m *Manager) Geo() *GeoManager          { return m.geo }
+func (m *Manager) Certs() *CertManager       { return m.certs }
+func (m *Manager) SingVersion() string       { return m.singRunner.Version() }
+func (m *Manager) XrayVersion() string       { return m.xrayRunner.Version() }
+func (m *Manager) DualStackOverlap() bool    { return m.canOverlap }
+
+// RestoreLastGoodSnapshot loads proxy-snapshot.json from disk and applies it on Agent boot.
+func (m *Manager) RestoreLastGoodSnapshot(ctx context.Context) error {
+	raw, err := os.ReadFile(m.layout.ProxySnapshotPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var payload wsproto.ProxyConfigApplyPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return err
+	}
+	_, err = m.ApplyConfig(ctx, payload)
+	return err
+}
+
+// ApplyConfig validates, syncs geodata, compiles sing-box & xray configs, drains AnyTLS pools,
+// reloads both cores, and automatically rolls back to the last known good snapshot on failure.
+func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigApplyPayload) (ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := ValidateSnapshot(payload); err != nil {
+		return ApplyResult{}, err
+	}
+
+	if len(payload.GeoAssets) > 0 {
+		if err := m.geo.SyncAssets(ctx, payload.GeoAssets); err != nil {
+			return ApplyResult{}, err
+		}
+	}
+
+	opts := CompileOptions{
+		CertsDir:            m.layout.CertsDir(),
+		GeodataDir:          m.layout.GeodataDir(),
+		DualStackCanOverlap: m.canOverlap,
+	}
+	singCfg, hasSing, err := CompileSingBoxConfig(payload, opts)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("compile sing-box config: %w", err)
+	}
+	xrayCfg, hasXray, err := CompileXrayConfig(payload, opts)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("compile xray config: %w", err)
+	}
+
+	// Register any local file certificates for 1-minute SHA256 hot-watch.
+	for _, inb := range payload.Inbounds {
+		if cp := strSetting(inb.Settings, "cert_path"); cp != "" {
+			_ = m.certs.WatchLocalFile(strSetting(inb.Settings, "cert_id"), cp, strSetting(inb.Settings, "key_path"))
+		}
+	}
+
+	// Drain AnyTLS active connection pools prior to sing-box reload (Spec Section 2.1.B).
+	drainedAnyTLS := 0
+	for _, inb := range payload.Inbounds {
+		if strings.EqualFold(inb.Protocol, "anytls") {
+			drainedAnyTLS += m.singRunner.DrainConnections(inb.Tag)
+		}
+	}
+
+	// Apply sing-box core.
+	var applyErr error
+	if hasSing {
+		applyErr = m.singRunner.Reload(ctx, singCfg)
+	} else if m.singRunner.Running() {
+		applyErr = m.singRunner.Stop(ctx)
+	}
+
+	// Apply xray-core if sing-box succeeded.
+	if applyErr == nil {
+		if hasXray {
+			applyErr = m.xrayRunner.Reload(ctx, xrayCfg)
+		} else if m.xrayRunner.Running() {
+			applyErr = m.xrayRunner.Stop(ctx)
+		}
+	}
+
+	if applyErr != nil {
+		// Automatic rollback to last known good snapshot.
+		rolledBack := m.rollbackLocked(ctx)
+		return ApplyResult{
+			Revision:      payload.Revision,
+			DrainedAnyTLS: drainedAnyTLS,
+			RolledBack:    rolledBack,
+		}, fmt.Errorf("apply proxy config failed (rolled_back=%v): %w", rolledBack, applyErr)
+	}
+
+	// Update unified interceptor credentials & stats toggle.
+	m.interceptor.SetStatsEnabled(payload.StatsOn)
+	m.interceptor.ApplyCredentials(payload.Inbounds)
+
+	// Reconcile built-in decoy web server sites if wired.
+	if m.onDecoyApply != nil {
+		if err := m.onDecoyApply(ctx, payload.Decoys); err != nil {
+			m.logger.Warn("decoy reconcile warning", "err", err)
+		}
+	}
+
+	// Commit as last known good snapshot and persist to disk.
+	cp := payload
+	m.lastGood = &cp
+	m.lastGoodSing = singCfg
+	m.lastGoodXray = xrayCfg
+	if raw, err := json.MarshalIndent(payload, "", "  "); err == nil {
+		_ = agentrt.AtomicWriteFile(m.layout.ProxySnapshotPath(), raw, 0o600)
+	}
+	if m.onInboundsChg != nil {
+		m.onInboundsChg(len(payload.Inbounds))
+	}
+
+	return ApplyResult{
+		Revision:       payload.Revision,
+		SingBoxActive:  hasSing,
+		XrayActive:     hasXray,
+		DrainedAnyTLS:  drainedAnyTLS,
+		ActiveInbounds: len(payload.Inbounds),
+	}, nil
+}
+
+func (m *Manager) rollbackLocked(ctx context.Context) bool {
+	if m.lastGood == nil {
+		_ = m.singRunner.Stop(ctx)
+		_ = m.xrayRunner.Stop(ctx)
+		return false
+	}
+	ok := true
+	if len(m.lastGoodSing) > 0 {
+		if err := m.singRunner.Reload(ctx, m.lastGoodSing); err != nil {
+			ok = false
+		}
+	} else {
+		_ = m.singRunner.Stop(ctx)
+	}
+	if len(m.lastGoodXray) > 0 {
+		if err := m.xrayRunner.Reload(ctx, m.lastGoodXray); err != nil {
+			ok = false
+		}
+	} else {
+		_ = m.xrayRunner.Stop(ctx)
+	}
+	m.interceptor.SetStatsEnabled(m.lastGood.StatsOn)
+	m.interceptor.ApplyCredentials(m.lastGood.Inbounds)
+	return ok
+}
+
+// ReloadLastGood triggers a hot-reload of the last known good config (e.g. after local cert rotation).
+func (m *Manager) ReloadLastGood(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastGood == nil {
+		return nil
+	}
+	if len(m.lastGoodSing) > 0 {
+		for _, inb := range m.lastGood.Inbounds {
+			if strings.EqualFold(inb.Protocol, "anytls") {
+				m.singRunner.DrainConnections(inb.Tag)
+			}
+		}
+		if err := m.singRunner.Reload(ctx, m.lastGoodSing); err != nil {
+			return err
+		}
+	}
+	if len(m.lastGoodXray) > 0 {
+		if err := m.xrayRunner.Reload(ctx, m.lastGoodXray); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Stop cleanly shuts down both proxy cores.
+func (m *Manager) Stop(ctx context.Context) {
+	_ = m.singRunner.Stop(ctx)
+	_ = m.xrayRunner.Stop(ctx)
+}

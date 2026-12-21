@@ -1,0 +1,1253 @@
+package proxy
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/lite-plus/lite-plus-next/shared/apierr"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
+)
+
+const (
+	CoreSingBox = "sing-box"
+	CoreXray    = "xray"
+
+	DecoyHTTPSFallbackAddr = "127.0.0.1:8443"
+	DecoyHTTPFallbackAddr  = "127.0.0.1:8080"
+)
+
+// CompileOptions supplies local runtime context (paths, dual-stack socket overlap support)
+// to the sing-box and xray-core JSON compilers.
+type CompileOptions struct {
+	CertsDir            string
+	GeodataDir          string
+	DualStackCanOverlap bool
+}
+
+// DetectDualStackOverlap probes whether binding a wildcard IPv6 socket ("::")
+// accepts IPv4-mapped connections (i.e. IPV6_V6ONLY=0) on this host so dual-stack
+// listeners can safely fold "0.0.0.0,::" into "::" without EADDRINUSE.
+func DetectDualStackOverlap() bool {
+	ln6, err := net.Listen("tcp6", "[::]:0")
+	if err != nil {
+		return false
+	}
+	defer ln6.Close()
+	addr, ok := ln6.Addr().(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	// If binding IPv4 on the exact same port fails with address in use, :: already overlaps v4.
+	ln4, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", addr.Port))
+	if err != nil {
+		return true
+	}
+	_ = ln4.Close()
+	return false
+}
+
+// FoldListenAddresses normalizes listen + stack with optional dual-stack socket folding.
+func FoldListenAddresses(listen, stack string, canOverlap bool) []string {
+	s := strings.ToLower(strings.TrimSpace(stack))
+	if s == "" {
+		s = "ipv4"
+	}
+	l := strings.TrimSpace(listen)
+	isWildcard := l == "" || l == "*" || l == "0.0.0.0" || l == "::" || l == "0.0.0.0,::"
+	if !isWildcard {
+		if strings.Contains(l, ",") {
+			parts := strings.Split(l, ",")
+			out := make([]string, 0, len(parts))
+			for _, p := range parts {
+				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		}
+		return []string{l}
+	}
+	switch s {
+	case "ipv6":
+		return []string{"::"}
+	case "dual":
+		if canOverlap {
+			return []string{"::"}
+		}
+		return []string{"0.0.0.0", "::"}
+	default:
+		return []string{"0.0.0.0"}
+	}
+}
+
+// ValidateSnapshot checks hard architectural invariants before compilation:
+// 1. Same-node (l4_proto, stack, port) collision check across BOTH sing-box and xray.
+// 2. Cross-core route check: Xray source inbounds cannot route to sing-box-only outbound protocols.
+// 3. Protocol/core lock checks (anytls/hysteria2/tuic -> sing-box; AnyTLS+TLS forbids fallback).
+func ValidateSnapshot(p wsproto.ProxyConfigApplyPayload) error {
+	type portKey struct {
+		l4    string
+		stack string
+		port  int
+	}
+	usedPorts := make(map[portKey]string)
+	inboundCore := make(map[string]string, len(p.Inbounds))
+
+	for _, inb := range p.Inbounds {
+		core := effectiveCore(inb)
+		proto := strings.ToLower(strings.TrimSpace(inb.Protocol))
+		if err := validateInboundProtocol(inb, core, proto); err != nil {
+			return err
+		}
+		inboundCore[inb.Tag] = core
+
+		l4Protos := inboundL4Protos(proto, inb.Settings)
+		stacks := expandStacks(inb.Stack)
+		for _, l4 := range l4Protos {
+			for _, st := range stacks {
+				k := portKey{l4: l4, stack: st, port: inb.Port}
+				if prev, exists := usedPorts[k]; exists {
+					return apierr.Conflict(apierr.CodeInboundPortConflict,
+						fmt.Sprintf("port conflict on %s/%s:%d between inbound %q and %q", l4, st, inb.Port, prev, inb.Tag))
+				}
+				usedPorts[k] = inb.Tag
+			}
+		}
+	}
+
+	outboundProto := make(map[string]string, len(p.Outbounds))
+	for _, ob := range p.Outbounds {
+		outboundProto[ob.Tag] = strings.ToLower(strings.TrimSpace(ob.Protocol))
+	}
+
+	for _, rt := range p.Routes {
+		obProto := outboundProto[rt.OutboundTag]
+		if !isSingBoxOnlyProtocol(obProto) {
+			continue
+		}
+		for _, inbTag := range rt.InboundTags {
+			if inboundCore[inbTag] == CoreXray {
+				return apierr.Conflict(apierr.CodeCrossCoreRouteConflict,
+					fmt.Sprintf("xray inbound %q cannot route to sing-box-only outbound %q (%s)", inbTag, rt.OutboundTag, obProto)).
+					WithSuggestion("Switch the source inbound core to sing-box")
+			}
+		}
+	}
+	return nil
+}
+
+func effectiveCore(inb wsproto.ProxyInboundSpec) string {
+	proto := strings.ToLower(strings.TrimSpace(inb.Protocol))
+	if isSingBoxOnlyProtocol(proto) {
+		return CoreSingBox
+	}
+	c := strings.ToLower(strings.TrimSpace(inb.Core))
+	if c == CoreSingBox {
+		return CoreSingBox
+	}
+	return CoreXray
+}
+
+func isSingBoxOnlyProtocol(proto string) bool {
+	switch proto {
+	case "hysteria2", "tuic", "anytls":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateInboundProtocol(inb wsproto.ProxyInboundSpec, core, proto string) error {
+	if inb.Port < 1 || inb.Port > 65535 {
+		return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("invalid port %d for inbound %q", inb.Port, inb.Tag))
+	}
+	switch proto {
+	case "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "http", "socks":
+	default:
+		return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("unsupported protocol %q", proto))
+	}
+	if isSingBoxOnlyProtocol(proto) && strings.ToLower(strings.TrimSpace(inb.Core)) == CoreXray {
+		return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("protocol %q is locked to sing-box core", proto))
+	}
+	if core == CoreSingBox && strings.EqualFold(inb.Transport, "xhttp") {
+		return apierr.BadRequest(apierr.CodeValidationFailed, "sing-box does not support xhttp transport")
+	}
+	// AnyTLS + plain TLS strictly forbids fallback (Spec Section 2.1.B2).
+	if proto == "anytls" && strings.EqualFold(inb.Security, "tls") {
+		if fb := strSetting(inb.Settings, "fallback"); fb != "" {
+			return apierr.BadRequest(apierr.CodeValidationFailed, "anytls with plain tls does not support fallback")
+		}
+	}
+	// Multi-user Shadowsocks-2022 rejects chacha20-poly1305 (no EIH support).
+	if proto == "shadowsocks" && len(inb.Credentials) > 1 {
+		method := strings.ToLower(strSetting(inb.Settings, "method"))
+		if method == "2022-blake3-chacha20-poly1305" {
+			return apierr.BadRequest(apierr.CodeValidationFailed, "2022-blake3-chacha20-poly1305 does not support multi-user EIH")
+		}
+	}
+	return nil
+}
+
+func inboundL4Protos(proto string, settings map[string]any) []string {
+	switch proto {
+	case "hysteria2", "tuic":
+		return []string{"udp"}
+	case "shadowsocks":
+		netw := strings.ToLower(strSetting(settings, "ss_network"))
+		switch netw {
+		case "tcp":
+			return []string{"tcp"}
+		case "udp":
+			return []string{"udp"}
+		default:
+			return []string{"tcp", "udp"}
+		}
+	default:
+		return []string{"tcp"}
+	}
+}
+
+func expandStacks(stack string) []string {
+	switch strings.ToLower(strings.TrimSpace(stack)) {
+	case "ipv6":
+		return []string{"v6"}
+	case "dual":
+		return []string{"v4", "v6"}
+	default:
+		return []string{"v4"}
+	}
+}
+
+// CompileSingBoxConfig compiles the sing-box slice of a ProxyConfigApplyPayload into native sing-box JSON.
+func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) ([]byte, bool, error) {
+	var inbounds []map[string]any
+	singTags := make(map[string]struct{})
+
+	for _, inb := range p.Inbounds {
+		if effectiveCore(inb) != CoreSingBox {
+			continue
+		}
+		singTags[inb.Tag] = struct{}{}
+		addrs := FoldListenAddresses(inb.Listen, inb.Stack, opts.DualStackCanOverlap)
+		for idx, addr := range addrs {
+			tag := inb.Tag
+			if idx > 0 {
+				tag = fmt.Sprintf("%s__v%d", inb.Tag, idx)
+			}
+			compiled, err := compileSingBoxInbound(inb, tag, addr, opts)
+			if err != nil {
+				return nil, false, err
+			}
+			inbounds = append(inbounds, compiled)
+		}
+	}
+	if len(inbounds) == 0 {
+		return nil, false, nil
+	}
+
+	outbounds := []map[string]any{
+		{"type": "direct", "tag": "direct"},
+		{"type": "block", "tag": "block"},
+	}
+	for _, ob := range p.Outbounds {
+		if ob.Tag == "direct" || ob.Tag == "block" {
+			continue
+		}
+		compiled, err := compileSingBoxOutbound(ob)
+		if err != nil {
+			return nil, false, err
+		}
+		outbounds = append(outbounds, compiled)
+	}
+
+	var ruleSets []map[string]any
+	ruleSetSeen := make(map[string]struct{})
+	addRuleSet := func(kind, code string) string {
+		tag := kind + "-" + code
+		if _, ok := ruleSetSeen[tag]; !ok {
+			ruleSetSeen[tag] = struct{}{}
+			subDir := "geosite"
+			if kind == "geoip" {
+				subDir = "geoip"
+			}
+			ruleSets = append(ruleSets, map[string]any{
+				"type":   "local",
+				"tag":    tag,
+				"format": "binary",
+				"path":   filepath.Join(opts.GeodataDir, "srs", subDir, sanitizeCode(code)+".srs"),
+			})
+		}
+		return tag
+	}
+
+	sortedRoutes := append([]wsproto.ProxyRouteSpec(nil), p.Routes...)
+	sort.SliceStable(sortedRoutes, func(i, j int) bool { return sortedRoutes[i].Priority < sortedRoutes[j].Priority })
+
+	var rules []map[string]any
+	for _, rt := range sortedRoutes {
+		if len(rt.InboundTags) > 0 && !intersectsSet(rt.InboundTags, singTags) {
+			continue
+		}
+		rule, err := compileSingBoxRoute(rt, singTags, addRuleSet)
+		if err != nil {
+			return nil, false, err
+		}
+		if rule != nil {
+			rules = append(rules, rule)
+		}
+	}
+
+	cfg := map[string]any{
+		"log": map[string]any{"level": "warn"},
+		"dns": map[string]any{
+			"strategy": singBoxDNSStrategy(p.DialStack),
+		},
+		"inbounds":  inbounds,
+		"outbounds": outbounds,
+		"route": map[string]any{
+			"rules":    rules,
+			"rule_set": ruleSets,
+			"final":    "direct",
+		},
+	}
+
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	return raw, true, err
+}
+
+func compileSingBoxInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string, opts CompileOptions) (map[string]any, error) {
+	proto := strings.ToLower(strings.TrimSpace(inb.Protocol))
+	m := map[string]any{
+		"type":        proto,
+		"tag":         tag,
+		"listen":      listenAddr,
+		"listen_port": inb.Port,
+	}
+
+	// Sniffing (force route_only=true for reality or vision flow).
+	sniffOn := boolSetting(inb.Settings, "sniffing", true)
+	if sniffOn {
+		m["sniff"] = true
+		routeOnly := boolSetting(inb.Settings, "route_only", true)
+		if strings.EqualFold(inb.Security, "reality") || strings.Contains(strings.ToLower(inb.Flow), "vision") {
+			routeOnly = true
+		}
+		m["sniff_override_destination"] = !routeOnly
+	}
+
+	switch proto {
+	case "vless":
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		flow := normalizeFlow(inb.Flow, inb.Transport, inb.Security, CoreSingBox)
+		for _, c := range inb.Credentials {
+			u := map[string]any{"name": c.AuthUser, "uuid": c.UUID}
+			if flow != "" {
+				u["flow"] = flow
+			}
+			users = append(users, u)
+		}
+		m["users"] = users
+		applySingBoxTransport(m, inb)
+		applySingBoxTLS(m, inb, opts, false)
+
+	case "vmess":
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			users = append(users, map[string]any{"name": c.AuthUser, "uuid": c.UUID, "alterId": 0})
+		}
+		m["users"] = users
+		applySingBoxTransport(m, inb)
+		applySingBoxTLS(m, inb, opts, false)
+
+	case "trojan":
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			users = append(users, map[string]any{"name": c.AuthUser, "password": c.Password})
+		}
+		m["users"] = users
+		applySingBoxTransport(m, inb)
+		applySingBoxTLS(m, inb, opts, true)
+		if fb := strSetting(inb.Settings, "fallback"); fb != "" {
+			host, port := splitHostPortDefault(fb, DecoyHTTPFallbackAddr)
+			m["fallback"] = map[string]any{"server": host, "server_port": port}
+		}
+
+	case "anytls":
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			users = append(users, map[string]any{"name": c.AuthUser, "password": c.Password})
+		}
+		m["users"] = users
+		if pad, ok := inb.Settings["padding_scheme"]; ok {
+			m["padding_scheme"] = pad
+		}
+		// AnyTLS supports TLS and REALITY; plain TLS has NO fallback.
+		applySingBoxTLS(m, inb, opts, false)
+
+	case "shadowsocks":
+		method := strSetting(inb.Settings, "method")
+		if method == "" {
+			method = "2022-blake3-aes-128-gcm"
+		}
+		m["method"] = method
+		if serverKey := strSetting(inb.Settings, "server_password"); serverKey != "" {
+			m["password"] = serverKey
+		}
+		netw := strings.ToLower(strSetting(inb.Settings, "ss_network"))
+		if netw == "tcp" || netw == "udp" {
+			m["network"] = netw
+		}
+		if netw != "tcp" {
+			m["udp_fragment"] = boolSetting(inb.Settings, "udp_fragment", false)
+		}
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			users = append(users, map[string]any{"name": c.AuthUser, "password": c.Password})
+		}
+		m["users"] = users
+
+	case "hysteria2":
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			users = append(users, map[string]any{"name": c.AuthUser, "password": c.Password})
+		}
+		m["users"] = users
+		m["udp_fragment"] = boolSetting(inb.Settings, "udp_fragment", false)
+		if up := intSetting(inb.Settings, "up_mbps"); up > 0 {
+			m["up_mbps"] = up
+		}
+		if dn := intSetting(inb.Settings, "down_mbps"); dn > 0 {
+			m["down_mbps"] = dn
+		}
+		if obfsPass := strSetting(inb.Settings, "obfs_password"); obfsPass != "" {
+			m["obfs"] = map[string]any{"type": "salamander", "password": obfsPass}
+		}
+		if masq := strSetting(inb.Settings, "masquerade"); masq != "" {
+			m["masquerade"] = masq
+		}
+		applySingBoxTLS(m, inb, opts, true)
+
+	case "tuic":
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			users = append(users, map[string]any{"name": c.AuthUser, "uuid": c.UUID, "password": c.Password})
+		}
+		m["users"] = users
+		m["udp_fragment"] = boolSetting(inb.Settings, "udp_fragment", false)
+		if cc := strSetting(inb.Settings, "congestion_control"); cc != "" {
+			m["congestion_control"] = cc
+		} else {
+			m["congestion_control"] = "bbr"
+		}
+		if boolSetting(inb.Settings, "zero_rtt_handshake", false) {
+			m["zero_rtt_handshake"] = true
+		}
+		if hb := strSetting(inb.Settings, "heartbeat"); hb != "" {
+			m["heartbeat"] = hb
+		}
+		applySingBoxTLS(m, inb, opts, true)
+
+	case "http", "socks":
+		users := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			users = append(users, map[string]any{"username": c.AuthUser, "password": c.Password})
+		}
+		if len(users) > 0 {
+			m["users"] = users
+		}
+		if proto == "http" && strings.EqualFold(inb.Security, "tls") {
+			applySingBoxTLS(m, inb, opts, true)
+		}
+	}
+
+	return m, nil
+}
+
+func applySingBoxTransport(m map[string]any, inb wsproto.ProxyInboundSpec) {
+	tr := strings.ToLower(strings.TrimSpace(inb.Transport))
+	switch tr {
+	case "ws":
+		path := strSetting(inb.Settings, "ws_path")
+		if path == "" {
+			path = "/"
+		}
+		wsCfg := map[string]any{"type": "ws", "path": path}
+		if host := strSetting(inb.Settings, "ws_host"); host != "" {
+			wsCfg["headers"] = map[string]any{"Host": host}
+		}
+		m["transport"] = wsCfg
+	case "grpc":
+		svc := strSetting(inb.Settings, "grpc_service")
+		if svc == "" {
+			svc = "gun"
+		}
+		m["transport"] = map[string]any{"type": "grpc", "service_name": svc}
+	case "httpupgrade":
+		path := strSetting(inb.Settings, "http_path")
+		if path == "" {
+			path = "/"
+		}
+		cfg := map[string]any{"type": "httpupgrade", "path": path}
+		if host := strSetting(inb.Settings, "http_host"); host != "" {
+			cfg["host"] = host
+		}
+		m["transport"] = cfg
+	}
+}
+
+func applySingBoxTLS(m map[string]any, inb wsproto.ProxyInboundSpec, opts CompileOptions, forceTLS bool) {
+	sec := strings.ToLower(strings.TrimSpace(inb.Security))
+	if forceTLS && sec != "reality" {
+		sec = "tls"
+	}
+	switch sec {
+	case "tls":
+		certPath, keyPath := resolveCertPaths(inb.Settings, opts.CertsDir)
+		tlsObj := map[string]any{
+			"enabled":          true,
+			"certificate_path": certPath,
+			"key_path":         keyPath,
+		}
+		if sni := strSetting(inb.Settings, "sni"); sni != "" {
+			tlsObj["server_name"] = sni
+		}
+		if alpn := splitCSV(strSetting(inb.Settings, "alpn")); len(alpn) > 0 {
+			tlsObj["alpn"] = alpn
+		}
+		m["tls"] = tlsObj
+	case "reality":
+		target := strSetting(inb.Settings, "reality_target")
+		if target == "" {
+			target = DecoyHTTPSFallbackAddr
+		}
+		host, port := splitHostPortDefault(target, DecoyHTTPSFallbackAddr)
+		sni := strSetting(inb.Settings, "sni")
+		if sni == "" {
+			sni = host
+		}
+		shortIDs := splitCSV(strSetting(inb.Settings, "reality_short_id"))
+		if len(shortIDs) == 0 {
+			shortIDs = []string{""}
+		}
+		m["tls"] = map[string]any{
+			"enabled":     true,
+			"server_name": sni,
+			"reality": map[string]any{
+				"enabled": true,
+				"handshake": map[string]any{
+					"server":      host,
+					"server_port": port,
+				},
+				"private_key": strSetting(inb.Settings, "reality_private_key"),
+				"short_id":    shortIDs,
+			},
+		}
+	}
+}
+
+func compileSingBoxOutbound(ob wsproto.ProxyOutboundSpec) (map[string]any, error) {
+	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
+	if proto == "" || proto == "freedom" || proto == "direct" {
+		return map[string]any{"type": "direct", "tag": ob.Tag}, nil
+	}
+	if proto == "block" || proto == "blackhole" {
+		return map[string]any{"type": "block", "tag": ob.Tag}, nil
+	}
+	m := map[string]any{
+		"type":        proto,
+		"tag":         ob.Tag,
+		"server":      ob.Address,
+		"server_port": ob.Port,
+	}
+	for _, k := range []string{"uuid", "password", "method", "flow", "username", "congestion_control"} {
+		if v := strSetting(ob.Settings, k); v != "" {
+			m[k] = v
+		}
+	}
+	if sni := strSetting(ob.Settings, "sni"); sni != "" || strings.EqualFold(strSetting(ob.Settings, "security"), "tls") || strings.EqualFold(strSetting(ob.Settings, "security"), "reality") {
+		tlsObj := map[string]any{"enabled": true}
+		if sni != "" {
+			tlsObj["server_name"] = sni
+		}
+		if strings.EqualFold(strSetting(ob.Settings, "security"), "reality") {
+			tlsObj["reality"] = map[string]any{
+				"enabled":    true,
+				"public_key": strSetting(ob.Settings, "reality_public_key"),
+				"short_id":   strSetting(ob.Settings, "reality_short_id"),
+			}
+		}
+		m["tls"] = tlsObj
+	}
+	return m, nil
+}
+
+func compileSingBoxRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string]struct{}, addRuleSet func(kind, code string) string) (map[string]any, error) {
+	rule := map[string]any{"outbound": rt.OutboundTag}
+	if len(rt.InboundTags) > 0 {
+		var matched []string
+		for _, t := range rt.InboundTags {
+			if _, ok := validInbounds[t]; ok {
+				matched = append(matched, t)
+			}
+		}
+		if len(matched) == 0 {
+			return nil, nil
+		}
+		rule["inbound"] = matched
+	}
+	if len(rt.AuthUsers) > 0 {
+		rule["auth_user"] = rt.AuthUsers
+	}
+	var domains, suffixes, keywords, regexps, ruleSets []string
+	for _, raw := range rt.Domains {
+		dr, err := georule.ParseDomainRule(raw)
+		if err != nil {
+			return nil, err
+		}
+		switch dr.Kind {
+		case georule.DomainKindGeosite:
+			ruleSets = append(ruleSets, addRuleSet("geosite", dr.Value))
+		case georule.DomainKindFull:
+			domains = append(domains, dr.Value)
+		case georule.DomainKindDomain:
+			suffixes = append(suffixes, dr.Value)
+		case georule.DomainKindKeyword:
+			keywords = append(keywords, dr.Value)
+		case georule.DomainKindRegexp:
+			regexps = append(regexps, dr.Value)
+		}
+	}
+	var ipCIDRs []string
+	var ipIsPrivate bool
+	for _, raw := range rt.IPs {
+		ir, err := georule.ParseIPRule(raw)
+		if err != nil {
+			return nil, err
+		}
+		switch ir.Kind {
+		case georule.IPKindGeoIPPrivate:
+			ipIsPrivate = true
+		case georule.IPKindGeoIP:
+			ruleSets = append(ruleSets, addRuleSet("geoip", ir.Value))
+		case georule.IPKindCIDR, georule.IPKindIP:
+			ipCIDRs = append(ipCIDRs, ir.Value)
+		}
+	}
+	if len(domains) > 0 {
+		rule["domain"] = domains
+	}
+	if len(suffixes) > 0 {
+		rule["domain_suffix"] = suffixes
+	}
+	if len(keywords) > 0 {
+		rule["domain_keyword"] = keywords
+	}
+	if len(regexps) > 0 {
+		rule["domain_regex"] = regexps
+	}
+	if ipIsPrivate {
+		rule["ip_is_private"] = true
+	}
+	if len(ipCIDRs) > 0 {
+		rule["ip_cidr"] = ipCIDRs
+	}
+	if len(ruleSets) > 0 {
+		rule["rule_set"] = ruleSets
+	}
+	if rt.Ports != "" {
+		ranges, err := georule.ParsePorts(rt.Ports)
+		if err != nil {
+			return nil, err
+		}
+		var singlePorts []uint16
+		var portRanges []string
+		for _, pr := range ranges {
+			if pr.Start == pr.End {
+				singlePorts = append(singlePorts, pr.Start)
+			} else {
+				portRanges = append(portRanges, fmt.Sprintf("%d:%d", pr.Start, pr.End))
+			}
+		}
+		if len(singlePorts) > 0 {
+			rule["port"] = singlePorts
+		}
+		if len(portRanges) > 0 {
+			rule["port_range"] = portRanges
+		}
+	}
+	if rt.Network != "" {
+		netw, err := georule.ParseNetwork(rt.Network)
+		if err != nil {
+			return nil, err
+		}
+		if netw == "tcp" || netw == "udp" {
+			rule["network"] = netw
+		}
+	}
+	if len(rt.Protocols) > 0 {
+		rule["protocol"] = rt.Protocols
+	}
+	if len(rt.Sources) > 0 {
+		rule["source_ip_cidr"] = rt.Sources
+	}
+	return rule, nil
+}
+
+// CompileXrayConfig compiles the xray-core slice of a ProxyConfigApplyPayload into native Xray JSON.
+func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) ([]byte, bool, error) {
+	var inbounds []map[string]any
+	xrayTags := make(map[string]struct{})
+
+	for _, inb := range p.Inbounds {
+		if effectiveCore(inb) != CoreXray {
+			continue
+		}
+		xrayTags[inb.Tag] = struct{}{}
+		addrs := FoldListenAddresses(inb.Listen, inb.Stack, opts.DualStackCanOverlap)
+		for idx, addr := range addrs {
+			tag := inb.Tag
+			if idx > 0 {
+				tag = fmt.Sprintf("%s__v%d", inb.Tag, idx)
+			}
+			compiled, err := compileXrayInbound(inb, tag, addr, opts)
+			if err != nil {
+				return nil, false, err
+			}
+			inbounds = append(inbounds, compiled)
+		}
+	}
+	if len(inbounds) == 0 {
+		return nil, false, nil
+	}
+
+	outbounds := []map[string]any{
+		{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": xrayDomainStrategy(p.DialStack)}},
+		{"tag": "block", "protocol": "blackhole"},
+	}
+	for _, ob := range p.Outbounds {
+		if ob.Tag == "direct" || ob.Tag == "block" {
+			continue
+		}
+		if isSingBoxOnlyProtocol(strings.ToLower(strings.TrimSpace(ob.Protocol))) {
+			continue
+		}
+		compiled, err := compileXrayOutbound(ob, p.DialStack)
+		if err != nil {
+			return nil, false, err
+		}
+		outbounds = append(outbounds, compiled)
+	}
+
+	sortedRoutes := append([]wsproto.ProxyRouteSpec(nil), p.Routes...)
+	sort.SliceStable(sortedRoutes, func(i, j int) bool { return sortedRoutes[i].Priority < sortedRoutes[j].Priority })
+
+	var rules []map[string]any
+	for _, rt := range sortedRoutes {
+		if len(rt.InboundTags) > 0 && !intersectsSet(rt.InboundTags, xrayTags) {
+			continue
+		}
+		rule, err := compileXrayRoute(rt, xrayTags)
+		if err != nil {
+			return nil, false, err
+		}
+		if rule != nil {
+			rules = append(rules, rule)
+		}
+	}
+
+	cfg := map[string]any{
+		"log":       map[string]any{"loglevel": "warning"},
+		"inbounds":  inbounds,
+		"outbounds": outbounds,
+		"routing": map[string]any{
+			"domainStrategy": "IPIfNonMatch",
+			"rules":          rules,
+		},
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	return raw, true, err
+}
+
+func compileXrayInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string, opts CompileOptions) (map[string]any, error) {
+	proto := strings.ToLower(strings.TrimSpace(inb.Protocol))
+	m := map[string]any{
+		"tag":      tag,
+		"listen":   listenAddr,
+		"port":     inb.Port,
+		"protocol": proto,
+	}
+
+	sniffOn := boolSetting(inb.Settings, "sniffing", true)
+	destOverride := splitCSV(strSetting(inb.Settings, "dest_override"))
+	if len(destOverride) == 0 {
+		destOverride = []string{"http", "tls", "quic"}
+	}
+	routeOnly := boolSetting(inb.Settings, "route_only", sniffOn)
+	if sniffOn && (strings.EqualFold(inb.Security, "reality") || strings.Contains(strings.ToLower(inb.Flow), "vision")) {
+		routeOnly = true
+	}
+	m["sniffing"] = map[string]any{
+		"enabled":      sniffOn,
+		"destOverride": destOverride,
+		"routeOnly":    routeOnly,
+	}
+
+	settings := map[string]any{}
+	switch proto {
+	case "vless":
+		clients := make([]map[string]any, 0, len(inb.Credentials))
+		flow := normalizeFlow(inb.Flow, inb.Transport, inb.Security, CoreXray)
+		for _, c := range inb.Credentials {
+			cl := map[string]any{"id": c.UUID, "email": c.AuthUser}
+			if flow != "" {
+				cl["flow"] = flow
+			}
+			clients = append(clients, cl)
+		}
+		settings["clients"] = clients
+		settings["decryption"] = "none"
+		if strings.EqualFold(inb.Security, "tls") {
+			if fb := strSetting(inb.Settings, "fallback"); fb != "" {
+				settings["fallbacks"] = []map[string]any{{"dest": fb}}
+			}
+		}
+
+	case "vmess":
+		clients := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			clients = append(clients, map[string]any{"id": c.UUID, "email": c.AuthUser, "alterId": 0})
+		}
+		settings["clients"] = clients
+
+	case "trojan":
+		clients := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			clients = append(clients, map[string]any{"password": c.Password, "email": c.AuthUser})
+		}
+		settings["clients"] = clients
+		if fb := strSetting(inb.Settings, "fallback"); fb != "" {
+			settings["fallbacks"] = []map[string]any{{"dest": fb}}
+		}
+
+	case "shadowsocks":
+		method := strSetting(inb.Settings, "method")
+		if method == "" {
+			method = "2022-blake3-aes-128-gcm"
+		}
+		netw := strings.ToLower(strSetting(inb.Settings, "ss_network"))
+		if netw == "" {
+			netw = "tcp,udp"
+		}
+		settings["method"] = method
+		settings["network"] = netw
+		if srvPass := strSetting(inb.Settings, "server_password"); srvPass != "" {
+			settings["password"] = srvPass
+		}
+		// Xray SS-2022 multi-user: clients[].method MUST be omitted (Spec Section 2.1.B).
+		clients := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			clients = append(clients, map[string]any{"password": c.Password, "email": c.AuthUser})
+		}
+		settings["clients"] = clients
+
+	case "http":
+		accounts := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			accounts = append(accounts, map[string]any{"user": c.AuthUser, "pass": c.Password})
+		}
+		if len(accounts) > 0 {
+			settings["accounts"] = accounts
+		}
+		if boolSetting(inb.Settings, "allow_transparent", false) {
+			settings["allowTransparent"] = true
+		}
+
+	case "socks":
+		accounts := make([]map[string]any, 0, len(inb.Credentials))
+		for _, c := range inb.Credentials {
+			accounts = append(accounts, map[string]any{"user": c.AuthUser, "pass": c.Password})
+		}
+		if len(accounts) > 0 {
+			settings["auth"] = "password"
+			settings["accounts"] = accounts
+		} else {
+			settings["auth"] = "noauth"
+		}
+		settings["udp"] = true
+	}
+	m["settings"] = settings
+
+	// Stream settings (transport + security).
+	if proto != "shadowsocks" && proto != "socks" {
+		m["streamSettings"] = compileXrayStreamSettings(inb, opts)
+	}
+	return m, nil
+}
+
+func compileXrayStreamSettings(inb wsproto.ProxyInboundSpec, opts CompileOptions) map[string]any {
+	tr := strings.ToLower(strings.TrimSpace(inb.Transport))
+	if tr == "" || tr == "raw" {
+		tr = "tcp"
+	}
+	ss := map[string]any{"network": tr}
+
+	switch tr {
+	case "tcp":
+		if strings.EqualFold(strSetting(inb.Settings, "tcp_header"), "http") {
+			path := strSetting(inb.Settings, "http_path")
+			if path == "" {
+				path = "/"
+			}
+			reqHeaders := map[string]any{}
+			if host := strSetting(inb.Settings, "tcp_host"); host != "" {
+				reqHeaders["Host"] = []string{host}
+			}
+			ss["tcpSettings"] = map[string]any{
+				"header": map[string]any{
+					"type": "http",
+					"request": map[string]any{
+						"path":    []string{path},
+						"headers": reqHeaders,
+					},
+				},
+			}
+		}
+	case "ws":
+		path := strSetting(inb.Settings, "ws_path")
+		if path == "" {
+			path = "/"
+		}
+		wsCfg := map[string]any{"path": path}
+		if host := strSetting(inb.Settings, "ws_host"); host != "" {
+			wsCfg["host"] = host
+			wsCfg["headers"] = map[string]any{"Host": host}
+		}
+		ss["wsSettings"] = wsCfg
+	case "grpc":
+		svc := strSetting(inb.Settings, "grpc_service")
+		if svc == "" {
+			svc = "gun"
+		}
+		ss["grpcSettings"] = map[string]any{
+			"serviceName": svc,
+			"multiMode":   boolSetting(inb.Settings, "grpc_multi", false),
+		}
+	case "httpupgrade":
+		path := strSetting(inb.Settings, "http_path")
+		if path == "" {
+			path = "/"
+		}
+		cfg := map[string]any{"path": path}
+		if host := strSetting(inb.Settings, "http_host"); host != "" {
+			cfg["host"] = host
+		}
+		ss["httpupgradeSettings"] = cfg
+	case "xhttp":
+		path := strSetting(inb.Settings, "http_path")
+		if path == "" {
+			path = "/"
+		}
+		mode := strSetting(inb.Settings, "http_mode")
+		if mode == "" {
+			mode = "auto"
+		}
+		cfg := map[string]any{"path": path, "mode": mode}
+		if host := strSetting(inb.Settings, "http_host"); host != "" {
+			cfg["host"] = host
+		}
+		ss["xhttpSettings"] = cfg
+	}
+
+	sec := strings.ToLower(strings.TrimSpace(inb.Security))
+	if strings.EqualFold(inb.Protocol, "trojan") && sec != "reality" {
+		sec = "tls"
+	}
+	switch sec {
+	case "tls":
+		certPath, keyPath := resolveCertPaths(inb.Settings, opts.CertsDir)
+		tlsCfg := map[string]any{
+			"certificates": []map[string]any{
+				{"certificateFile": certPath, "keyFile": keyPath},
+			},
+		}
+		if alpn := splitCSV(strSetting(inb.Settings, "alpn")); len(alpn) > 0 {
+			tlsCfg["alpn"] = alpn
+		}
+		ss["security"] = "tls"
+		ss["tlsSettings"] = tlsCfg
+	case "reality":
+		target := strSetting(inb.Settings, "reality_target")
+		if target == "" {
+			target = DecoyHTTPSFallbackAddr
+		}
+		sni := strSetting(inb.Settings, "sni")
+		serverNames := splitCSV(sni)
+		if len(serverNames) == 0 {
+			host, _ := splitHostPortDefault(target, DecoyHTTPSFallbackAddr)
+			serverNames = []string{host}
+		}
+		shortIDs := splitCSV(strSetting(inb.Settings, "reality_short_id"))
+		if len(shortIDs) == 0 {
+			shortIDs = []string{""}
+		}
+		ss["security"] = "reality"
+		ss["realitySettings"] = map[string]any{
+			"dest":        target,
+			"serverNames": serverNames,
+			"privateKey":  strSetting(inb.Settings, "reality_private_key"),
+			"shortIds":    shortIDs,
+		}
+	default:
+		ss["security"] = "none"
+	}
+	return ss
+}
+
+func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[string]any, error) {
+	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
+	if proto == "" || proto == "freedom" || proto == "direct" {
+		return map[string]any{
+			"tag":      ob.Tag,
+			"protocol": "freedom",
+			"settings": map[string]any{"domainStrategy": xrayDomainStrategy(dialStack)},
+		}, nil
+	}
+	if proto == "block" || proto == "blackhole" {
+		return map[string]any{"tag": ob.Tag, "protocol": "blackhole"}, nil
+	}
+	m := map[string]any{"tag": ob.Tag, "protocol": proto}
+	switch proto {
+	case "vless":
+		user := map[string]any{"id": strSetting(ob.Settings, "uuid"), "encryption": "none"}
+		if flow := strSetting(ob.Settings, "flow"); flow != "" {
+			user["flow"] = flow
+		}
+		m["settings"] = map[string]any{
+			"vnext": []map[string]any{{"address": ob.Address, "port": ob.Port, "users": []map[string]any{user}}},
+		}
+	case "vmess":
+		m["settings"] = map[string]any{
+			"vnext": []map[string]any{{"address": ob.Address, "port": ob.Port, "users": []map[string]any{{"id": strSetting(ob.Settings, "uuid"), "security": "auto"}}}},
+		}
+	case "trojan":
+		m["settings"] = map[string]any{
+			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "password": strSetting(ob.Settings, "password")}},
+		}
+	case "shadowsocks":
+		m["settings"] = map[string]any{
+			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "method": strSetting(ob.Settings, "method"), "password": strSetting(ob.Settings, "password")}},
+		}
+	case "http", "socks":
+		srv := map[string]any{"address": ob.Address, "port": ob.Port}
+		if u := strSetting(ob.Settings, "username"); u != "" {
+			srv["users"] = []map[string]any{{"user": u, "pass": strSetting(ob.Settings, "password")}}
+		}
+		m["settings"] = map[string]any{"servers": []map[string]any{srv}}
+	}
+	return m, nil
+}
+
+func compileXrayRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string]struct{}) (map[string]any, error) {
+	rule := map[string]any{"type": "field", "outboundTag": rt.OutboundTag}
+	if len(rt.InboundTags) > 0 {
+		var matched []string
+		for _, t := range rt.InboundTags {
+			if _, ok := validInbounds[t]; ok {
+				matched = append(matched, t)
+			}
+		}
+		if len(matched) == 0 {
+			return nil, nil
+		}
+		rule["inboundTag"] = matched
+	}
+	if len(rt.AuthUsers) > 0 {
+		rule["user"] = rt.AuthUsers
+	}
+	if len(rt.Domains) > 0 {
+		domains := make([]string, 0, len(rt.Domains))
+		for _, raw := range rt.Domains {
+			dr, err := georule.ParseDomainRule(raw)
+			if err != nil {
+				return nil, err
+			}
+			domains = append(domains, dr.Raw)
+		}
+		rule["domain"] = domains
+	}
+	if len(rt.IPs) > 0 {
+		ips := make([]string, 0, len(rt.IPs))
+		for _, raw := range rt.IPs {
+			ir, err := georule.ParseIPRule(raw)
+			if err != nil {
+				return nil, err
+			}
+			ips = append(ips, ir.Raw)
+		}
+		rule["ip"] = ips
+	}
+	if rt.Ports != "" {
+		if _, err := georule.ParsePorts(rt.Ports); err != nil {
+			return nil, err
+		}
+		rule["port"] = rt.Ports
+	}
+	if rt.Network != "" {
+		netw, err := georule.ParseNetwork(rt.Network)
+		if err != nil {
+			return nil, err
+		}
+		rule["network"] = netw
+	}
+	if len(rt.Protocols) > 0 {
+		rule["protocol"] = rt.Protocols
+	}
+	if len(rt.Sources) > 0 {
+		rule["source"] = rt.Sources
+	}
+	return rule, nil
+}
+
+func normalizeFlow(flow, transport, security, core string) string {
+	tr := strings.ToLower(strings.TrimSpace(transport))
+	if tr == "" || tr == "raw" {
+		tr = "tcp"
+	}
+	sec := strings.ToLower(strings.TrimSpace(security))
+	if tr != "tcp" || (sec != "tls" && sec != "reality") {
+		return ""
+	}
+	f := strings.TrimSpace(flow)
+	if core == CoreSingBox && f == "xtls-rprx-vision-udp443" {
+		return "xtls-rprx-vision"
+	}
+	return f
+}
+
+func singBoxDNSStrategy(dialStack string) string {
+	switch strings.ToLower(strings.TrimSpace(dialStack)) {
+	case "ipv4":
+		return "ipv4_only"
+	case "ipv6":
+		return "ipv6_only"
+	case "prefer_ipv4":
+		return "prefer_ipv4"
+	case "prefer_ipv6":
+		return "prefer_ipv6"
+	default:
+		return "prefer_ipv4"
+	}
+}
+
+func xrayDomainStrategy(dialStack string) string {
+	switch strings.ToLower(strings.TrimSpace(dialStack)) {
+	case "ipv4":
+		return "UseIPv4"
+	case "ipv6":
+		return "UseIPv6"
+	case "prefer_ipv4":
+		return "UseIPv4v6"
+	case "prefer_ipv6":
+		return "UseIPv6v4"
+	default:
+		return "AsIs"
+	}
+}
+
+func resolveCertPaths(settings map[string]any, certsDir string) (string, string) {
+	if cp := strSetting(settings, "cert_path"); cp != "" {
+		return cp, strSetting(settings, "key_path")
+	}
+	if cid := strSetting(settings, "cert_id"); cid != "" {
+		safe := sanitizeCode(cid)
+		return filepath.Join(certsDir, safe+".crt"), filepath.Join(certsDir, safe+".key")
+	}
+	return "", ""
+}
+
+func splitHostPortDefault(raw, fallback string) (string, int) {
+	target := strings.TrimSpace(raw)
+	if target == "" {
+		target = fallback
+	}
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return target, 443
+	}
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+	if port <= 0 {
+		port = 443
+	}
+	return host, port
+}
+
+func intersectsSet(list []string, set map[string]struct{}) bool {
+	for _, s := range list {
+		if _, ok := set[s]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func strSetting(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m[key]; ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func boolSetting(m map[string]any, key string, def bool) bool {
+	if m == nil {
+		return def
+	}
+	if v, ok := m[key]; ok {
+		if b, ok := v.(bool); ok {
+			return b
+		}
+	}
+	return def
+}
+
+func intSetting(m map[string]any, key string) int {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
+	}
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}

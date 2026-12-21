@@ -1,0 +1,257 @@
+package firewall
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	agentrt "github.com/lite-plus/lite-plus-next/agent/internal/runtime"
+	"github.com/lite-plus/lite-plus-next/shared/apierr"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
+)
+
+// Backend abstracts OS-level firewall application, snapshot scanning, SSH temp sets, and integrity checks.
+type Backend interface {
+	Detect(ctx context.Context) (BackendKind, []string)
+	ScanHostRules(ctx context.Context) ([]wsproto.FirewallRuleSpec, error)
+	ApplyNFT(ctx context.Context, script string) error
+	ExecSSHTemp(ctx context.Context, cmds [][]string) error
+	VerifyIntegrity(ctx context.Context) (bool, error)
+}
+
+// ConnectivityProbe checks whether the Agent can still reach the Panel after a firewall change.
+type ConnectivityProbe func(ctx context.Context) error
+
+// TamperCallback notifies Panel (event.notify: firewall_tampered) when self-heal triggers.
+type TamperCallback func(detail string)
+
+// Config configures the host static firewall Manager.
+type Config struct {
+	Layout          *agentrt.Layout
+	Backend         Backend
+	WatchdogProbe   ConnectivityProbe
+	WatchdogTimeout time.Duration
+	OnTamper        TamperCallback
+	Logger          *slog.Logger
+}
+
+// Manager coordinates host static firewall policies, SSH native-TTL temp sets,
+// 6-second connectivity watchdog auto-rollback, boot file persistence, and tamper self-heal.
+type Manager struct {
+	layout          *agentrt.Layout
+	backend         Backend
+	watchdogProbe   ConnectivityProbe
+	watchdogTimeout time.Duration
+	onTamper        TamperCallback
+	logger          *slog.Logger
+
+	mu           sync.Mutex
+	activePolicy *wsproto.FirewallApplyPayload
+	activeScript string
+}
+
+// NewManager creates a host firewall Manager.
+func NewManager(cfg Config) *Manager {
+	if cfg.Layout == nil {
+		cfg.Layout = agentrt.NewLayout("")
+	}
+	if cfg.Backend == nil {
+		cfg.Backend = NewPlatformBackend()
+	}
+	if cfg.WatchdogTimeout <= 0 {
+		cfg.WatchdogTimeout = WatchdogTimeout
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	m := &Manager{
+		layout:          cfg.Layout,
+		backend:         cfg.Backend,
+		watchdogProbe:   cfg.WatchdogProbe,
+		watchdogTimeout: cfg.WatchdogTimeout,
+		onTamper:        cfg.OnTamper,
+		logger:          cfg.Logger,
+	}
+	m.loadSavedSnapshot()
+	return m
+}
+
+// Snapshot implements firewall.snapshot: detects active backend, conflicting managers, and host rules.
+func (m *Manager) Snapshot(ctx context.Context) (wsproto.FirewallSnapshotResponse, error) {
+	kind, conflicts := m.backend.Detect(ctx)
+	hostRules, err := m.backend.ScanHostRules(ctx)
+	if err != nil {
+		return wsproto.FirewallSnapshotResponse{}, err
+	}
+	return wsproto.FirewallSnapshotResponse{
+		Backend:      string(kind),
+		ConflictMgrs: conflicts,
+		HostRules:    hostRules,
+	}, nil
+}
+
+// Apply implements firewall.apply with conflict checking, boot file persistence,
+// and the mandatory 6-second connectivity watchdog auto-rollback (Spec Section 3.1).
+func (m *Manager) Apply(ctx context.Context, raw wsproto.FirewallApplyPayload) (wsproto.GenericAckResponse, error) {
+	norm, err := ValidateAndNormalizePayload(raw)
+	if err != nil {
+		return wsproto.GenericAckResponse{}, err
+	}
+
+	// Before enabling default_deny, always scan for conflicting ufw/firewalld managers.
+	if norm.DefaultDenyV4 || norm.DefaultDenyV6 {
+		_, conflicts := m.backend.Detect(ctx)
+		if len(conflicts) > 0 {
+			return wsproto.GenericAckResponse{}, apierr.Conflict(apierr.CodeConflict,
+				fmt.Sprintf("cannot enable default_deny while conflicting firewall manager is active: %v", conflicts)).
+				WithSuggestion("Disable ufw/firewalld or adopt existing host rules first")
+		}
+	}
+
+	script := RenderNFTablesScript(norm)
+
+	m.mu.Lock()
+	prevPolicy := m.activePolicy
+	prevScript := m.activeScript
+	m.mu.Unlock()
+
+	if err := m.backend.ApplyNFT(ctx, script); err != nil {
+		return wsproto.GenericAckResponse{}, fmt.Errorf("apply firewall rules: %w", err)
+	}
+
+	// 6-second connectivity watchdog: verify Panel reachability; immediately rollback on failure.
+	if m.watchdogProbe != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, m.watchdogTimeout)
+		probeErr := m.watchdogProbe(probeCtx)
+		cancel()
+		if probeErr != nil {
+			m.logger.Error("firewall watchdog connectivity probe failed, rolling back immediately", "err", probeErr)
+			if prevScript != "" {
+				_ = m.backend.ApplyNFT(context.Background(), prevScript)
+			} else {
+				// Rollback to permissive empty table.
+				_ = m.backend.ApplyNFT(context.Background(), fmt.Sprintf("table inet %s\ndelete table inet %s\n", TableName, TableName))
+			}
+			return wsproto.GenericAckResponse{
+				OK:         false,
+				RolledBack: true,
+				Detail:     fmt.Sprintf("connectivity watchdog failed within %s: %v", m.watchdogTimeout, probeErr),
+			}, nil
+		}
+	}
+
+	// Persist non-root boot file (/opt/lite-plus-agent/firewall-boot.nft) & JSON snapshot.
+	if err := agentrt.AtomicWriteFile(m.layout.FirewallBootPath(), []byte(script), 0o640); err != nil {
+		m.logger.Warn("failed persisting firewall-boot.nft", "err", err)
+	}
+	if snapBytes, err := json.MarshalIndent(norm, "", "  "); err == nil {
+		_ = agentrt.AtomicWriteFile(m.layout.FirewallSnapshotPath(), snapBytes, 0o600)
+	}
+
+	m.mu.Lock()
+	cp := norm
+	m.activePolicy = &cp
+	m.activeScript = script
+	_ = prevPolicy
+	m.mu.Unlock()
+
+	return wsproto.GenericAckResponse{OK: true, Detail: "firewall applied"}, nil
+}
+
+// Adopt applies the new managed ruleset first, and only on success invokes disableHostFn
+// to disable legacy host rules (Spec Section 3.1).
+func (m *Manager) Adopt(ctx context.Context, raw wsproto.FirewallApplyPayload, disableHostFn func(context.Context) error) (wsproto.GenericAckResponse, error) {
+	ack, err := m.Apply(ctx, raw)
+	if err != nil || !ack.OK || ack.RolledBack {
+		return ack, err
+	}
+	if disableHostFn != nil {
+		if err := disableHostFn(ctx); err != nil {
+			return ack, fmt.Errorf("managed rules applied, failed disabling legacy host rules: %w", err)
+		}
+	}
+	return ack, nil
+}
+
+// ApplySSHTemp implements firewall.ssh_temp (open/close with native nftables timeout on @ssh_temp4/@ssh_temp6).
+func (m *Manager) ApplySSHTemp(ctx context.Context, req wsproto.FirewallSSHTempPayload) (wsproto.GenericAckResponse, error) {
+	cmds, err := BuildSSHTempNFTCommands(req)
+	if err != nil {
+		return wsproto.GenericAckResponse{}, apierr.BadRequest(apierr.CodeInvalidArgument, err.Error())
+	}
+	if err := m.backend.ExecSSHTemp(ctx, cmds); err != nil {
+		return wsproto.GenericAckResponse{}, err
+	}
+	return wsproto.GenericAckResponse{
+		OK:     true,
+		Detail: fmt.Sprintf("ssh_temp %s applied (%s)", req.Action, req.Scope),
+	}, nil
+}
+
+// CheckAndHeal verifies whether the managed table is intact; if externally flushed/tampered,
+// it immediately restores the active ruleset and fires the firewall_tampered event callback.
+func (m *Manager) CheckAndHeal(ctx context.Context) bool {
+	m.mu.Lock()
+	script := m.activeScript
+	m.mu.Unlock()
+	if script == "" {
+		return false
+	}
+
+	ok, err := m.backend.VerifyIntegrity(ctx)
+	if err != nil || ok {
+		return false
+	}
+
+	m.logger.Warn("firewall table tampered or flushed externally, self-healing")
+	if err := m.backend.ApplyNFT(ctx, script); err != nil {
+		m.logger.Error("firewall self-heal failed", "err", err)
+		return false
+	}
+	if m.onTamper != nil {
+		m.onTamper("table inet liteplus was altered or flushed externally and has been restored")
+	}
+	return true
+}
+
+// StartSelfHealLoop runs CheckAndHeal every 3 seconds (Spec Section 3.1).
+func (m *Manager) StartSelfHealLoop(ctx context.Context) {
+	ticker := time.NewTicker(TamperCheckEvery)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				m.CheckAndHeal(ctx)
+			}
+		}
+	}()
+}
+
+// Capabilities reports agent firewall capability flags for metrics.system.
+func (m *Manager) Capabilities(ctx context.Context) (supported bool, version int) {
+	kind, _ := m.backend.Detect(ctx)
+	if kind == BackendNFTables || kind == BackendIPTables || kind == BackendNetsh || kind == BackendUFW || kind == BackendFirewalld {
+		return true, 1
+	}
+	return false, 0
+}
+
+func (m *Manager) loadSavedSnapshot() {
+	raw, err := os.ReadFile(m.layout.FirewallSnapshotPath())
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var p wsproto.FirewallApplyPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return
+	}
+	m.activePolicy = &p
+	m.activeScript = RenderNFTablesScript(p)
+}

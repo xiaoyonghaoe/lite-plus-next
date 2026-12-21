@@ -2,6 +2,7 @@ package wsclient
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -30,23 +31,30 @@ type Config struct {
 	BearerToken        string
 	CFAccessClientID   string
 	CFAccessSecret     string
+	InsecureSkipVerify bool
 	ReadTimeout        time.Duration
 	PingInterval       time.Duration
+	PendingUsagePath   string
 	Logger             *slog.Logger
 }
 
 // Handler handles an inbound RPC frame sent by the Panel.
 type Handler func(ctx context.Context, frame wsproto.Frame) (*wsproto.Frame, error)
 
-// Client maintains a persistent multiplexed WSS session with PriorityQueue,
-// 512-slot request_id deduplication ring, and jittered exponential backoff reconnect.
+// Client maintains a persistent multiplexed WSS session with 4-tier PriorityQueue,
+// 512-slot request_id deduplication ring, pending-usage.json persistence/replay,
+// Ping/Pong keepalive (15s/30s), and jittered exponential backoff reconnect.
 type Client struct {
-	cfg      Config
-	queue    *wsproto.PriorityQueue
-	dedup    *wsproto.RequestDedupRing
-	seq      atomic.Uint64
-	mu       sync.RWMutex
-	handlers map[string]Handler
+	cfg       Config
+	queue     *wsproto.PriorityQueue
+	dedup     *wsproto.RequestDedupRing
+	pending   *PendingUsageStore
+	seq       atomic.Uint64
+	connected atomic.Bool
+
+	mu        sync.RWMutex
+	handlers  map[string]Handler
+	onConnect []func(context.Context)
 }
 
 // New constructs a new Agent WSS Client wired to shared/wsproto contracts.
@@ -60,12 +68,42 @@ func New(cfg Config) *Client {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Client{
+
+	pending, err := NewPendingUsageStore(cfg.PendingUsagePath)
+	if err != nil {
+		cfg.Logger.Warn("failed loading pending-usage.json, starting empty", "path", cfg.PendingUsagePath, "err", err)
+		pending, _ = NewPendingUsageStore("")
+		pending.path = cfg.PendingUsagePath
+	}
+
+	c := &Client{
 		cfg:      cfg,
 		queue:    wsproto.NewPriorityQueue(256),
 		dedup:    wsproto.NewRequestDedupRing(wsproto.DefaultDedupRingSize),
+		pending:  pending,
 		handlers: make(map[string]Handler),
 	}
+
+	// Register built-in metrics.usage.ack handler to prune acknowledged usage batches.
+	c.RegisterHandler(wsproto.TypeMetricsUsageAck, c.handleUsageAck)
+	return c
+}
+
+// PendingUsage returns the underlying PendingUsageStore.
+func (c *Client) PendingUsage() *PendingUsageStore {
+	return c.pending
+}
+
+// IsConnected reports whether the WSS transport is currently active.
+func (c *Client) IsConnected() bool {
+	return c.connected.Load()
+}
+
+// OnConnect registers a callback invoked every time a WSS session is established.
+func (c *Client) OnConnect(fn func(context.Context)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onConnect = append(c.onConnect, fn)
 }
 
 // RegisterHandler attaches an RPC handler for a wsproto frame type.
@@ -73,6 +111,11 @@ func (c *Client) RegisterHandler(frameType string, fn Handler) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.handlers[frameType] = fn
+}
+
+// NextSeq allocates the next monotonic outbound sequence number.
+func (c *Client) NextSeq() uint64 {
+	return c.seq.Add(1)
 }
 
 // Enqueue schedules an outbound frame through the 4-tier PriorityQueue.
@@ -84,6 +127,57 @@ func (c *Client) Enqueue(frameType string, payload any) error {
 	return c.queue.Push(f)
 }
 
+// EnqueueWithPriority schedules an outbound frame at an explicit priority tier.
+func (c *Client) EnqueueWithPriority(frameType string, payload any, prio wsproto.Priority) error {
+	f, err := wsproto.NewFrame(frameType, "", c.seq.Add(1), payload)
+	if err != nil {
+		return err
+	}
+	return c.queue.PushWithPriority(f, prio)
+}
+
+// EnqueueUsage persists the batch to pending-usage.json and enqueues a metrics.usage frame.
+func (c *Client) EnqueueUsage(batch wsproto.UsageMetricsPayload) error {
+	if err := c.pending.Add(batch); err != nil {
+		return err
+	}
+	return c.Enqueue(wsproto.TypeMetricsUsage, batch)
+}
+
+// ReplayPendingUsage re-enqueues all unacknowledged batches from pending-usage.json.
+func (c *Client) ReplayPendingUsage() int {
+	batches := c.pending.List()
+	replayed := 0
+	for _, b := range batches {
+		if err := c.Enqueue(wsproto.TypeMetricsUsage, b); err == nil {
+			replayed++
+		}
+	}
+	return replayed
+}
+
+// SendEvent emits a high-visibility event.notify message to the Panel.
+func (c *Client) SendEvent(kind, message string, meta map[string]any) error {
+	return c.Enqueue(wsproto.TypeEventNotify, wsproto.EventNotifyPayload{
+		Kind:    kind,
+		Message: message,
+		Meta:    meta,
+	})
+}
+
+func (c *Client) handleUsageAck(_ context.Context, frame wsproto.Frame) (*wsproto.Frame, error) {
+	var ack wsproto.UsageAckPayload
+	if err := frame.DecodePayload(&ack); err != nil {
+		return nil, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid metrics.usage.ack payload")
+	}
+	if ack.OK && ack.BatchID != "" {
+		if _, err := c.pending.Ack(ack.BatchID); err != nil {
+			c.cfg.Logger.Warn("failed persisting usage ack", "batch_id", ack.BatchID, "err", err)
+		}
+	}
+	return nil, nil
+}
+
 // Run connects and stays connected until ctx is cancelled.
 func (c *Client) Run(ctx context.Context) error {
 	attempt := 0
@@ -93,10 +187,14 @@ func (c *Client) Run(ctx context.Context) error {
 			return err
 		}
 
-		err := c.dialAndServe(ctx)
+		connectedAt := time.Now()
+		wasConnected, err := c.dialAndServe(ctx)
 		if ctx.Err() != nil {
 			c.queue.Close()
 			return ctx.Err()
+		}
+		if wasConnected && time.Since(connectedAt) >= 5*time.Second {
+			attempt = 0
 		}
 
 		delay := BackoffWithJitter(attempt)
@@ -127,7 +225,7 @@ func BackoffWithJitter(attempt int) time.Duration {
 	return time.Duration(base * factor)
 }
 
-func (c *Client) dialAndServe(ctx context.Context) error {
+func (c *Client) dialAndServe(ctx context.Context) (bool, error) {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.cfg.BearerToken)
 	if c.cfg.CFAccessClientID != "" && c.cfg.CFAccessSecret != "" {
@@ -135,21 +233,72 @@ func (c *Client) dialAndServe(ctx context.Context) error {
 		headers.Set("CF-Access-Client-Secret", c.cfg.CFAccessSecret)
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dialCtx, c.cfg.Endpoint, &websocket.DialOptions{
+	opts := &websocket.DialOptions{
 		HTTPHeader: headers,
-	})
+	}
+	if c.cfg.InsecureSkipVerify {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		opts.HTTPClient = &http.Client{Transport: tr}
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, c.cfg.Endpoint, opts)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("dial %s: %w", c.cfg.Endpoint, err)
+		return false, fmt.Errorf("dial %s: %w", c.cfg.Endpoint, err)
 	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "closing") }()
+	// Allow generous message size for full config / cert / decoy snapshots (8 MiB).
+	conn.SetReadLimit(8 * 1024 * 1024)
+	defer func() {
+		c.connected.Store(false)
+		_ = conn.Close(websocket.StatusNormalClosure, "closing")
+	}()
 
+	c.connected.Store(true)
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
 
+	// Replay any unacknowledged usage batches immediately upon connect/reconnect.
+	if n := c.ReplayPendingUsage(); n > 0 {
+		c.cfg.Logger.Info("replaying unacknowledged usage batches", "count", n)
+	}
+
+	c.mu.RLock()
+	hooks := make([]func(context.Context), len(c.onConnect))
+	copy(hooks, c.onConnect)
+	c.mu.RUnlock()
+	for _, fn := range hooks {
+		go fn(connCtx)
+	}
+
 	go c.writeLoop(connCtx, connCancel, conn)
-	return c.readLoop(connCtx, conn)
+	go c.pingLoop(connCtx, connCancel, conn)
+	return true, c.readLoop(connCtx, conn)
+}
+
+func (c *Client) pingLoop(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn) {
+	ticker := time.NewTicker(c.cfg.PingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pingTimeout := c.cfg.ReadTimeout / 2
+			if pingTimeout <= 0 || pingTimeout > 10*time.Second {
+				pingTimeout = 10 * time.Second
+			}
+			pCtx, pCancel := context.WithTimeout(ctx, pingTimeout)
+			err := conn.Ping(pCtx)
+			pCancel()
+			if err != nil {
+				c.cfg.Logger.Warn("agent wss ping failed", "err", err)
+				cancel()
+				return
+			}
+		}
+	}
 }
 
 func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {

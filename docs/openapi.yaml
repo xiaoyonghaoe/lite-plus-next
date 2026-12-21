@@ -1,0 +1,868 @@
+openapi: 3.0.3
+info:
+  title: Lite-Plus Next Control Plane API
+  version: 2.0.0-m1
+  description: >
+    Locked Milestone 1 REST API contracts and Milestone 2-7 route prefix reservations
+    for Lite-Plus Next (Go CGO_ENABLED=0 Panel + React 19 SPA + lite-ctl CLI + MCP).
+servers:
+  - url: /
+    description: Panel HTTP origin
+tags:
+  - name: Health
+  - name: Install
+  - name: Auth
+  - name: Tokens
+  - name: Audit
+  - name: LockedPrefixes
+paths:
+  /api/v1/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Panel health & install state
+      responses:
+        "200":
+          description: Healthy panel status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/v1/install/status:
+    get:
+      tags: [Install]
+      operationId: getInstallStatus
+      summary: Check whether initial administrator has been created
+      responses:
+        "200":
+          description: Install status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallStatusResponse"
+
+  /api/v1/install/setup:
+    post:
+      tags: [Install]
+      operationId: postInstallSetup
+      summary: Create sole initial administrator account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallSetupRequest"
+      responses:
+        "201":
+          description: Initial admin created and session cookie issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallSetupResponse"
+        "400":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "409":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: postAuthLogin
+      summary: Authenticate with admin username and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Direct session issued or TOTP challenge requested
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "429":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/login/totp:
+    post:
+      tags: [Auth]
+      operationId: postAuthLoginTotp
+      summary: Complete two-step login with 6-digit TOTP code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginTOTPRequest"
+      responses:
+        "200":
+          description: Authenticated session issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "429":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: postAuthLogout
+      summary: Destroy current admin session and clear HttpOnly cookie
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      operationId: getAuthMe
+      summary: Get current authenticated admin or scoped token principal
+      responses:
+        "200":
+          description: Current principal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/session/touch:
+    post:
+      tags: [Auth]
+      operationId: postAuthSessionTouch
+      summary: Slide idle session expiration forward
+      responses:
+        "200":
+          description: Updated session expiry timestamps
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionTouchResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/totp/setup:
+    post:
+      tags: [Auth]
+      operationId: postAuthTotpSetup
+      summary: Begin TOTP 2FA enrollment (session-only)
+      responses:
+        "200":
+          description: TOTP secret and otpauth URI
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TOTPSetupResult"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/totp/confirm:
+    post:
+      tags: [Auth]
+      operationId: postAuthTotpConfirm
+      summary: Confirm and enable TOTP 2FA with initial 6-digit code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TOTPCodeRequest"
+      responses:
+        "200":
+          description: TOTP enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/totp/disable:
+    post:
+      tags: [Auth]
+      operationId: postAuthTotpDisable
+      summary: Disable TOTP 2FA (requires session + recent step-up)
+      responses:
+        "200":
+          description: TOTP disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/step-up/totp:
+    post:
+      tags: [Auth]
+      operationId: postAuthStepUpTotp
+      summary: Verify TOTP to satisfy step-up check for sensitive actions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TOTPCodeRequest"
+      responses:
+        "200":
+          description: Step-up recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StepUpResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/passkey/login/begin:
+    post:
+      tags: [Auth]
+      operationId: postPasskeyLoginBegin
+      summary: Begin passwordless discoverable WebAuthn Passkey login
+      responses:
+        "200":
+          description: WebAuthn challenge and credential request options
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyChallengeResponse"
+        "429":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/passkey/login/finish:
+    post:
+      tags: [Auth]
+      operationId: postPasskeyLoginFinish
+      summary: Complete discoverable WebAuthn Passkey login
+      parameters:
+        - name: challenge_id
+          in: query
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Authenticated session issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/auth/passkeys:
+    get:
+      tags: [Auth]
+      operationId: listPasskeys
+      summary: List registered Passkey devices (session-only)
+      responses:
+        "200":
+          description: Passkey device list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyListResponse"
+
+  /api/v1/auth/passkeys/register/begin:
+    post:
+      tags: [Auth]
+      operationId: postPasskeyRegisterBegin
+      summary: Begin registering a new Passkey device
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: WebAuthn registration options
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyChallengeResponse"
+
+  /api/v1/auth/passkeys/register/finish:
+    post:
+      tags: [Auth]
+      operationId: postPasskeyRegisterFinish
+      summary: Finish registering a new Passkey device
+      parameters:
+        - name: challenge_id
+          in: query
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "201":
+          description: Registered Passkey summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeySummary"
+
+  /api/v1/auth/passkeys/{id}:
+    patch:
+      tags: [Auth]
+      operationId: patchPasskey
+      summary: Rename a registered Passkey device
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: Renamed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+    delete:
+      tags: [Auth]
+      operationId: deletePasskey
+      summary: Delete a Passkey device (enforces last-login-method anti-lockout)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "409":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/tokens:
+    get:
+      tags: [Tokens]
+      operationId: listApiTokens
+      summary: List scoped AI and Site API tokens (session-only)
+      responses:
+        "200":
+          description: Token summaries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APITokenListResponse"
+    post:
+      tags: [Tokens]
+      operationId: createApiToken
+      summary: Create a scoped AI or Site API token (plaintext returned once)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTokenRequest"
+      responses:
+        "201":
+          description: Created token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateTokenResult"
+
+  /api/v1/tokens/{id}:
+    delete:
+      tags: [Tokens]
+      operationId: revokeApiToken
+      summary: Revoke an API token immediately
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+
+  /api/v1/audit-logs:
+    get:
+      tags: [Audit]
+      operationId: listAuditLogs
+      summary: Query structured UTC audit logs
+      parameters:
+        - name: actor_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/ActorType"
+        - name: action
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [ok, denied, error]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Paginated audit entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogListResponse"
+
+components:
+  responses:
+    ApiErrorResponse:
+      description: Self-explanatory structured error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+
+  schemas:
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        field:
+          type: string
+        message:
+          type: string
+        suggestion:
+          type: string
+        allowed_values:
+          type: array
+          items:
+            type: string
+
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+
+    HealthResponse:
+      type: object
+      required: [status, version, installed, online_nodes, server_time]
+      properties:
+        status:
+          type: string
+        version:
+          type: string
+        installed:
+          type: boolean
+        online_nodes:
+          type: integer
+        server_time:
+          type: string
+          format: date-time
+
+    InstallStatusResponse:
+      type: object
+      required: [installed]
+      properties:
+        installed:
+          type: boolean
+
+    InstallSetupRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 64
+        password:
+          type: string
+          minLength: 8
+
+    InstallSetupResponse:
+      type: object
+      required: [admin]
+      properties:
+        admin:
+          $ref: "#/components/schemas/AdminInfo"
+
+    AdminInfo:
+      type: object
+      required: [id, username, password_enabled, totp_enabled, passkey_count]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        password_enabled:
+          type: boolean
+        totp_enabled:
+          type: boolean
+        passkey_count:
+          type: integer
+
+    SessionInfo:
+      type: object
+      required: [id, admin_id, username, created_at, last_seen_at, expires_at, idle_expires_at]
+      properties:
+        id:
+          type: string
+        admin_id:
+          type: string
+        username:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        idle_expires_at:
+          type: string
+          format: date-time
+        step_up_verified_at:
+          type: string
+          format: date-time
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+
+    LoginTOTPRequest:
+      type: object
+      required: [challenge_token, code]
+      properties:
+        challenge_token:
+          type: string
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+
+    LoginResult:
+      type: object
+      required: [requires_totp]
+      properties:
+        requires_totp:
+          type: boolean
+        challenge_token:
+          type: string
+        session:
+          $ref: "#/components/schemas/SessionInfo"
+        admin:
+          $ref: "#/components/schemas/AdminInfo"
+
+    MeResponse:
+      type: object
+      required: [auth_method, scope]
+      properties:
+        auth_method:
+          type: string
+          enum: [session, token]
+        scope:
+          $ref: "#/components/schemas/AuthScope"
+        admin:
+          $ref: "#/components/schemas/AdminInfo"
+        token_id:
+          type: string
+        token_name:
+          type: string
+        step_up_verified_at:
+          type: string
+          format: date-time
+
+    SessionTouchResponse:
+      type: object
+      required: [ok, expires_at, idle_expires_at]
+      properties:
+        ok:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+        idle_expires_at:
+          type: string
+          format: date-time
+
+    TOTPSetupResult:
+      type: object
+      required: [secret, otpauth_url, issuer, account]
+      properties:
+        secret:
+          type: string
+        otpauth_url:
+          type: string
+        issuer:
+          type: string
+        account:
+          type: string
+
+    TOTPCodeRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+
+    StepUpResponse:
+      type: object
+      required: [ok, step_up_verified_at]
+      properties:
+        ok:
+          type: boolean
+        step_up_verified_at:
+          type: string
+          format: date-time
+
+    PasskeyChallengeResponse:
+      type: object
+      required: [challenge_id, options]
+      properties:
+        challenge_id:
+          type: string
+        options:
+          type: object
+          additionalProperties: true
+
+    PasskeySummary:
+      type: object
+      required: [id, name, credential_id, created_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        credential_id:
+          type: string
+        last_used_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    PasskeyListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PasskeySummary"
+
+    AuthScope:
+      type: string
+      enum: [session, ai:read, ai:operate, ai:admin, site:api]
+
+    CreatableTokenScope:
+      type: string
+      enum: [ai:read, ai:operate, ai:admin, site:api]
+
+    APITokenSummary:
+      type: object
+      required: [id, name, prefix, scope, created_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        prefix:
+          type: string
+        scope:
+          $ref: "#/components/schemas/CreatableTokenScope"
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    APITokenListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/APITokenSummary"
+
+    CreateTokenRequest:
+      type: object
+      required: [name, scope]
+      properties:
+        name:
+          type: string
+        scope:
+          $ref: "#/components/schemas/CreatableTokenScope"
+        expires_at:
+          type: string
+          format: date-time
+
+    CreateTokenResult:
+      type: object
+      required: [token, summary]
+      properties:
+        token:
+          type: string
+        summary:
+          $ref: "#/components/schemas/APITokenSummary"
+
+    ActorType:
+      type: string
+      enum: [admin, ai, system, cf_edge]
+
+    AuditLogEntry:
+      type: object
+      required: [id, actor_type, actor_id, action, status, detail, created_at]
+      properties:
+        id:
+          type: integer
+        actor_type:
+          $ref: "#/components/schemas/ActorType"
+        actor_id:
+          type: string
+        token_id:
+          type: string
+        client_name:
+          type: string
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        ip:
+          type: string
+        status:
+          type: string
+          enum: [ok, denied, error]
+        detail:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+
+    AuditLogListResponse:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLogEntry"
+        total:
+          type: integer
+
+    # Locked Core Enums for Milestones 2-7 (Zero Legacy Concepts)
+    ProxyProtocol:
+      type: string
+      enum: [vless, vmess, trojan, shadowsocks, hysteria2, tuic, anytls, http, socks]
+
+    ProxyCore:
+      type: string
+      enum: [xray, sing-box]
+
+    AddressStack:
+      type: string
+      enum: [ipv4, ipv6, dual]
+
+    BillingRecordType:
+      type: string
+      enum: [renewal, ip_change, traffic_reset, one_time]
+
+    TelegramNotifyEvent:
+      type: string
+      enum: [login, node_online_offline, renewal_expiry, return_route]
+
+    SilenceMode:
+      type: string
+      enum: ["off", "24h", "3d", "7d", "forever"]
+
+    LockedRoutePrefix:
+      type: string
+      enum:
+        - /api/v1/servers
+        - /api/v1/inbounds
+        - /api/v1/outbounds
+        - /api/v1/routes
+        - /api/v1/geodata
+        - /api/v1/decoys
+        - /api/v1/certs
+        - /api/v1/users
+        - /api/v1/stats
+        - /api/v1/monitor
+        - /api/v1/notify
+        - /api/v1/billing
+        - /api/v1/firewall
+        - /api/v1/protection
+        - /api/v1/cf
+        - /api/v1/ai

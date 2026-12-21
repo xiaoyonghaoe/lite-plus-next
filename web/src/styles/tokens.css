@@ -1,0 +1,36 @@
+/* Locked 15 Theme CSS Variables (Light Default + .dark Mode) */
+:root {
+  --background: #f4f6f9;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-border: #e5e9f2;
+  --content: #f8fafc;
+  --sidebar: #ffffff;
+  --border: #dde3ee;
+  --muted-foreground: #64748b;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --primary-soft: rgba(37, 99, 235, 0.12);
+  --success: #16a34a;
+  --warning: #d97706;
+  --error: #dc2626;
+  --code-foreground: #1e293b;
+}
+
+.dark {
+  --background: #0b1120;
+  --foreground: #f1f5f9;
+  --card: #111a2e;
+  --card-border: #1e2a45;
+  --content: #0f172a;
+  --sidebar: #0e1629;
+  --border: #24324f;
+  --muted-foreground: #94a3b8;
+  --primary: #3b82f6;
+  --primary-foreground: #ffffff;
+  --primary-soft: rgba(59, 130, 246, 0.16);
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --error: #ef4444;
+  --code-foreground: #e2e8f0;
+}

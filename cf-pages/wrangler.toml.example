@@ -1,0 +1,14 @@
+name = "lite-plus-next-edge"
+compatibility_date = "2024-12-01"
+pages_build_output_dir = "./public"
+
+# Isolated Public KV Namespace (subscriptions + sanitized public probe wall)
+[[kv_namespaces]]
+binding = "PUBLIC_KV"
+id = "REPLACE_WITH_PUBLIC_KV_NAMESPACE_ID"
+
+# Strictly Isolated Secret KV Namespace (probe_admin_uuid + ssh:totp_secret + ssh:cmd_queue)
+# NEVER bind this namespace to any public read-only endpoint!
+[[kv_namespaces]]
+binding = "SSH_SECRET_KV"
+id = "REPLACE_WITH_SSH_SECRET_KV_NAMESPACE_ID"

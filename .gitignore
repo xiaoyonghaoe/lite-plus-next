@@ -1,0 +1,34 @@
+# Go build artifacts and coverage
+/bin/
+*.exe
+*.out
+coverage.*
+
+# SQLite databases and WAL/SHM files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+/data/
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+master.key
+
+# Node / Frontend / CF Pages
+node_modules/
+web/dist/
+web/.vite/
+cf-pages/.wrangler/
+cf-pages/dist/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

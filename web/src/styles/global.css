@@ -1,0 +1,181 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Locked Pill / Badge Styles — never split across lines */
+.pill-primary {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+}
+.pill-success {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success) 28%, transparent);
+}
+.pill-warning {
+  background: color-mix(in srgb, var(--warning) 15%, transparent);
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+}
+.pill-error {
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+  color: var(--error);
+  border: 1px solid color-mix(in srgb, var(--error) 28%, transparent);
+}
+.pill-muted {
+  background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+}
+.pill-primary,
+.pill-success,
+.pill-warning,
+.pill-error,
+.pill-muted {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.35;
+}
+
+.soft-primary-box {
+  background: color-mix(in srgb, var(--primary) 7%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+}
+.soft-success-box {
+  background: color-mix(in srgb, var(--success) 8%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--success) 28%, var(--border));
+}
+.soft-warning-box {
+  background: color-mix(in srgb, var(--warning) 9%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+}
+
+.nav-active {
+  background: color-mix(in srgb, var(--primary) 13%, transparent);
+  color: var(--primary);
+  font-weight: 600;
+}
+.nav-item:hover:not(.nav-active) {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+
+.modal-backdrop {
+  background: color-mix(in srgb, var(--background) 62%, rgba(0, 0, 0, 0.55));
+  backdrop-filter: blur(4px);
+}
+
+.switch-track {
+  width: 38px;
+  height: 22px;
+  border-radius: 9999px;
+  transition: background 0.18s;
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--card);
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  transition: transform 0.18s;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+.switch-on {
+  background: var(--primary);
+}
+.switch-off {
+  background: color-mix(in srgb, var(--muted-foreground) 35%, var(--border));
+}
+.switch-on .switch-thumb {
+  transform: translateX(16px);
+}
+
+.cf-hero-card {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--primary) 10%, var(--card)) 0%,
+    var(--card) 52%,
+    color-mix(in srgb, var(--success) 8%, var(--card)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--border));
+}
+.cf-card-hover {
+  box-shadow: 0 4px 18px -4px color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.cf-card-hover:hover {
+  border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
+  box-shadow: 0 10px 30px -4px color-mix(in srgb, var(--primary) 22%, transparent);
+  transform: translateY(-2px);
+}
+
+/* Rock-solid Fixed-Height Modal Tiers (zero vertical jump on tab / protocol switches) */
+.modal-lg {
+  width: 100%;
+  max-width: 48rem;
+  height: min(690px, 88vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal-md {
+  width: 100%;
+  max-width: 42rem;
+  height: min(560px, 84vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal-sm {
+  width: 100%;
+  max-width: 31rem;
+  height: min(500px, 82vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Global Table & Form Polish */
+table thead tr {
+  background: color-mix(in srgb, var(--content) 78%, var(--card));
+}
+table thead th {
+  white-space: nowrap;
+}
+input:not([type='checkbox']):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+select:disabled,
+input:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+button {
+  cursor: pointer;
+}
+.scrollbar-thin::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}

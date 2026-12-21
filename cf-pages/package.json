@@ -1,0 +1,13 @@
+{
+  "name": "lite-plus-next-cf-pages",
+  "private": true,
+  "version": "2.0.0-m1",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20241218.0",
+    "typescript": "^5.7.2"
+  }
+}

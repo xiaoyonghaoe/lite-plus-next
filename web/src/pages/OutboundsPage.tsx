@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import {
   useDeleteOutboundMutation,
   useInbounds,
+  useOutboundFromInboundMutation,
   useOutbounds,
+  useParseOutboundUriMutation,
   useProbeOutboundMutation,
   useServers,
   useUpsertOutboundMutation,
@@ -72,44 +74,16 @@ function formatProtocolCore(o: OutboundItem): { proto: string; core: string } {
   return { proto: protoMap[o.protocol] ?? o.protocol.toUpperCase(), core };
 }
 
-function parseShareUri(raw: string): Partial<OutboundDraft> | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const u = new URL(trimmed);
-    const scheme = u.protocol.replace(':', '').toLowerCase();
-    const protoMap: Record<string, ProxyProtocol | 'freedom'> = {
-      vless: 'vless',
-      vmess: 'vmess',
-      trojan: 'trojan',
-      ss: 'shadowsocks',
-      shadowsocks: 'shadowsocks',
-      hysteria2: 'hysteria2',
-      hy2: 'hysteria2',
-      tuic: 'tuic',
-      anytls: 'anytls',
-      http: 'http',
-      socks: 'socks',
-      socks5: 'socks',
-    };
-    const protocol = protoMap[scheme];
-    if (!protocol) return null;
-    const tag = u.hash ? decodeURIComponent(u.hash.slice(1)) : u.hostname;
-    const securityParam = u.searchParams.get('security') ?? '';
-    const transportParam = u.searchParams.get('type') ?? 'tcp';
-    return {
-      protocol,
-      tag: tag || u.hostname,
-      address: u.hostname,
-      port: Number(u.port) || 443,
-      password_or_uuid: decodeURIComponent(u.username || u.password || ''),
-      sni: u.searchParams.get('sni') ?? '',
-      security: securityParam || (protocol === 'anytls' || protocol === 'hysteria2' ? 'tls' : 'none'),
-      transport: transportParam,
-    };
-  } catch {
-    return null;
+function buildOutboundSecrets(
+  protocol: OutboundDraft['protocol'],
+  cred: string,
+): Record<string, string> | undefined {
+  const clean = cred.trim();
+  if (!clean || protocol === 'freedom') return undefined;
+  if (protocol === 'vless' || protocol === 'vmess') {
+    return { uuid: clean };
   }
+  return { password: clean };
 }
 
 export function OutboundsPage() {
@@ -119,6 +93,8 @@ export function OutboundsPage() {
   const upsertMutation = useUpsertOutboundMutation();
   const deleteMutation = useDeleteOutboundMutation();
   const probeMutation = useProbeOutboundMutation();
+  const parseUriMutation = useParseOutboundUriMutation();
+  const fromInboundMutation = useOutboundFromInboundMutation();
 
   const [editOpen, setEditOpen] = useState(false);
   const [modalTab, setModalTab] = useState<OutboundModalTab>('basic');
@@ -178,35 +154,63 @@ export function OutboundsPage() {
     setEditOpen(true);
   };
 
-  const handleImportInbound = (inboundId: string) => {
-    const inb = inbounds.find((i) => i.id === inboundId);
-    if (!inb) return;
-    const srv = servers.find((s) => s.uuid === inb.node_uuid);
-    setDraft((prev) => ({
-      ...prev,
-      source_inbound_id: inboundId,
-      tag: prev.tag || inb.name,
-      protocol: inb.protocol,
-      address: inb.public_host || srv?.ipv4 || inb.listen,
-      port: inb.public_port || inb.port,
-      transport: inb.transport || 'tcp',
-      security: inb.security || 'none',
-      sni: inb.settings.reality_sni || inb.settings.tls_domain || prev.sni,
-    }));
-    setImportHint(`✓ 已从入站「${inb.name}」一键填充协议、目标地址与安全参数`);
-  };
-
-  const handleParseUri = () => {
-    const parsed = parseShareUri(shareUri);
-    if (!parsed) {
-      setErrorState(
-        new Error('无法解析分享链接，请检查格式（如 vless://、trojan://、ss://、anytls://）'),
-      );
+  const handleImportInbound = async (inboundId: string) => {
+    if (!inboundId) {
+      setDraft((prev) => ({ ...prev, source_inbound_id: '' }));
       return;
     }
     setErrorState(null);
-    setDraft((prev) => ({ ...prev, ...parsed }));
-    setImportHint(`✓ 已从分享链接解析 ${parsed.protocol?.toUpperCase()} (${parsed.address}:${parsed.port})`);
+    try {
+      const parsed = await fromInboundMutation.mutateAsync(inboundId);
+      const settings = parsed.settings ?? {};
+      const secrets = parsed.secrets ?? {};
+      setDraft((prev) => ({
+        ...prev,
+        source_inbound_id: inboundId,
+        tag: prev.tag || parsed.tag || '',
+        protocol: parsed.protocol ?? prev.protocol,
+        address: parsed.address ?? prev.address,
+        port: parsed.port ?? prev.port,
+        password_or_uuid: String(secrets['password'] ?? secrets['uuid'] ?? prev.password_or_uuid),
+        ss_method: String(settings['method'] ?? settings['ss_method'] ?? prev.ss_method),
+        transport: String(settings['transport'] ?? prev.transport),
+        security: String(settings['security'] ?? prev.security),
+        sni: String(settings['sni'] ?? prev.sni),
+      }));
+      setImportHint(
+        `✓ 已由服务端从入站「${parsed.tag || inboundId}」填充协议、地址与安全参数`,
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleParseUri = async () => {
+    const trimmed = shareUri.trim();
+    if (!trimmed) return;
+    setErrorState(null);
+    try {
+      const parsed = await parseUriMutation.mutateAsync(trimmed);
+      const settings = parsed.settings ?? {};
+      const secrets = parsed.secrets ?? {};
+      setDraft((prev) => ({
+        ...prev,
+        tag: parsed.tag || prev.tag,
+        protocol: parsed.protocol ?? prev.protocol,
+        address: parsed.address ?? prev.address,
+        port: parsed.port ?? prev.port,
+        password_or_uuid: String(secrets['password'] ?? secrets['uuid'] ?? prev.password_or_uuid),
+        ss_method: String(settings['method'] ?? prev.ss_method),
+        transport: String(settings['transport'] ?? prev.transport),
+        security: String(settings['security'] ?? prev.security),
+        sni: String(settings['sni'] ?? prev.sni),
+      }));
+      setImportHint(
+        `✓ 服务端已解析分享链接 ${String(parsed.protocol ?? '').toUpperCase()} (${parsed.address}:${parsed.port})`,
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
   };
 
   const toggleNode = (uuid: string) => {
@@ -238,6 +242,7 @@ export function OutboundsPage() {
   };
 
   const handleProbeBeforeSave = () => {
+    const secrets = buildOutboundSecrets(draft.protocol, draft.password_or_uuid);
     void runProbe(`保存前预检 · ${draft.tag || draft.address}`, {
       node_uuids: draft.node_uuids,
       spec: {
@@ -245,8 +250,8 @@ export function OutboundsPage() {
         protocol: draft.protocol,
         address: draft.address.trim(),
         port: draft.port,
+        secrets,
         settings: {
-          password: draft.password_or_uuid,
           method: draft.ss_method,
           domain_strategy: draft.domain_strategy,
           transport: draft.transport,
@@ -266,6 +271,7 @@ export function OutboundsPage() {
     }
     setErrorState(null);
     setNotice(null);
+    const secrets = buildOutboundSecrets(draft.protocol, draft.password_or_uuid);
     try {
       await upsertMutation.mutateAsync({
         id: draft.id,
@@ -276,8 +282,8 @@ export function OutboundsPage() {
         source_inbound_id: draft.source_inbound_id || null,
         node_uuids: draft.node_uuids,
         enabled: draft.enabled,
+        ...(secrets ? { secrets } : {}),
         settings: {
-          password: draft.password_or_uuid,
           method: draft.ss_method,
           domain_strategy: draft.domain_strategy,
           transport: draft.transport,
@@ -430,7 +436,10 @@ export function OutboundsPage() {
                           type="button"
                           onClick={() => {
                             if (window.confirm(`确认删除出站「${o.tag}」？`)) {
-                              deleteMutation.mutate(o.id);
+                              deleteMutation.mutate(o.id, {
+                                onSuccess: () => setNotice(`出站「${o.tag}」已删除`),
+                                onError: (err) => setErrorState(err),
+                              });
                             }
                           }}
                           className="px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
@@ -517,7 +526,8 @@ export function OutboundsPage() {
           <div className="flex flex-col sm:flex-row gap-2">
             <select
               value={draft.source_inbound_id}
-              onChange={(e) => handleImportInbound(e.target.value)}
+              disabled={fromInboundMutation.isPending}
+              onChange={(e) => void handleImportInbound(e.target.value)}
               className="sm:w-1/2 px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="">从已有入站一键填充...</option>
@@ -537,10 +547,11 @@ export function OutboundsPage() {
               />
               <button
                 type="button"
-                onClick={handleParseUri}
-                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+                disabled={parseUriMutation.isPending || !shareUri.trim()}
+                onClick={() => void handleParseUri()}
+                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
               >
-                解析
+                {parseUriMutation.isPending ? '解析中...' : '解析'}
               </button>
             </div>
           </div>
@@ -607,9 +618,10 @@ export function OutboundsPage() {
                       {draft.protocol === 'shadowsocks' ? 'SS 密钥 (Password)' : '加密 / UUID / 密码'}
                     </span>
                     <input
-                      type="text"
+                      type="password"
                       value={draft.password_or_uuid}
                       onChange={(e) => setDraft({ ...draft, password_or_uuid: e.target.value })}
+                      placeholder={draft.id ? '留空保持当前加密密钥不变' : '写入加密 secrets'}
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                     />
                   </label>
@@ -763,7 +775,7 @@ export function OutboundsPage() {
         }
       >
         <div className="space-y-4">
-          <label className="flex items-center gap-2">
+          <div className="flex items-center gap-2">
             <span className="text-[var(--muted-foreground)] shrink-0">测速目标 URL</span>
             <input
               type="text"
@@ -771,7 +783,17 @@ export function OutboundsPage() {
               onChange={(e) => setProbeUrl(e.target.value)}
               className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
-          </label>
+            {lastProbePayload && (
+              <button
+                type="button"
+                disabled={probeMutation.isPending}
+                onClick={() => void runProbe(probeTitle, lastProbePayload)}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+              >
+                {probeMutation.isPending ? '测速中...' : '重新测速'}
+              </button>
+            )}
+          </div>
 
           {/* 3-Card Summary Strip (probeModalSummary) */}
           <div className="grid grid-cols-3 gap-2.5 text-center">

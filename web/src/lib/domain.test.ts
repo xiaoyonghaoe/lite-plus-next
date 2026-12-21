@@ -14,6 +14,7 @@ import {
   validateVirtualInboundName,
 } from './inboundRules';
 import { BUILTIN_GEO_RULES, checkCrossCoreRouteConflict } from './routeRules';
+import { generateQrMatrix } from './qrcode';
 import { ALL_ZSTATIC_TARGETS, searchZstaticTargets, ZSTATIC_PROVINCES } from './zstaticcdn';
 
 describe('Billing micro-units, end-of-month clamping, and PricePerTBCNY', () => {
@@ -251,5 +252,25 @@ describe('zstaticcdn.com 31-province × 3-carrier search', () => {
 
     const v6 = searchZstaticTargets('上海联通 v6');
     expect(v6[0]?.target).toBe('sh-cu-v6.ip.zstaticcdn.com:80');
+  });
+});
+
+describe('Pure-TS QR code matrix generator for TOTP otpauth URIs', () => {
+  it('generates valid square QR matrices with finder, timing, and dark modules', () => {
+    const uri = 'otpauth://totp/Lite-Plus-Next:admin?secret=JBSWY3DPEHPK3PXP&issuer=Lite-Plus-Next';
+    const matrix = generateQrMatrix(uri);
+    const n = matrix.length;
+    expect(n).toBeGreaterThanOrEqual(21);
+    expect((n - 17) % 4).toBe(0);
+    expect(matrix.every((row) => row.length === n)).toBe(true);
+    // Top-left finder center (3x3 dark block at [2..4][2..4])
+    expect(matrix[0]?.[0]).toBe(true);
+    expect(matrix[3]?.[3]).toBe(true);
+    expect(matrix[1]?.[1]).toBe(false);
+    // Top-right & bottom-left finder corners
+    expect(matrix[0]?.[n - 1]).toBe(true);
+    expect(matrix[n - 1]?.[0]).toBe(true);
+    // Mandatory dark module at (size - 8, 8)
+    expect(matrix[n - 8]?.[8]).toBe(true);
   });
 });

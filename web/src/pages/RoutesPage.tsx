@@ -198,6 +198,15 @@ export function RoutesPage() {
     setModalOpen(true);
   };
 
+  const toggleNode = (uuid: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      node_uuids: prev.node_uuids.includes(uuid)
+        ? prev.node_uuids.filter((u) => u !== uuid)
+        : [...prev.node_uuids, uuid],
+    }));
+  };
+
   const toggleSource = (ref: RouteSourceRef) => {
     setDraft((prev) => {
       const exists = prev.sources.some(
@@ -416,7 +425,10 @@ export function RoutesPage() {
                           <Switch
                             checked={r.enabled}
                             onChange={(next) =>
-                              upsertRouteMutation.mutate({ ...r, enabled: next })
+                              upsertRouteMutation.mutate(
+                                { ...r, enabled: next },
+                                { onError: (err) => setErrorState(err) },
+                              )
                             }
                             ariaLabel={`切换路由 ${r.name}`}
                           />
@@ -511,7 +523,10 @@ export function RoutesPage() {
                             type="button"
                             onClick={() => {
                               if (window.confirm(`确认删除路由规则「${r.name}」？`)) {
-                                deleteRouteMutation.mutate(r.id);
+                                deleteRouteMutation.mutate(r.id, {
+                                  onSuccess: () => setNotice(`路由规则「${r.name}」已删除`),
+                                  onError: (err) => setErrorState(err),
+                                });
                               }
                             }}
                             className="px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
@@ -695,9 +710,16 @@ export function RoutesPage() {
             <div className="lg:col-span-5 p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">当前规则快照 &amp; 四端产物</h3>
-                <span className="px-2 py-0.5 rounded-md pill-primary font-mono">
-                  {effectiveGeo.last_tag || '待同步'}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {effectiveGeo.last_sha256 && (
+                    <span className="text-[10px] font-mono text-[var(--muted-foreground)]">
+                      sha256:{effectiveGeo.last_sha256.slice(0, 8)}
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded-md pill-primary font-mono">
+                    {effectiveGeo.last_tag || '待同步'}
+                  </span>
+                </div>
               </div>
               <div className="space-y-2">
                 <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-between gap-2">
@@ -1058,6 +1080,36 @@ export function RoutesPage() {
               </select>
             </label>
           )}
+        </div>
+
+        {/* Target Nodes Multi-Select */}
+        <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold">下发目标节点 (node_uuids) *</span>
+            <span className="text-[11px] text-[var(--muted-foreground)]">
+              已选 {draft.node_uuids.length} 台
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {servers.map((s) => {
+              const checked = draft.node_uuids.includes(s.uuid);
+              return (
+                <button
+                  key={s.uuid}
+                  type="button"
+                  onClick={() => toggleNode(s.uuid)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] transition ${
+                    checked
+                      ? 'pill-primary font-medium'
+                      : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
+                  }`}
+                >
+                  {checked ? '✓ ' : '+ '}
+                  {s.name}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Source Inbounds / Virtual Inbounds selector */}

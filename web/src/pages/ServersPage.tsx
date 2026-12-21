@@ -125,12 +125,18 @@ export function ServersPage() {
   const [calibGb, setCalibGb] = useState('');
   const [calibNote, setCalibNote] = useState('');
   const [installUuid, setInstallUuid] = useState<string | null>(null);
+  const [installRawToken, setInstallRawToken] = useState<string | null>(null);
+  const [installGraceUntil, setInstallGraceUntil] = useState<string | null>(null);
   const [installPlatform, setInstallPlatform] = useState<'linux' | 'docker'>('linux');
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
-  const installQuery = useServerInstallCommand(installUuid);
+  const installQuery = useServerInstallCommand(installUuid, installRawToken);
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
+  const activeInstallServer = useMemo(
+    () => servers.find((s) => s.uuid === installUuid) ?? null,
+    [servers, installUuid],
+  );
   const fxRates = useMemo(
     () => fxQuery.data?.rates ?? { USD: 1, CNY: 7.25, EUR: 0.92 },
     [fxQuery.data],
@@ -194,7 +200,7 @@ export function ServersPage() {
     const limitGb = Number(draft.traffic_limit_gb);
     const priceNum = Number(draft.billing_price);
     try {
-      await upsertMutation.mutateAsync({
+      const saved = await upsertMutation.mutateAsync({
         uuid: draft.uuid,
         name: draft.name.trim(),
         region_override: draft.region.trim(),
@@ -217,7 +223,14 @@ export function ServersPage() {
         auto_renewal: draft.auto_renewal,
       });
       setEditOpen(false);
-      setNotice(draft.uuid ? `服务器「${draft.name}」已更新` : `服务器「${draft.name}」已创建`);
+      if (!draft.uuid && saved.uuid) {
+        setInstallUuid(saved.uuid);
+        setInstallRawToken(saved.agent_token ?? null);
+        setInstallGraceUntil(saved.previous_token_expires_at ?? null);
+        setNotice(`服务器「${draft.name}」已创建，已携带一次性 Agent Token 打开部署命令`);
+      } else {
+        setNotice(`服务器「${draft.name}」已更新`);
+      }
     } catch (err) {
       setErrorState(err);
     }
@@ -259,9 +272,11 @@ export function ServersPage() {
     if (!installUuid) return;
     setErrorState(null);
     try {
-      await rotateMutation.mutateAsync(installUuid);
+      const res = await rotateMutation.mutateAsync(installUuid);
+      setInstallRawToken(res.agent_token ?? null);
+      setInstallGraceUntil(res.previous_token_expires_at ?? null);
       setNotice(
-        '已轮换 Agent Token：旧 Token 自动进入 24 小时宽限期，新 Token 首次连入后自动清除旧凭据',
+        '已轮换 Agent Token：旧 Token 自动进入 24 小时宽限期，下方命令已自动填入新一次性明文 Token',
       );
     } catch (err) {
       setErrorState(err);
@@ -486,7 +501,11 @@ export function ServersPage() {
                       <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
                         <button
                           type="button"
-                          onClick={() => setInstallUuid(s.uuid)}
+                          onClick={() => {
+                            setInstallUuid(s.uuid);
+                            setInstallRawToken(null);
+                            setInstallGraceUntil(s.previous_token_expires_at ?? null);
+                          }}
                           className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
                         >
                           部署
@@ -907,7 +926,11 @@ export function ServersPage() {
         size="md"
         title="一键部署非 root Agent 探针"
         subtitle="专用 lite-agent 沙箱 · 仅 CAP_NET_ADMIN / CAP_NET_RAW / CAP_NET_BIND_SERVICE · 24h Token 宽限轮换"
-        onClose={() => setInstallUuid(null)}
+        onClose={() => {
+          setInstallUuid(null);
+          setInstallRawToken(null);
+          setInstallGraceUntil(null);
+        }}
         footer={
           <>
             <button
@@ -920,7 +943,11 @@ export function ServersPage() {
             </button>
             <button
               type="button"
-              onClick={() => setInstallUuid(null)}
+              onClick={() => {
+                setInstallUuid(null);
+                setInstallRawToken(null);
+                setInstallGraceUntil(null);
+              }}
               className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
             >
               完成
@@ -954,9 +981,16 @@ export function ServersPage() {
                 Docker
               </button>
             </div>
-            {installQuery.data?.previous_token_expires_at && (
+            {(installGraceUntil ||
+              installQuery.data?.previous_token_expires_at ||
+              activeInstallServer?.previous_token_expires_at) && (
               <Pill variant="warning">
-                旧 Token 宽限至 {formatDateShort(installQuery.data.previous_token_expires_at)}
+                旧 Token 宽限至{' '}
+                {formatDateShort(
+                  installGraceUntil ||
+                    installQuery.data?.previous_token_expires_at ||
+                    activeInstallServer?.previous_token_expires_at,
+                )}
               </Pill>
             )}
           </div>
@@ -966,6 +1000,11 @@ export function ServersPage() {
               <span>当前 Token: {installQuery.data?.token_masked ?? '••••••••'}</span>
               <button
                 type="button"
+                disabled={
+                  !(installPlatform === 'linux'
+                    ? installQuery.data?.linux_cmd
+                    : installQuery.data?.docker_cmd)
+                }
                 onClick={() => {
                   const cmd =
                     installPlatform === 'linux'
@@ -975,7 +1014,7 @@ export function ServersPage() {
                     void copyToClipboard(cmd).then(() => setNotice('已复制安装命令'));
                   }
                 }}
-                className="text-[var(--primary)] font-medium hover:underline"
+                className="text-[var(--primary)] font-medium hover:underline disabled:opacity-40"
               >
                 复制命令
               </button>
@@ -983,12 +1022,17 @@ export function ServersPage() {
             <pre className="p-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all text-[var(--code-foreground)]">
               {installQuery.isLoading
                 ? '正在生成一键安装命令...'
-                : installPlatform === 'linux'
-                  ? installQuery.data?.linux_cmd ||
-                    `curl -fsSL ${window.location.origin}/install-agent.sh | sudo bash -s -- --panel ${window.location.origin} --uuid ${installUuid}`
-                  : installQuery.data?.docker_cmd ||
-                    `docker run -d --name lite-agent --restart=always --cap-add=NET_ADMIN --cap-add=NET_RAW -e PANEL_URL=${window.location.origin} -e NODE_UUID=${installUuid} ghcr.io/lite-plus/agent:latest`}
+                : installQuery.error
+                  ? '获取安装命令失败，请检查面板连接后重试'
+                  : installPlatform === 'linux'
+                    ? installQuery.data?.linux_cmd || '暂无 Linux 安装命令'
+                    : installQuery.data?.docker_cmd || '暂无 Docker 安装命令'}
             </pre>
+            {!installRawToken && (
+              <div className="text-[11px] text-[var(--warning)]">
+                提示：旧节点明文 Token 仅在创建或轮换时展示一次；若需即贴即用的完整命令，请点击左下角「轮换 Token (24h 宽限)」。
+              </div>
+            )}
           </div>
           <div className="p-3 rounded-lg soft-success-box text-[11px]">
             安全保证：新部署探针默认 <strong>ssh_whitelist_enabled = OFF</strong>，不会立即锁死 SSH；Agent 沙箱全程非 root 运行且绝不下发任何 Cloudflare API Token。

@@ -6,10 +6,13 @@ import {
   useDashboardSummary,
   useFxRates,
   useServers,
+  useUpsertServerMutation,
 } from '../api/endpoints';
 import { FeedbackBanner } from '../components/ui/Feedback';
 import { BarChart30d, DualLineChart } from '../components/ui/SvgCharts';
 import {
+  addMonthsClamped,
+  billingCycleDaysToMonths,
   convertMicros,
   daysInMonth,
   formatMicros,
@@ -32,6 +35,7 @@ export function DashboardPage() {
   const billingQuery = useBillingRecords();
   const fxQuery = useFxRates();
   const createBillingMutation = useCreateBillingRecordMutation();
+  const upsertServerMutation = useUpsertServerMutation();
 
   const now = useMemo(() => new Date(), []);
   const todayStr = formatYmd({
@@ -136,8 +140,35 @@ export function DashboardPage() {
         currency: srv.billing_currency || 'USD',
         note: '仪表盘续费日历快捷标记已续费',
       });
+      let nextExpireYmd: string | null = null;
+      if (srv.billing_cycle_days > 0) {
+        const baseYmd =
+          (srv.billing_expired_at ? parseYmd(srv.billing_expired_at) : null) ?? {
+            year: now.getFullYear(),
+            month: now.getMonth() + 1,
+            day: now.getDate(),
+          };
+        const months = billingCycleDaysToMonths(srv.billing_cycle_days);
+        if (months > 0) {
+          nextExpireYmd = formatYmd(addMonthsClamped(baseYmd, months));
+        } else {
+          const dt = new Date(Date.UTC(baseYmd.year, baseYmd.month - 1, baseYmd.day));
+          dt.setUTCDate(dt.getUTCDate() + srv.billing_cycle_days);
+          nextExpireYmd = formatYmd({
+            year: dt.getUTCFullYear(),
+            month: dt.getUTCMonth() + 1,
+            day: dt.getUTCDate(),
+          });
+        }
+        await upsertServerMutation.mutateAsync({
+          uuid: srv.uuid,
+          billing_expired_at: `${nextExpireYmd}T00:00:00Z`,
+        });
+      }
       setNotice(
-        `已记录「${srv.name}」续费流水（${formatMicros(srv.billing_price_micros, srv.billing_currency)}）`,
+        `已记录「${srv.name}」续费流水（${formatMicros(srv.billing_price_micros, srv.billing_currency)}）${
+          nextExpireYmd ? `，到期日顺延至 ${nextExpireYmd}` : ''
+        }`,
       );
     } catch (err) {
       setErrState(err);
@@ -205,7 +236,7 @@ export function DashboardPage() {
   return (
     <section className="space-y-3 text-xs">
       <FeedbackBanner
-        error={errState}
+        error={errState || serversQuery.error || summaryQuery.error || billingQuery.error}
         success={notice}
         onDismiss={() => {
           setErrState(null);
@@ -577,7 +608,7 @@ export function DashboardPage() {
                       </span>
                       <button
                         type="button"
-                        disabled={createBillingMutation.isPending}
+                        disabled={createBillingMutation.isPending || upsertServerMutation.isPending}
                         onClick={() => void handleMarkRenewed(s.uuid)}
                         className="px-1.5 py-0.5 rounded border border-[var(--primary)] text-[var(--primary)] text-[10px] hover:bg-[var(--primary-soft)]"
                       >

@@ -48,12 +48,26 @@ export function StatsPage() {
     end: defaultEnd,
   });
 
+  const customFromIso = useMemo(() => {
+    if (domainWindow !== 'custom' || !appliedCustomRange.start) return undefined;
+    const d = new Date(appliedCustomRange.start);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }, [domainWindow, appliedCustomRange.start]);
+
+  const customToIso = useMemo(() => {
+    if (domainWindow !== 'custom' || !appliedCustomRange.end) return undefined;
+    const d = new Date(appliedCustomRange.end);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }, [domainWindow, appliedCustomRange.end]);
+
   const statsQuery = useStatsOverview({
     usageRange,
     domainWindow,
     userId: userId || undefined,
     nodeUuid: nodeUuid || undefined,
     domainSearch: domainSearch.trim() || undefined,
+    from: customFromIso,
+    to: customToIso,
   });
 
   const stats = statsQuery.data;

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  useBindRootCertMutation,
   useCerts,
   useCfCredentials,
   useCreateCertMutation,
@@ -69,12 +70,16 @@ export function DecoyPage() {
   const upsertDecoyMutation = useUpsertDecoyMutation();
   const deleteDecoyMutation = useDeleteDecoyMutation();
   const createCertMutation = useCreateCertMutation();
+  const bindRootCertMutation = useBindRootCertMutation();
   const renewCertMutation = useRenewCertMutation();
   const deleteCertMutation = useDeleteCertMutation();
 
   const [tab, setTab] = useState<DecoyTab>('sites');
   const [decoyOpen, setDecoyOpen] = useState(false);
   const [certOpen, setCertOpen] = useState(false);
+  const [bindCertTarget, setBindCertTarget] = useState<CertItem | null>(null);
+  const [bindNodeUuid, setBindNodeUuid] = useState('');
+  const [bindShareDomain, setBindShareDomain] = useState('');
   const [certActionFeedback, setCertActionFeedback] = useState<string | null>(null);
   const [decoyDraft, setDecoyDraft] = useState<DecoyDraft>({
     node_uuid: '',
@@ -190,6 +195,25 @@ export function DecoyPage() {
       });
       setCertOpen(false);
       setNotice(`证书「${certDraft.domain || certDraft.share_domain}」已提交签发/绑定`);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleBindRootCert = async () => {
+    if (!bindCertTarget || !bindNodeUuid || !bindShareDomain.trim()) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      await bindRootCertMutation.mutateAsync({
+        root_cert_id: bindCertTarget.id,
+        node_uuid: bindNodeUuid,
+        share_domain: bindShareDomain.trim(),
+      });
+      setBindCertTarget(null);
+      setNotice(
+        `已将通配符证书「${bindCertTarget.domain}」绑定至节点并下发子域 ${bindShareDomain.trim()}`,
+      );
     } catch (err) {
       setErrorState(err);
     }
@@ -359,7 +383,10 @@ export function DecoyPage() {
                               type="button"
                               onClick={() => {
                                 if (window.confirm(`确认删除伪装站「${d.domain}」？`)) {
-                                  deleteDecoyMutation.mutate(d.id);
+                                  deleteDecoyMutation.mutate(d.id, {
+                                    onSuccess: () => setNotice(`伪装站「${d.domain}」已删除`),
+                                    onError: (err) => setErrorState(err),
+                                  });
                                 }
                               }}
                               className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
@@ -483,6 +510,18 @@ export function DecoyPage() {
                           <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1.5">
                             <button
                               type="button"
+                              onClick={() => {
+                                const rootSuffix = c.domain.replace(/^\*\./, '');
+                                setBindCertTarget(c);
+                                setBindNodeUuid(servers[0]?.uuid ?? '');
+                                setBindShareDomain(`node1.${rootSuffix}`);
+                              }}
+                              className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
+                            >
+                              绑定节点
+                            </button>
+                            <button
+                              type="button"
                               disabled={renewCertMutation.isPending}
                               onClick={() =>
                                 renewCertMutation.mutate(c.id, {
@@ -490,6 +529,7 @@ export function DecoyPage() {
                                     setCertActionFeedback(
                                       `✓ 已通过 proxy.cert.apply 校验 ${c.domain} 并同步至全部绑定节点`,
                                     ),
+                                  onError: (err) => setErrorState(err),
                                 })
                               }
                               className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
@@ -498,7 +538,12 @@ export function DecoyPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => deleteCertMutation.mutate(c.id)}
+                              onClick={() =>
+                                deleteCertMutation.mutate(c.id, {
+                                  onSuccess: () => setNotice(`证书「${c.domain}」已删除`),
+                                  onError: (err) => setErrorState(err),
+                                })
+                              }
                               className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
                             >
                               删除
@@ -593,7 +638,12 @@ export function DecoyPage() {
                                 <span className="px-2 py-0.5 rounded-full pill-muted">可解绑删除</span>
                                 <button
                                   type="button"
-                                  onClick={() => deleteCertMutation.mutate(c.id)}
+                                  onClick={() =>
+                                    deleteCertMutation.mutate(c.id, {
+                                      onSuccess: () => setNotice('节点证书已解绑删除'),
+                                      onError: (err) => setErrorState(err),
+                                    })
+                                  }
                                   className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
                                 >
                                   删除
@@ -708,6 +758,22 @@ export function DecoyPage() {
               <option value="status">API 状态页 (Status)</option>
             </select>
           </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="text-[var(--muted-foreground)]">关联证书 (cert_id)</span>
+            <select
+              value={decoyDraft.cert_id}
+              onChange={(e) => setDecoyDraft({ ...decoyDraft, cert_id: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+            >
+              <option value="">自动匹配节点 / Root 通配符证书</option>
+              {certs.map((c) => (
+                <option key={c.id} value={c.id}>
+                  [{c.mode}] {c.share_domain || c.domain}
+                  {c.node_uuid ? ` (${serverNameMap.get(c.node_uuid) || c.node_uuid.slice(0, 8)})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="space-y-1">
             <span className="text-[var(--muted-foreground)]">独立并发连接上限</span>
             <input
@@ -720,6 +786,19 @@ export function DecoyPage() {
           </label>
           <div className="flex items-center justify-between p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
             <div>
+              <div className="font-medium">启用伪装站</div>
+              <div className="text-[11px] text-[var(--muted-foreground)]">
+                关闭后停止该节点内置双回环伪装服务
+              </div>
+            </div>
+            <Switch
+              checked={decoyDraft.enabled}
+              onChange={(next) => setDecoyDraft({ ...decoyDraft, enabled: next })}
+              ariaLabel="启用伪装站"
+            />
+          </div>
+          <div className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+            <div>
               <div className="font-medium">开启公网 :80 → 301 HTTPS</div>
               <div className="text-[11px] text-[var(--muted-foreground)]">
                 基于 CAP_NET_BIND_SERVICE
@@ -731,6 +810,62 @@ export function DecoyPage() {
               ariaLabel="开启公网 80 跳转"
             />
           </div>
+        </div>
+      </Modal>
+
+      {/* Bind Root Wildcard Cert to Node Modal (.modal-sm) */}
+      <Modal
+        open={Boolean(bindCertTarget)}
+        size="sm"
+        title={`绑定通配符证书到节点 · ${bindCertTarget?.domain ?? ''}`}
+        subtitle="将主控 Root 通配符证书分发至指定 VPS 并生成对应单级子域节点证书"
+        onClose={() => setBindCertTarget(null)}
+        footer={
+          <div className="w-full flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setBindCertTarget(null)}
+              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={bindRootCertMutation.isPending || !bindNodeUuid || !bindShareDomain.trim()}
+              onClick={() => void handleBindRootCert()}
+              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+            >
+              {bindRootCertMutation.isPending ? '下发中...' : '确认绑定并下发'}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <label className="block space-y-1">
+            <span className="text-[var(--muted-foreground)]">目标节点 *</span>
+            <select
+              value={bindNodeUuid}
+              onChange={(e) => setBindNodeUuid(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+            >
+              <option value="">请选择节点</option>
+              {servers.map((s) => (
+                <option key={s.uuid} value={s.uuid}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[var(--muted-foreground)]">分配单级子域名 (share_domain) *</span>
+            <input
+              type="text"
+              value={bindShareDomain}
+              onChange={(e) => setBindShareDomain(e.target.value)}
+              placeholder="us1.example.com"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+            />
+          </label>
         </div>
       </Modal>
 

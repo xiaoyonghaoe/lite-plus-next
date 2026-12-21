@@ -1,6 +1,13 @@
 import { useMemo, useState } from 'react';
-import { useCfEdgeConfig, useMonitorTargets, useServers } from '../api/endpoints';
+import {
+  useCfEdgeConfig,
+  useDashboardSummary,
+  useMonitorTargets,
+  useServers,
+  useSshTempActionMutation,
+} from '../api/endpoints';
 import type { ServerItem } from '../api/types';
+import { FeedbackBanner } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { DonutRing } from '../components/ui/SvgCharts';
@@ -67,7 +74,9 @@ function formatMonthlyPrice(s: ServerItem): string {
 export function CfEdgePreviewPage() {
   const serversQuery = useServers();
   const edgeQuery = useCfEdgeConfig();
+  const summaryQuery = useDashboardSummary();
   const latencyTargetsQuery = useMonitorTargets('latency');
+  const sshTempMutation = useSshTempActionMutation();
 
   const [mode, setMode] = useState<PreviewMode>('public');
   const [search, setSearch] = useState('');
@@ -78,10 +87,76 @@ export function CfEdgePreviewPage() {
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const [detailServer, setDetailServer] = useState<ServerItem | null>(null);
   const [knockServer, setKnockServer] = useState<ServerItem | null>(null);
-  const [knockTotp, setKnockTotp] = useState('');
+  const [knockScope, setKnockScope] = useState<'my_ip' | 'all'>('my_ip');
+  const [knockTtlSec, setKnockTtlSec] = useState(1800);
   const [knockFeedback, setKnockFeedback] = useState<string | null>(null);
+  const [knockError, setKnockError] = useState<unknown>(null);
 
   const latencyTargets = useMemo(() => latencyTargetsQuery.data ?? [], [latencyTargetsQuery.data]);
+  const hourlyTraffic = useMemo(
+    () => summaryQuery.data?.today_hourly ?? [],
+    [summaryQuery.data],
+  );
+
+  const heroChartPaths = useMemo(() => {
+    const pts = hourlyTraffic;
+    if (pts.length === 0) {
+      return null;
+    }
+    const maxVal = Math.max(
+      0.001,
+      ...pts.map((p) => Math.max(p.down_gib, p.up_gib)),
+    );
+    const width = 600;
+    const topPad = 10;
+    const bottomY = 78;
+    const spanY = bottomY - topPad;
+    const toCoords = (selector: (p: (typeof pts)[number]) => number) => {
+      if (pts.length === 1) {
+        const y = Number((bottomY - (selector(pts[0]!) / maxVal) * spanY).toFixed(1));
+        return [
+          { x: 0, y },
+          { x: width, y },
+        ];
+      }
+      return pts.map((p, idx) => ({
+        x: Number(((idx / (pts.length - 1)) * width).toFixed(1)),
+        y: Number((bottomY - (selector(p) / maxVal) * spanY).toFixed(1)),
+      }));
+    };
+    const buildLine = (coords: Array<{ x: number; y: number }>) =>
+      coords.map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt.x},${pt.y}`).join(' ');
+    const downCoords = toCoords((p) => p.down_gib);
+    const upCoords = toCoords((p) => p.up_gib);
+    const downLine = buildLine(downCoords);
+    const upLine = buildLine(upCoords);
+    return {
+      downLine,
+      downArea: `${downLine} L${width},84 L0,84 Z`,
+      upLine,
+      upArea: `${upLine} L${width},84 L0,84 Z`,
+    };
+  }, [hourlyTraffic]);
+
+  const handleAdminPreviewSsh = async (action: 'open' | 'close') => {
+    if (!knockServer) return;
+    setKnockError(null);
+    setKnockFeedback(null);
+    try {
+      await sshTempMutation.mutateAsync({
+        node_uuid: knockServer.uuid,
+        action,
+        ...(action === 'open' ? { scope: knockScope, ttl_sec: knockTtlSec } : {}),
+      });
+      setKnockFeedback(
+        action === 'open'
+          ? `已通过主控真实接口临时开启「${knockServer.name}」SSH（${knockScope === 'my_ip' ? '仅当前 IP' : '全公网'} · ${Math.round(knockTtlSec / 60)} 分钟）`
+          : `已通过主控真实接口立即关闭「${knockServer.name}」临时 SSH 放行`,
+      );
+    } catch (err) {
+      setKnockError(err);
+    }
+  };
 
   const visibleServers = useMemo(() => {
     const all = (serversQuery.data ?? []).filter((s) => !s.hidden);
@@ -178,6 +253,8 @@ export function CfEdgePreviewPage() {
           </button>
         </div>
       </div>
+
+      <FeedbackBanner error={serversQuery.error || edgeQuery.error || summaryQuery.error} />
 
       {/* Simulated CF Pages Browser Shell */}
       <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] overflow-hidden shadow-sm">
@@ -288,56 +365,56 @@ export function CfEdgePreviewPage() {
               </div>
 
               <div className="w-full h-24 rounded-xl bg-[var(--background)]/60 border border-[var(--card-border)] px-2 pt-2 overflow-hidden">
-                <svg viewBox="0 0 600 84" className="w-full h-full" preserveAspectRatio="none">
-                  <defs>
-                    <linearGradient id="cfDownGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.24" />
-                      <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
-                    </linearGradient>
-                    <linearGradient id="cfUpGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="var(--success)" stopOpacity="0.22" />
-                      <stop offset="100%" stopColor="var(--success)" stopOpacity="0" />
-                    </linearGradient>
-                  </defs>
-                  <line
-                    x1="0"
-                    y1="22"
-                    x2="600"
-                    y2="22"
-                    stroke="var(--border)"
-                    strokeDasharray="3 4"
-                    strokeWidth="1"
-                  />
-                  <line
-                    x1="0"
-                    y1="54"
-                    x2="600"
-                    y2="54"
-                    stroke="var(--border)"
-                    strokeDasharray="3 4"
-                    strokeWidth="1"
-                  />
-                  <path
-                    d="M0,52 L60,44 L120,48 L180,30 L240,36 L300,26 L360,34 L420,24 L480,28 L540,18 L600,22 L600,84 L0,84 Z"
-                    fill="url(#cfDownGrad)"
-                  />
-                  <path
-                    d="M0,52 L60,44 L120,48 L180,30 L240,36 L300,26 L360,34 L420,24 L480,28 L540,18 L600,22"
-                    fill="none"
-                    stroke="var(--primary)"
-                    strokeWidth="2.2"
-                  />
-                  <path
-                    d="M0,66 L60,60 L120,64 L180,50 L240,56 L300,46 L360,52 L420,44 L480,48 L540,36 L600,40 L600,84 L0,84 Z"
-                    fill="url(#cfUpGrad)"
-                  />
-                  <path
-                    d="M0,66 L60,60 L120,64 L180,50 L240,56 L300,46 L360,52 L420,44 L480,48 L540,36 L600,40"
-                    fill="none"
-                    stroke="var(--success)"
-                    strokeWidth="2.2"
-                  />
-                </svg>
+                {heroChartPaths ? (
+                  <svg viewBox="0 0 600 84" className="w-full h-full" preserveAspectRatio="none">
+                    <defs>
+                      <linearGradient id="cfDownGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.24" />
+                        <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
+                      </linearGradient>
+                      <linearGradient id="cfUpGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="var(--success)" stopOpacity="0.22" />
+                        <stop offset="100%" stopColor="var(--success)" stopOpacity="0" />
+                      </linearGradient>
+                    </defs>
+                    <line
+                      x1="0"
+                      y1="22"
+                      x2="600"
+                      y2="22"
+                      stroke="var(--border)"
+                      strokeDasharray="3 4"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1="0"
+                      y1="54"
+                      x2="600"
+                      y2="54"
+                      stroke="var(--border)"
+                      strokeDasharray="3 4"
+                      strokeWidth="1"
+                    />
+                    <path d={heroChartPaths.downArea} fill="url(#cfDownGrad)" />
+                    <path
+                      d={heroChartPaths.downLine}
+                      fill="none"
+                      stroke="var(--primary)"
+                      strokeWidth="2.2"
+                    />
+                    <path d={heroChartPaths.upArea} fill="url(#cfUpGrad)" />
+                    <path
+                      d={heroChartPaths.upLine}
+                      fill="none"
+                      stroke="var(--success)"
+                      strokeWidth="2.2"
+                    />
+                  </svg>
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-[11px] text-[var(--muted-foreground)]">
+                    今日暂无小时级聚合流量采样
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -458,8 +535,8 @@ export function CfEdgePreviewPage() {
                           onClick={(e) => {
                             e.stopPropagation();
                             setKnockServer(s);
-                            setKnockTotp('');
                             setKnockFeedback(null);
+                            setKnockError(null);
                           }}
                           className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-[11px]"
                         >
@@ -655,11 +732,11 @@ export function CfEdgePreviewPage() {
                         </div>
                       </div>
 
-                      {/* 4. Network Quality (Per-Target Rows with 3px Accent Bar + 12 Heartbeat Bars + Colored RTT) */}
+                      {/* 4. Network Quality (Real Per-Target RTT & Loss from server.latencies / monitor targets) */}
                       <div className="space-y-2 pt-1">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-[var(--foreground)]">网络质量</span>
-                          <span className="text-[11px] text-[var(--muted-foreground)]">最近 1 小时</span>
+                          <span className="text-[11px] text-[var(--muted-foreground)]">实时探测</span>
                         </div>
                         <div className="rounded-xl border border-[var(--card-border)] bg-[var(--content)]/45 divide-y divide-[var(--card-border)] overflow-hidden">
                           {boundTargetRows.length === 0 ? (
@@ -668,7 +745,7 @@ export function CfEdgePreviewPage() {
                             </div>
                           ) : (
                             boundTargetRows.map((row) => {
-                              const highLatency = row.rtt !== null && row.rtt > 180;
+                              const reachPct = Math.max(0, Math.min(100, 100 - row.lossPct));
                               const rttColor =
                                 !s.online || row.rtt === null
                                   ? 'text-[var(--muted-foreground)]'
@@ -681,37 +758,38 @@ export function CfEdgePreviewPage() {
                                 ? 'var(--border)'
                                 : row.lossPct >= 50
                                   ? 'var(--error)'
-                                  : 'var(--success)';
+                                  : row.lossPct > 0
+                                    ? '#f59e0b'
+                                    : 'var(--success)';
                               return (
                                 <div
                                   key={row.id}
                                   className="px-3 py-2 flex items-center justify-between gap-2"
                                 >
-                                  <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                     <span
                                       className="w-[3px] h-7 rounded-full shrink-0"
                                       style={{ background: accentColor }}
                                     />
-                                    <div className="min-w-0">
-                                      <div className="font-medium text-[var(--foreground)] truncate">
-                                        {row.name}
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-medium text-[var(--foreground)] truncate">
+                                          {row.name}
+                                        </span>
+                                        <span className="text-[10px] text-[var(--muted-foreground)] tabular-nums shrink-0">
+                                          {s.online && row.rtt !== null
+                                            ? `丢包 ${row.lossPct.toFixed(0)}%`
+                                            : '暂无样本'}
+                                        </span>
                                       </div>
-                                      <div className="mt-1 flex items-center gap-[3px]">
-                                        {Array.from({ length: 12 }).map((_, idx) => (
-                                          <span
-                                            key={idx}
-                                            className="w-1.5 h-2 rounded-[2px]"
-                                            style={{
-                                              background: !s.online
-                                                ? 'var(--border)'
-                                                : row.lossPct >= 50
-                                                  ? 'var(--error)'
-                                                  : highLatency && idx % 4 === 2
-                                                    ? '#f59e0b'
-                                                    : 'var(--success)',
-                                            }}
-                                          />
-                                        ))}
+                                      <div className="mt-1 h-1.5 rounded-full bg-[var(--border)] overflow-hidden">
+                                        <div
+                                          className="h-full rounded-full"
+                                          style={{
+                                            width: s.online && row.rtt !== null ? `${reachPct}%` : '0%',
+                                            background: accentColor,
+                                          }}
+                                        />
                                       </div>
                                     </div>
                                   </div>
@@ -810,8 +888,8 @@ export function CfEdgePreviewPage() {
                             type="button"
                             onClick={() => {
                               setKnockServer(s);
-                              setKnockTotp('');
                               setKnockFeedback(null);
+                              setKnockError(null);
                             }}
                             className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-[11px]"
                           >
@@ -886,52 +964,79 @@ export function CfEdgePreviewPage() {
         )}
       </Modal>
 
-      {/* Admin Probe SSH 2FA Preview Modal (.modal-sm) */}
+      {/* Admin Panel SSH Temp Open / Close Modal (.modal-sm, wired to real POST /api/v1/firewall/ssh/nodes/{uuid}/temp) */}
       <Modal
         open={Boolean(knockServer)}
         size="sm"
-        title={`边缘 SSH 2FA 敲门预览 · ${knockServer?.name ?? ''}`}
-        subtitle="生产版由 CF Pages Functions POST /api/ssh/knock 服务端校验 TOTP 并写入 ssh:cmd_queue"
+        title={`主控直连临时开关 SSH · ${knockServer?.name ?? ''}`}
+        subtitle="面板内预览使用当前管理员会话直接调用真实 SSH 临时放行接口（CF 边缘生产页通过 TOTP POST /api/ssh/knock 触发）"
         onClose={() => setKnockServer(null)}
         footer={
-          <div className="w-full flex items-center justify-end gap-2">
+          <div className="w-full flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => setKnockServer(null)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
+              disabled={sshTempMutation.isPending}
+              onClick={() => void handleAdminPreviewSsh('close')}
+              className="px-3 py-2 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium disabled:opacity-50"
             >
-              关闭
+              立即关闭 SSH
             </button>
-            <button
-              type="button"
-              disabled={knockTotp.trim().length !== 6}
-              onClick={() =>
-                setKnockFeedback(
-                  '预览校验通过：生产环境将通过 POST /api/ssh/knock 使用 Web Crypto HMAC-SHA1 验证并写入 2 分钟过期的 ssh:cmd_queue。',
-                )
-              }
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-            >
-              模拟提交 2FA 敲门
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setKnockServer(null)}
+                className="px-3 py-2 rounded-lg border border-[var(--border)]"
+              >
+                关闭
+              </button>
+              <button
+                type="button"
+                disabled={sshTempMutation.isPending}
+                onClick={() => void handleAdminPreviewSsh('open')}
+                className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+              >
+                {sshTempMutation.isPending ? '下发中...' : '临时开启 SSH'}
+              </button>
+            </div>
           </div>
         }
       >
         <div className="space-y-3">
+          <div className="p-2.5 rounded-lg bg-[var(--content)] border border-[var(--card-border)] text-[11px] text-[var(--muted-foreground)]">
+            当前处于<strong>主控后台管理会话</strong>，操作将真实下发至{' '}
+            <code className="font-mono">POST /api/v1/firewall/ssh/nodes/{'{uuid}'}/temp</code>。
+          </div>
           <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">6 位 TOTP 验证码</span>
-            <input
-              type="text"
-              maxLength={6}
-              value={knockTotp}
-              onChange={(e) => setKnockTotp(e.target.value)}
-              placeholder="000000"
-              className="w-full px-3 py-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-center font-mono text-lg tracking-[0.4em] text-[var(--foreground)]"
-            />
+            <span className="text-[var(--muted-foreground)]">放行范围</span>
+            <select
+              value={knockScope}
+              onChange={(e) => setKnockScope(e.target.value as 'my_ip' | 'all')}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+            >
+              <option value="my_ip">仅放行当前访问 IP (my_ip)</option>
+              <option value="all">临时对全公网放行 (all)</option>
+            </select>
           </label>
-          {knockFeedback && (
-            <div className="p-2.5 rounded-lg soft-success-box text-[11px]">{knockFeedback}</div>
-          )}
+          <label className="block space-y-1">
+            <span className="text-[var(--muted-foreground)]">自动关闭时长 (TTL)</span>
+            <select
+              value={knockTtlSec}
+              onChange={(e) => setKnockTtlSec(Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+            >
+              <option value={900}>15 分钟</option>
+              <option value={1800}>30 分钟（推荐）</option>
+              <option value={7200}>2 小时</option>
+            </select>
+          </label>
+          <FeedbackBanner
+            error={knockError}
+            success={knockFeedback}
+            onDismiss={() => {
+              setKnockError(null);
+              setKnockFeedback(null);
+            }}
+          />
         </div>
       </Modal>
     </section>

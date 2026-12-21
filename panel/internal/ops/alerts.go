@@ -1,0 +1,1702 @@
+package ops
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
+	"github.com/lite-plus/lite-plus-next/panel/internal/db"
+	"github.com/lite-plus/lite-plus-next/panel/internal/notify"
+	"github.com/lite-plus/lite-plus-next/shared/apierr"
+	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
+)
+
+// ============================================================================
+// 1. Alert Rules CRUD, Events & 5-Tier Silence (never blocks recovery)
+// ============================================================================
+
+type AlertRule struct {
+	ID           string         `json:"id"`
+	Kind         string         `json:"kind"` // offline | load | latency | return_route | traffic
+	Name         string         `json:"name"`
+	Enabled      bool           `json:"enabled"`
+	Config       map[string]any `json:"config"`
+	SilenceMode  string         `json:"silence_mode"`
+	SilenceUntil *string        `json:"silence_until,omitempty"`
+	CreatedAt    string         `json:"created_at"`
+	UpdatedAt    string         `json:"updated_at"`
+}
+
+type UpsertAlertRuleRequest struct {
+	Kind        string         `json:"kind"`
+	Name        string         `json:"name"`
+	Enabled     bool           `json:"enabled"`
+	Config      map[string]any `json:"config"`
+	SilenceMode string         `json:"silence_mode,omitempty"`
+}
+
+type AlertEvent struct {
+	ID        int64   `json:"id"`
+	Kind      string  `json:"kind"`
+	NodeUUID  *string `json:"node_uuid,omitempty"`
+	Severity  string  `json:"severity"`
+	Title     string  `json:"title"`
+	Body      string  `json:"body"`
+	CreatedAt string  `json:"created_at"`
+}
+
+func validAlertRuleKind(k string) bool {
+	switch k {
+	case "offline", "load", "latency", "return_route", "traffic":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) CreateAlertRule(ctx context.Context, req UpsertAlertRuleRequest) (*AlertRule, error) {
+	if !validAlertRuleKind(req.Kind) {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid alert rule kind").
+			WithField("kind").
+			WithAllowedValues("offline", "load", "latency", "return_route", "traffic")
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "alert rule name is required").WithField("name")
+	}
+	silenceMode := strings.TrimSpace(req.SilenceMode)
+	if silenceMode == "" {
+		silenceMode = notify.SilenceOff
+	}
+	if !notify.IsValidSilenceMode(silenceMode) {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid silence_mode").
+			WithField("silence_mode").
+			WithAllowedValues(notify.ValidSilenceModes()...)
+	}
+	cfg := req.Config
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	cfgBytes, _ := json.Marshal(cfg)
+	id, err := crypto.NewUUIDv4()
+	if err != nil {
+		return nil, err
+	}
+	now := s.now().UTC()
+	nowStr := db.FormatUTC(now)
+	var silUntilSQL sql.NullString
+	var silUntilPtr *string
+	if until := alertSilenceUntil(silenceMode, now); until != nil {
+		u := db.FormatUTC(*until)
+		silUntilSQL = sql.NullString{String: u, Valid: true}
+		silUntilPtr = &u
+	}
+
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO alert_rules(id, kind, name, enabled, config_json, silence_mode, silence_until, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, req.Kind, name, boolToInt(req.Enabled), string(cfgBytes), silenceMode, silUntilSQL, nowStr, nowStr); err != nil {
+		return nil, fmt.Errorf("insert alert_rule: %w", err)
+	}
+	return &AlertRule{
+		ID:           id,
+		Kind:         req.Kind,
+		Name:         name,
+		Enabled:      req.Enabled,
+		Config:       cfg,
+		SilenceMode:  silenceMode,
+		SilenceUntil: silUntilPtr,
+		CreatedAt:    nowStr,
+		UpdatedAt:    nowStr,
+	}, nil
+}
+
+// UpdateAlertRule updates a rule and resets in-memory alert fingerprint & silence when core fields change (Spec 4.4).
+func (s *Service) UpdateAlertRule(ctx context.Context, id string, req UpsertAlertRuleRequest) (*AlertRule, error) {
+	var createdAt string
+	if err := s.db.QueryRowContext(ctx, `SELECT created_at FROM alert_rules WHERE id = ?`, id).Scan(&createdAt); errors.Is(err, sql.ErrNoRows) {
+		return nil, apierr.NotFound(apierr.CodeNotFound, "alert rule not found")
+	} else if err != nil {
+		return nil, err
+	}
+	if !validAlertRuleKind(req.Kind) {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid alert rule kind").WithField("kind")
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "name is required").WithField("name")
+	}
+	cfg := req.Config
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	cfgBytes, _ := json.Marshal(cfg)
+	nowStr := db.FormatUTC(s.now().UTC())
+
+	// Modifying core rule fields resets silence_mode to off and clears cached fingerprint state.
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE alert_rules
+		SET kind = ?, name = ?, enabled = ?, config_json = ?, silence_mode = 'off', silence_until = NULL, updated_at = ?
+		WHERE id = ?
+	`, req.Kind, name, boolToInt(req.Enabled), string(cfgBytes), nowStr, id); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	for k := range s.loadAlerts {
+		if strings.HasSuffix(k, ":"+id) {
+			delete(s.loadAlerts, k)
+		}
+	}
+	s.mu.Unlock()
+
+	return &AlertRule{
+		ID:          id,
+		Kind:        req.Kind,
+		Name:        name,
+		Enabled:     req.Enabled,
+		Config:      cfg,
+		SilenceMode: notify.SilenceOff,
+		CreatedAt:   createdAt,
+		UpdatedAt:   nowStr,
+	}, nil
+}
+
+func (s *Service) SetAlertRuleSilence(ctx context.Context, id, silenceMode string) error {
+	if !notify.IsValidSilenceMode(silenceMode) {
+		return apierr.BadRequest(apierr.CodeValidationFailed, "invalid silence_mode").
+			WithField("silence_mode").
+			WithAllowedValues(notify.ValidSilenceModes()...)
+	}
+	now := s.now().UTC()
+	var silSQL sql.NullString
+	if until := alertSilenceUntil(silenceMode, now); until != nil {
+		silSQL = sql.NullString{String: db.FormatUTC(*until), Valid: true}
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE alert_rules SET silence_mode = ?, silence_until = ?, updated_at = ? WHERE id = ?
+	`, silenceMode, silSQL, db.FormatUTC(now), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return apierr.NotFound(apierr.CodeNotFound, "alert rule not found")
+	}
+	return nil
+}
+
+func (s *Service) DeleteAlertRule(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM alert_rules WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return apierr.NotFound(apierr.CodeNotFound, "alert rule not found")
+	}
+	return nil
+}
+
+func (s *Service) ListAlertRules(ctx context.Context, kind string) ([]AlertRule, error) {
+	q := `SELECT id, kind, name, enabled, config_json, silence_mode, silence_until, created_at, updated_at FROM alert_rules`
+	var args []any
+	if kind != "" {
+		q += " WHERE kind = ?"
+		args = append(args, kind)
+	}
+	q += " ORDER BY created_at ASC"
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]AlertRule, 0)
+	for rows.Next() {
+		var r AlertRule
+		var enabled int
+		var cfgStr string
+		var silUntil sql.NullString
+		if err := rows.Scan(&r.ID, &r.Kind, &r.Name, &enabled, &cfgStr, &r.SilenceMode, &silUntil, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		r.Enabled = enabled == 1
+		r.Config = map[string]any{}
+		_ = json.Unmarshal([]byte(cfgStr), &r.Config)
+		if silUntil.Valid && silUntil.String != "" {
+			v := silUntil.String
+			r.SilenceUntil = &v
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) ListAlertEvents(ctx context.Context, kind string, limit int) ([]AlertEvent, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT id, kind, node_uuid, severity, title, body, created_at FROM alert_events`
+	var args []any
+	if kind != "" {
+		q += " WHERE kind = ?"
+		args = append(args, kind)
+	}
+	q += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]AlertEvent, 0)
+	for rows.Next() {
+		var e AlertEvent
+		var nu sql.NullString
+		if err := rows.Scan(&e.ID, &e.Kind, &nu, &e.Severity, &e.Title, &e.Body, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		if nu.Valid && nu.String != "" {
+			v := nu.String
+			e.NodeUUID = &v
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func isRuleSilenced(rule AlertRule, isRecovery bool, now time.Time) bool {
+	// Hard rule: recovery is NEVER silenced!
+	if isRecovery {
+		return false
+	}
+	switch rule.SilenceMode {
+	case "", notify.SilenceOff:
+		return false
+	case notify.SilenceForever:
+		return true
+	case notify.Silence24h, notify.Silence3d, notify.Silence7d:
+		if rule.SilenceUntil == nil || *rule.SilenceUntil == "" {
+			return false
+		}
+		u, err := db.ParseUTC(*rule.SilenceUntil)
+		if err != nil {
+			return false
+		}
+		return u.After(now.UTC())
+	default:
+		return false
+	}
+}
+
+func alertSilenceUntil(mode string, now time.Time) *time.Time {
+	switch mode {
+	case notify.Silence24h:
+		t := now.Add(24 * time.Hour)
+		return &t
+	case notify.Silence3d:
+		t := now.Add(72 * time.Hour)
+		return &t
+	case notify.Silence7d:
+		t := now.Add(7 * 24 * time.Hour)
+		return &t
+	default:
+		return nil
+	}
+}
+
+// ============================================================================
+// 2. Offline / Online Grace State Machine (grace_period=180s)
+// ============================================================================
+
+const DefaultOfflineGrace = 180 * time.Second
+
+type offlineNodeState struct {
+	seenInitialOnline bool
+	disconnectedAt    time.Time
+	confirmedOffline  bool
+	offlineSince      time.Time
+}
+
+// HandleOfflineOnlineTransition handles connect/disconnect events:
+// - Suppresses initial online alert
+// - Reconnect within grace_period (180s) cancels pending offline without sending online alert
+// - Suppresses offline during panel shutdown
+// - Emits 🔴 offline after grace_period (evaluated via CheckOfflineGrace) and 🟢 recovery with exact offline duration.
+func (s *Service) HandleOfflineOnlineTransition(ctx context.Context, nodeUUID string, online bool, ts time.Time) {
+	s.mu.Lock()
+	if s.panelShutdown && !online {
+		s.mu.Unlock()
+		return
+	}
+	st, ok := s.offlineAlerts[nodeUUID]
+	if !ok {
+		st = &offlineNodeState{}
+		s.offlineAlerts[nodeUUID] = st
+	}
+
+	if online {
+		if !st.seenInitialOnline {
+			// Suppress first-ever connect online alert.
+			st.seenInitialOnline = true
+			st.disconnectedAt = time.Time{}
+			st.confirmedOffline = false
+			s.mu.Unlock()
+			return
+		}
+		if st.confirmedOffline {
+			dur := ts.Sub(st.offlineSince).Round(time.Second)
+			st.confirmedOffline = false
+			st.disconnectedAt = time.Time{}
+			s.mu.Unlock()
+
+			srvName := s.lookupServerName(ctx, nodeUUID)
+			if s.notifier != nil {
+				_ = s.notifier.Send(ctx, notify.Event{
+					Type:       notify.EventNodeOnlineOffline,
+					Severity:   notify.SeverityRecovery,
+					IsRecovery: true,
+					NodeUUID:   nodeUUID,
+					NodeName:   srvName,
+					Title:      "服务器恢复上线",
+					Body:       fmt.Sprintf("节点已恢复连接，离线时长: %s", dur.String()),
+					OccurredAt: ts,
+				})
+			}
+			return
+		}
+		// Reconnected inside grace window: cancel pending offline silently.
+		st.disconnectedAt = time.Time{}
+		s.mu.Unlock()
+		return
+	}
+
+	// Transition to disconnected.
+	if st.disconnectedAt.IsZero() && !st.confirmedOffline {
+		st.disconnectedAt = ts
+	}
+	s.mu.Unlock()
+}
+
+// CheckOfflineGrace checks disconnected nodes against gracePeriod (default 180s) and fires 🔴 offline alerts.
+func (s *Service) CheckOfflineGrace(ctx context.Context, now time.Time, gracePeriod time.Duration) []string {
+	if gracePeriod <= 0 {
+		gracePeriod = DefaultOfflineGrace
+	}
+	var fired []string
+	s.mu.Lock()
+	if s.panelShutdown {
+		s.mu.Unlock()
+		return nil
+	}
+	for uuid, st := range s.offlineAlerts {
+		if st.confirmedOffline || st.disconnectedAt.IsZero() {
+			continue
+		}
+		if now.Sub(st.disconnectedAt) >= gracePeriod {
+			st.confirmedOffline = true
+			st.offlineSince = st.disconnectedAt
+			fired = append(fired, uuid)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, uuid := range fired {
+		srvName := s.lookupServerName(ctx, uuid)
+		if s.notifier != nil {
+			_ = s.notifier.Send(ctx, notify.Event{
+				Type:       notify.EventNodeOnlineOffline,
+				Severity:   notify.SeverityCritical,
+				NodeUUID:   uuid,
+				NodeName:   srvName,
+				Title:      "服务器离线告警",
+				Body:       fmt.Sprintf("超过 %ds 宽限期未重连，已确认离线", int(gracePeriod.Seconds())),
+				OccurredAt: now,
+			})
+		}
+	}
+	return fired
+}
+
+// ============================================================================
+// 3. Load Alert Evaluator (ratio window)
+// ============================================================================
+
+type LoadSample struct {
+	TS    time.Time
+	Value float64
+}
+
+type loadAlertState struct {
+	samples     []LoadSample
+	alerting    bool
+	lastAlertAt time.Time
+}
+
+// EvaluateLoadWindow checks whether samples in [now-interval, now] satisfy exceedCount >= max(1, ceil(n * ratio)).
+func EvaluateLoadWindow(samples []LoadSample, now time.Time, interval time.Duration, threshold, ratio float64) (triggered bool, exceedCount, totalCount int) {
+	if interval <= 0 {
+		interval = 15 * time.Minute
+	}
+	if ratio <= 0 || ratio > 1 {
+		ratio = 0.8
+	}
+	cutoff := now.Add(-interval)
+	for _, sm := range samples {
+		if sm.TS.Before(cutoff) || sm.TS.After(now) {
+			continue
+		}
+		totalCount++
+		if sm.Value >= threshold {
+			exceedCount++
+		}
+	}
+	if totalCount == 0 {
+		return false, 0, 0
+	}
+	required := int(math.Ceil(float64(totalCount) * ratio))
+	if required < 1 {
+		required = 1
+	}
+	return exceedCount >= required, exceedCount, totalCount
+}
+
+// EvaluateLoadAlertsForNode evaluates all enabled load alert_rules targeting nodeUUID.
+func (s *Service) EvaluateLoadAlertsForNode(ctx context.Context, nodeUUID string, m wsproto.SystemMetricsPayload, now time.Time) {
+	rules, err := s.ListAlertRules(ctx, "load")
+	if err != nil {
+		return
+	}
+	for _, rule := range rules {
+		if !rule.Enabled {
+			continue
+		}
+		nodes := extractStringSlice(rule.Config["node_uuids"])
+		if len(nodes) > 0 && !containsString(nodes, nodeUUID) {
+			continue
+		}
+		metricName, _ := rule.Config["metric"].(string)
+		if metricName == "" {
+			metricName = "cpu"
+		}
+		threshold := floatConfig(rule.Config, "threshold", 80)
+		ratio := floatConfig(rule.Config, "ratio", 0.8)
+		intervalSec := int(floatConfig(rule.Config, "interval_sec", 900))
+		interval := time.Duration(intervalSec) * time.Second
+
+		val := extractLoadMetricValue(metricName, m)
+		key := nodeUUID + ":" + rule.ID
+
+		s.mu.Lock()
+		st, ok := s.loadAlerts[key]
+		if !ok {
+			st = &loadAlertState{}
+			s.loadAlerts[key] = st
+		}
+		st.samples = append(st.samples, LoadSample{TS: now, Value: val})
+		cutoff := now.Add(-interval)
+		trimIdx := 0
+		for trimIdx < len(st.samples) && st.samples[trimIdx].TS.Before(cutoff) {
+			trimIdx++
+		}
+		if trimIdx > 0 {
+			st.samples = append([]LoadSample(nil), st.samples[trimIdx:]...)
+		}
+		triggered, exceed, total := EvaluateLoadWindow(st.samples, now, interval, threshold, ratio)
+		wasAlerting := st.alerting
+		shouldFire := triggered && (!wasAlerting || now.Sub(st.lastAlertAt) >= interval)
+		shouldRecover := !triggered && wasAlerting
+		if shouldFire {
+			st.alerting = true
+			st.lastAlertAt = now
+		} else if shouldRecover {
+			st.alerting = false
+		}
+		s.mu.Unlock()
+
+		if shouldFire && !isRuleSilenced(rule, false, now) {
+			s.insertAlertEvent(ctx, "load", nodeUUID, notify.SeverityWarning,
+				fmt.Sprintf("负载告警: %s (%s)", rule.Name, metricName),
+				fmt.Sprintf("当前值 %.2f >= 阈值 %.2f (%d/%d 样本超标)", val, threshold, exceed, total), now)
+		} else if shouldRecover {
+			s.insertAlertEvent(ctx, "load", nodeUUID, notify.SeverityRecovery,
+				fmt.Sprintf("负载恢复: %s (%s)", rule.Name, metricName),
+				fmt.Sprintf("当前值 %.2f 已恢复至阈值 %.2f 以下", val, threshold), now)
+		}
+	}
+}
+
+func extractLoadMetricValue(metric string, m wsproto.SystemMetricsPayload) float64 {
+	switch strings.ToLower(metric) {
+	case "cpu":
+		return m.CPUUsage
+	case "gpu":
+		if len(m.GPUs) == 0 {
+			return 0
+		}
+		var sum float64
+		for _, g := range m.GPUs {
+			sum += g.UtilPercent
+		}
+		return sum / float64(len(m.GPUs))
+	case "load":
+		return m.Load1
+	case "temp":
+		var maxT float64
+		for _, g := range m.GPUs {
+			if g.TempC > maxT {
+				maxT = g.TempC
+			}
+		}
+		return maxT
+	case "ram":
+		if m.MemTotal == 0 {
+			return 0
+		}
+		return float64(m.MemUsed) * 100.0 / float64(m.MemTotal)
+	case "swap":
+		if m.SwapTotal == 0 {
+			return 0
+		}
+		return float64(m.SwapUsed) * 100.0 / float64(m.SwapTotal)
+	case "disk":
+		if m.DiskTotal == 0 {
+			return 0
+		}
+		return float64(m.DiskUsed) * 100.0 / float64(m.DiskTotal)
+	case "net_in":
+		return float64(m.NetInRate*8) / 1_000_000.0 // Mbps
+	case "net_out":
+		return float64(m.NetOutRate*8) / 1_000_000.0 // Mbps
+	default:
+		return m.CPUUsage
+	}
+}
+
+// ============================================================================
+// 4. Stepped Traffic Alert (80% + 5% steps, 100% full, auto-reset on new cycle)
+// ============================================================================
+
+type steppedTrafficState struct {
+	cycleKey     string
+	lastTierPct  int
+}
+
+// ComputeSteppedTrafficTier calculates the reached alert tier (0, 80, 85, 90, 95, 100).
+func ComputeSteppedTrafficTier(usagePct float64, startPct, stepPct int) int {
+	if startPct <= 0 {
+		startPct = 80
+	}
+	if stepPct <= 0 {
+		stepPct = 5
+	}
+	if usagePct < float64(startPct) {
+		return 0
+	}
+	if usagePct >= 100 {
+		return 100
+	}
+	steps := int(math.Floor((usagePct - float64(startPct)) / float64(stepPct)))
+	tier := startPct + steps*stepPct
+	if tier > 100 {
+		tier = 100
+	}
+	return tier
+}
+
+// EvaluateSteppedTrafficAlert evaluates stepped traffic usage for nodeUUID and emits an alert event on tier crossings.
+func (s *Service) EvaluateSteppedTrafficAlert(ctx context.Context, nodeUUID string, now time.Time) int {
+	sum, err := s.GetServerTraffic(ctx, nodeUUID)
+	if err != nil || sum.TrafficLimitBytes <= 0 {
+		return 0
+	}
+	tier := ComputeSteppedTrafficTier(sum.UsagePercent, 80, 5)
+
+	s.mu.Lock()
+	st, ok := s.trafficAlerts[nodeUUID]
+	if !ok {
+		st = &steppedTrafficState{cycleKey: sum.CycleKey}
+		s.trafficAlerts[nodeUUID] = st
+	}
+	// Reset cached tier when cycle changes or calibration drops usage below previous tier.
+	if st.cycleKey != sum.CycleKey || tier < st.lastTierPct {
+		st.cycleKey = sum.CycleKey
+		st.lastTierPct = 0
+	}
+	firedTier := 0
+	if tier > st.lastTierPct && tier >= 80 {
+		st.lastTierPct = tier
+		firedTier = tier
+	}
+	s.mu.Unlock()
+
+	if firedTier > 0 {
+		sev := notify.SeverityWarning
+		title := fmt.Sprintf("阶梯流量提醒: 已达 %d%%", firedTier)
+		if firedTier >= 100 {
+			sev = notify.SeverityCritical
+			title = "流量满额告警: 已达 100%"
+		}
+		s.insertAlertEvent(ctx, "traffic", nodeUUID, sev, title,
+			fmt.Sprintf("当前周期 (%s) 已用 %.2f%% (%d / %d bytes)", sum.CycleKey, sum.UsagePercent, sum.EffectiveBytes, sum.TrafficLimitBytes), now)
+	}
+	return firedTier
+}
+
+// BuildTrafficReport generates a consolidated daily/weekly/monthly/today traffic summary report (Spec 4.4).
+func (s *Service) BuildTrafficReport(ctx context.Context, period string, nowUTC time.Time) (string, error) {
+	nowCST := nowUTC.In(BeijingTZ)
+	today := time.Date(nowCST.Year(), nowCST.Month(), nowCST.Day(), 0, 0, 0, 0, BeijingTZ)
+
+	var fromDate, toDate, label string
+	switch period {
+	case "daily":
+		y := today.AddDate(0, 0, -1)
+		fromDate, toDate, label = y.Format("2006-01-02"), y.Format("2006-01-02"), "昨日流量日报"
+	case "weekly":
+		// Previous week Mon..Sun
+		wd := int(today.Weekday())
+		if wd == 0 {
+			wd = 7
+		}
+		thisMon := today.AddDate(0, 0, -(wd - 1))
+		prevMon := thisMon.AddDate(0, 0, -7)
+		prevSun := thisMon.AddDate(0, 0, -1)
+		fromDate, toDate, label = prevMon.Format("2006-01-02"), prevSun.Format("2006-01-02"), "上周流量周报"
+	case "monthly":
+		firstThis := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, BeijingTZ)
+		firstPrev := firstThis.AddDate(0, -1, 0)
+		lastPrev := firstThis.AddDate(0, 0, -1)
+		fromDate, toDate, label = firstPrev.Format("2006-01-02"), lastPrev.Format("2006-01-02"), "上月流量月报"
+	default: // today live
+		fromDate, toDate, label = today.Format("2006-01-02"), today.Format("2006-01-02"), "今日实时流量报表"
+	}
+
+	servers, err := s.ListServers(ctx, "", "", "")
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	lines = append(lines, fmt.Sprintf("📊 %s (%s ~ %s)", label, fromDate, toDate))
+	var grandTotal int64
+	for _, srv := range servers {
+		var up, down int64
+		_ = s.db.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(upload_bytes), 0), COALESCE(SUM(download_bytes), 0)
+			FROM traffic_daily_ledgers
+			WHERE server_uuid = ? AND biz_date >= ? AND biz_date <= ?
+		`, srv.UUID, fromDate, toDate).Scan(&up, &down)
+		billed := CalculateBilledTraffic(srv.TrafficLimitType, up, down)
+		var adj int64
+		_ = s.db.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(delta_bytes), 0)
+			FROM traffic_calibration_adjustments
+			WHERE server_uuid = ? AND biz_date >= ? AND biz_date <= ?
+		`, srv.UUID, fromDate, toDate).Scan(&adj)
+		netBilled := billed + adj
+		if netBilled < 0 {
+			netBilled = 0
+		}
+		grandTotal += netBilled
+		lines = append(lines, fmt.Sprintf("- %s: %.2f GiB (%s)", srv.Name, float64(netBilled)/(1<<30), srv.TrafficLimitType))
+	}
+	lines = append(lines, fmt.Sprintf("总计: %.2f GiB", float64(grandTotal)/(1<<30)))
+	return strings.Join(lines, "\n"), nil
+}
+
+// ============================================================================
+// 5. Ping Loss Alert Evaluator
+// ============================================================================
+
+type pingLossState struct {
+	samples     []pingMetricPoint
+	alerting    bool
+	lastAlertAt time.Time
+}
+
+// EvaluatePingLoss checks loss rate over windowSeconds; returns ("alert" | "recovery" | "").
+func (s *Service) EvaluatePingLoss(ctx context.Context, nodeUUID, targetID string, lossPct, rttMs float64, now time.Time, windowSec int, lossThreshold float64, minSamples int, cooldownSec int) string {
+	if windowSec <= 0 {
+		windowSec = 60
+	}
+	if lossThreshold <= 0 {
+		lossThreshold = 5.0
+	}
+	if minSamples <= 0 {
+		minSamples = 1
+	}
+	if cooldownSec <= 0 {
+		cooldownSec = 300
+	}
+	key := nodeUUID + ":" + targetID
+
+	s.mu.Lock()
+	// Also record sample into nodeTelemetry for dashboard latency overview & reachability.
+	nt, ok := s.telemetry[nodeUUID]
+	if !ok {
+		nt = &nodeTelemetry{pingSamples: make(map[string][]pingMetricPoint)}
+		s.telemetry[nodeUUID] = nt
+	}
+	nt.pingSamples[targetID] = append(nt.pingSamples[targetID], pingMetricPoint{ts: now, rttMs: rttMs, lossPct: lossPct})
+	if len(nt.pingSamples[targetID]) > 120 {
+		nt.pingSamples[targetID] = nt.pingSamples[targetID][len(nt.pingSamples[targetID])-120:]
+	}
+
+	st, ok := s.pingLossAlerts[key]
+	if !ok {
+		st = &pingLossState{}
+		s.pingLossAlerts[key] = st
+	}
+	st.samples = append(st.samples, pingMetricPoint{ts: now, rttMs: rttMs, lossPct: lossPct})
+	cutoff := now.Add(-time.Duration(windowSec) * time.Second)
+	trim := 0
+	for trim < len(st.samples) && st.samples[trim].TS().Before(cutoff) {
+		trim++
+	}
+	if trim > 0 {
+		st.samples = append([]pingMetricPoint(nil), st.samples[trim:]...)
+	}
+
+	if len(st.samples) < minSamples {
+		s.mu.Unlock()
+		return ""
+	}
+	var sumLoss float64
+	for _, pt := range st.samples {
+		sumLoss += pt.lossPct
+	}
+	avgLoss := sumLoss / float64(len(st.samples))
+
+	action := ""
+	if avgLoss > lossThreshold {
+		if !st.alerting || now.Sub(st.lastAlertAt) >= time.Duration(cooldownSec)*time.Second {
+			st.alerting = true
+			st.lastAlertAt = now
+			action = "alert"
+		}
+	} else if st.alerting {
+		st.alerting = false
+		action = "recovery"
+	}
+	s.mu.Unlock()
+
+	if action == "alert" {
+		s.insertAlertEvent(ctx, "latency", nodeUUID, notify.SeverityWarning, "Ping 丢包告警",
+			fmt.Sprintf("目标 %s 丢包率 %.1f%% > %.1f%%", targetID, avgLoss, lossThreshold), now)
+	} else if action == "recovery" {
+		s.insertAlertEvent(ctx, "latency", nodeUUID, notify.SeverityRecovery, "Ping 丢包恢复",
+			fmt.Sprintf("目标 %s 丢包率已恢复至 %.1f%%", targetID, avgLoss), now)
+	}
+	return action
+}
+
+func (p pingMetricPoint) TS() time.Time { return p.ts }
+
+// ============================================================================
+// 6. Ping Latency 4-State Adaptive EWMA Machine (Spec 4.4)
+//    warming -> ready -> frozen -> recovery_hold -> ready
+// ============================================================================
+
+const (
+	EWMAStateWarming      = "warming"
+	EWMAStateReady        = "ready"
+	EWMAStateFrozen       = "frozen"
+	EWMAStateRecoveryHold = "recovery_hold"
+)
+
+// EWMAConfig holds adaptive latency anomaly detection thresholds.
+type EWMAConfig struct {
+	WindowSec          int     // default 300s
+	MinSamples         int     // default 30
+	CooldownSec        int     // default 1800s
+	DeviationRatio     float64 // default 0.25 (±25%)
+	BaselineMinSamples int     // default 30
+	MinCoverageRatio   float64 // default 0.80
+}
+
+// DefaultEWMAConfig returns Spec 4.4 defaults.
+func DefaultEWMAConfig() EWMAConfig {
+	return EWMAConfig{
+		WindowSec:          300,
+		MinSamples:         30,
+		CooldownSec:        1800,
+		DeviationRatio:     0.25,
+		BaselineMinSamples: 30,
+		MinCoverageRatio:   0.80,
+	}
+}
+
+// EWMAWindowStats summarizes one evaluation window of latency samples.
+type EWMAWindowStats struct {
+	AvgMs         float64
+	MinMs         float64
+	MaxMs         float64
+	SampleCount   int
+	CoverageRatio float64 // fraction of window covered (0..1)
+}
+
+// EWMATransition describes the state machine output for one evaluation step.
+type EWMATransition struct {
+	State       string
+	BaselineMs  float64
+	Event       string // "" | "alert_high" | "alert_low" | "direction_flip_high" | "direction_flip_low" | "recovery"
+}
+
+// EWMAStateMachine implements the exact 4-state adaptive baseline machine from Spec 4.4.
+type EWMAStateMachine struct {
+	Cfg               EWMAConfig
+	State             string
+	BaselineMs        float64
+	WarmupSamples     []float64
+	AlertDirection    string // "high" | "low"
+	LastAlertAt       time.Time
+	RecoveryHoldStart time.Time
+}
+
+// NewEWMAStateMachine creates a new EWMAStateMachine starting in "warming".
+func NewEWMAStateMachine(cfg EWMAConfig) *EWMAStateMachine {
+	if cfg.WindowSec <= 0 {
+		cfg.WindowSec = 300
+	}
+	if cfg.MinSamples <= 0 {
+		cfg.MinSamples = 30
+	}
+	if cfg.CooldownSec <= 0 {
+		cfg.CooldownSec = 1800
+	}
+	if cfg.DeviationRatio <= 0 {
+		cfg.DeviationRatio = 0.25
+	}
+	if cfg.BaselineMinSamples <= 0 {
+		cfg.BaselineMinSamples = 30
+	}
+	if cfg.MinCoverageRatio <= 0 {
+		cfg.MinCoverageRatio = 0.80
+	}
+	return &EWMAStateMachine{
+		Cfg:   cfg,
+		State: EWMAStateWarming,
+	}
+}
+
+// AddWarmupSample appends a baseline warmup sample; once BaselineMinSamples are collected,
+// computes median baseline and transitions warming -> ready.
+func (m *EWMAStateMachine) AddWarmupSample(rttMs float64) bool {
+	if m.State != EWMAStateWarming || rttMs <= 0 {
+		return false
+	}
+	m.WarmupSamples = append(m.WarmupSamples, rttMs)
+	if len(m.WarmupSamples) >= m.Cfg.BaselineMinSamples {
+		sorted := append([]float64(nil), m.WarmupSamples...)
+		sort.Float64s(sorted)
+		mid := len(sorted) / 2
+		if len(sorted)%2 == 0 {
+			m.BaselineMs = (sorted[mid-1] + sorted[mid]) / 2.0
+		} else {
+			m.BaselineMs = sorted[mid]
+		}
+		m.State = EWMAStateReady
+		m.WarmupSamples = nil
+		return true
+	}
+	return false
+}
+
+// Evaluate advances the 4-state EWMA machine with one completed window.
+func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATransition {
+	if m.State == EWMAStateWarming {
+		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
+	}
+	if win.SampleCount < m.Cfg.MinSamples || win.AvgMs <= 0 {
+		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
+	}
+
+	high := m.BaselineMs * (1.0 + m.Cfg.DeviationRatio)
+	low := m.BaselineMs * (1.0 - m.Cfg.DeviationRatio)
+	isHigh := win.AvgMs >= high
+	isLow := win.AvgMs > 0 && win.AvgMs <= low
+	isAnomaly := isHigh || isLow
+	dir := ""
+	if isHigh {
+		dir = "high"
+	} else if isLow {
+		dir = "low"
+	}
+
+	switch m.State {
+	case EWMAStateReady:
+		if isAnomaly {
+			m.State = EWMAStateFrozen
+			m.AlertDirection = dir
+			m.LastAlertAt = now
+			ev := "alert_high"
+			if dir == "low" {
+				ev = "alert_low"
+			}
+			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: ev}
+		}
+		// Smoothly update EWMA: 0.9 * old + 0.1 * avg ONLY when window coverage >= 80% AND min/avg/max all in band.
+		if win.CoverageRatio >= m.Cfg.MinCoverageRatio &&
+			win.MinMs > low && win.MaxMs < high &&
+			win.AvgMs > low && win.AvgMs < high {
+			m.BaselineMs = 0.9*m.BaselineMs + 0.1*win.AvgMs
+		}
+		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
+
+	case EWMAStateFrozen:
+		if isAnomaly {
+			// Direction reversal (high <-> low) triggers immediate notification!
+			if dir != m.AlertDirection {
+				m.AlertDirection = dir
+				m.LastAlertAt = now
+				ev := "direction_flip_high"
+				if dir == "low" {
+					ev = "direction_flip_low"
+				}
+				return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: ev}
+			}
+			// Same direction: respect cooldown.
+			if now.Sub(m.LastAlertAt) >= time.Duration(m.Cfg.CooldownSec)*time.Second {
+				m.LastAlertAt = now
+				ev := "alert_high"
+				if dir == "low" {
+					ev = "alert_low"
+				}
+				return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: ev}
+			}
+			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
+		}
+		// Recovered from anomaly: enter recovery_hold for 1 full clean window before returning to ready.
+		m.State = EWMAStateRecoveryHold
+		m.RecoveryHoldStart = now
+		m.AlertDirection = ""
+		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: "recovery"}
+
+	case EWMAStateRecoveryHold:
+		if isAnomaly {
+			// Relapsed during hold -> freeze again.
+			m.State = EWMAStateFrozen
+			m.AlertDirection = dir
+			m.LastAlertAt = now
+			ev := "alert_high"
+			if dir == "low" {
+				ev = "alert_low"
+			}
+			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: ev}
+		}
+		// Clean for 1 full window -> return to ready.
+		if now.Sub(m.RecoveryHoldStart) >= time.Duration(m.Cfg.WindowSec)*time.Second {
+			m.State = EWMAStateReady
+		}
+		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
+	}
+
+	return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
+}
+
+// ============================================================================
+// 7. Return-Route 3-Tier ASN Classifier + Edge-Triggered State Machine (Spec 4.4)
+//    Strictly 1 notification per identical anomaly until recovered!
+// ============================================================================
+
+// ASNLookupFunc is the pluggable Tier-3 fallback (Cymru/RIPEstat/BGPView).
+type ASNLookupFunc func(ip string) string
+
+// BGPPrefixRule is a Tier-2 cached BGP prefix -> ASN mapping.
+type BGPPrefixRule struct {
+	Prefix netip.Prefix
+	ASN    string
+}
+
+// ReturnRouteClassifier implements the 3-tier ASN & China 3-carrier 10-route classifier.
+type ReturnRouteClassifier struct {
+	BGPPrefixes []BGPPrefixRule
+	Tier3Lookup ASNLookupFunc
+}
+
+// ClassifyReturnRoute classifies a traceroute hop sequence into one of the 10 locked China routes:
+// Mobile: CMIN2 / CMI / CMNET
+// Telecom: CN2 GIA / CN2 GT / 163
+// Unicom: CUG VIP / CUG 优化 / 9929 / 4837
+func ClassifyReturnRoute(isp string, hops []wsproto.TracerouteHop, extra *ReturnRouteClassifier) string {
+	var seen5943, seen20297, seen163, seen9929, seen10099, seen4837, seen58807, seen58453, seen9808 bool
+
+	for _, h := range hops {
+		asn := normalizeASN(h.ASN)
+		if asn == "" && h.IP != "" {
+			asn = classifyIPThreeTier(h.IP, extra)
+		}
+		ip := strings.TrimSpace(h.IP)
+		// Tier-1 IP signature prefixes for China carriers
+		if strings.HasPrefix(ip, "59.43.") {
+			seen5943 = true
+		}
+		if strings.HasPrefix(ip, "202.97.") {
+			seen20297 = true
+		}
+		if strings.HasPrefix(ip, "218.105.") || strings.HasPrefix(ip, "210.51.") {
+			seen9929 = true
+		}
+		if strings.HasPrefix(ip, "219.158.") {
+			seen4837 = true
+		}
+		if strings.HasPrefix(ip, "223.120.") || strings.HasPrefix(ip, "221.183.") {
+			seen58453 = true
+		}
+
+		switch asn {
+		case "AS4809":
+			seen5943 = true
+		case "AS4134":
+			seen163 = true
+		case "AS9929":
+			seen9929 = true
+		case "AS10099":
+			seen10099 = true
+		case "AS4837":
+			seen4837 = true
+		case "AS58807":
+			seen58807 = true
+		case "AS58453":
+			seen58453 = true
+		case "AS9808":
+			seen9808 = true
+		}
+	}
+
+	switch strings.ToLower(strings.TrimSpace(isp)) {
+	case "telecom", "ct":
+		if seen5943 && !seen20297 {
+			return "CN2 GIA"
+		}
+		if seen5943 && seen20297 {
+			return "CN2 GT"
+		}
+		if seen20297 || seen163 {
+			return "163"
+		}
+	case "unicom", "cu":
+		if seen9929 && seen10099 {
+			return "CUG VIP"
+		}
+		if seen9929 {
+			return "9929"
+		}
+		if seen10099 && seen4837 {
+			return "CUG 优化"
+		}
+		if seen4837 {
+			return "4837"
+		}
+	case "mobile", "cm":
+		if seen58807 {
+			return "CMIN2"
+		}
+		if seen58453 {
+			return "CMI"
+		}
+		if seen9808 {
+			return "CMNET"
+		}
+	default:
+		// Auto-detect across all 3 carriers when ISP is unspecified.
+		if seen5943 && !seen20297 {
+			return "CN2 GIA"
+		}
+		if seen5943 && seen20297 {
+			return "CN2 GT"
+		}
+		if seen58807 {
+			return "CMIN2"
+		}
+		if seen9929 && seen10099 {
+			return "CUG VIP"
+		}
+		if seen9929 {
+			return "9929"
+		}
+		if seen10099 && seen4837 {
+			return "CUG 优化"
+		}
+		if seen58453 {
+			return "CMI"
+		}
+		if seen4837 {
+			return "4837"
+		}
+		if seen20297 || seen163 {
+			return "163"
+		}
+		if seen9808 {
+			return "CMNET"
+		}
+	}
+	return "UNKNOWN"
+}
+
+func normalizeASN(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "AS") {
+		if _, err := strconv.Atoi(s); err == nil {
+			return "AS" + s
+		}
+	}
+	return s
+}
+
+func classifyIPThreeTier(ipStr string, extra *ReturnRouteClassifier) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return ""
+	}
+	// Tier 1: Local built-in China carrier signature prefixes.
+	for _, r := range builtinASNPrefixes {
+		if r.Prefix.Contains(addr) {
+			return r.ASN
+		}
+	}
+	// Tier 2: Cached GitHub BGP prefix table.
+	if extra != nil {
+		for _, r := range extra.BGPPrefixes {
+			if r.Prefix.Contains(addr) {
+				return r.ASN
+			}
+		}
+		// Tier 3: Live Cymru/RIPEstat/BGPView fallback.
+		if extra.Tier3Lookup != nil {
+			return normalizeASN(extra.Tier3Lookup(ipStr))
+		}
+	}
+	return ""
+}
+
+var builtinASNPrefixes = []BGPPrefixRule{
+	{Prefix: netip.MustParsePrefix("59.43.0.0/16"), ASN: "AS4809"},
+	{Prefix: netip.MustParsePrefix("202.97.0.0/16"), ASN: "AS4134"},
+	{Prefix: netip.MustParsePrefix("218.105.0.0/16"), ASN: "AS9929"},
+	{Prefix: netip.MustParsePrefix("210.51.0.0/16"), ASN: "AS9929"},
+	{Prefix: netip.MustParsePrefix("219.158.0.0/16"), ASN: "AS4837"},
+	{Prefix: netip.MustParsePrefix("223.120.0.0/16"), ASN: "AS58453"},
+	{Prefix: netip.MustParsePrefix("221.183.0.0/16"), ASN: "AS58453"},
+	{Prefix: netip.MustParsePrefix("221.176.0.0/16"), ASN: "AS9808"},
+}
+
+// ReturnRouteStateRow represents a row in return_route_states.
+type ReturnRouteStateRow struct {
+	NodeUUID            string `json:"node_uuid"`
+	TargetID            string `json:"target_id"`
+	CurrentRoute        string `json:"current_route"`
+	ExpectedRoute       string `json:"expected_route"`
+	State               string `json:"state"` // normal | switched | observing | suspected_blocked
+	ConsecutiveMismatch int    `json:"consecutive_mismatch"`
+	ConsecutiveRecovery int    `json:"consecutive_recovery"`
+	NotifiedAnomaly     bool   `json:"notified_anomaly"`
+	LastCheckedAt       string `json:"last_checked_at"`
+	UpdatedAt           string `json:"updated_at"`
+}
+
+// ProcessReturnRouteCheck executes the edge-triggered return-route state machine (Spec 4.4 & 6.2):
+// - switch_confirm (default 2) consecutive mismatches => state="switched", notified_anomaly=1, sends STRICTLY 1 alert
+// - Subsequent identical mismatches while notified_anomaly=1 => SILENT (zero spam!)
+// - recovery_confirm (default 3) consecutive matches => state="normal", notified_anomaly=0, sends STRICTLY 1 recovery alert.
+// Returns notificationKind: "" | "switched" | "recovered".
+func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetID, detectedRoute, expectedRoute string, switchConfirm, recoveryConfirm int, now time.Time) (string, *ReturnRouteStateRow, error) {
+	if switchConfirm <= 0 {
+		switchConfirm = 2
+	}
+	if recoveryConfirm <= 0 {
+		recoveryConfirm = 3
+	}
+	nowStr := db.FormatUTC(now.UTC())
+
+	var st ReturnRouteStateRow
+	var notifiedInt int
+	var lastChecked sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT node_uuid, target_id, current_route, expected_route, state,
+		       consecutive_mismatch, consecutive_recovery, notified_anomaly, last_checked_at, updated_at
+		FROM return_route_states
+		WHERE node_uuid = ? AND target_id = ?
+	`, nodeUUID, targetID).Scan(
+		&st.NodeUUID, &st.TargetID, &st.CurrentRoute, &st.ExpectedRoute, &st.State,
+		&st.ConsecutiveMismatch, &st.ConsecutiveRecovery, &notifiedInt, &lastChecked, &st.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		st = ReturnRouteStateRow{
+			NodeUUID:      nodeUUID,
+			TargetID:      targetID,
+			ExpectedRoute: expectedRoute,
+			State:         "normal",
+		}
+	} else if err != nil {
+		return "", nil, err
+	} else {
+		st.NotifiedAnomaly = notifiedInt == 1
+	}
+
+	if expectedRoute != "" {
+		st.ExpectedRoute = expectedRoute
+	}
+	st.CurrentRoute = detectedRoute
+	st.LastCheckedAt = nowStr
+	st.UpdatedAt = nowStr
+
+	notifyAction := ""
+	isMatch := st.ExpectedRoute == "" || strings.EqualFold(detectedRoute, st.ExpectedRoute)
+	if !isMatch {
+		st.ConsecutiveMismatch++
+		st.ConsecutiveRecovery = 0
+		if st.ConsecutiveMismatch >= switchConfirm {
+			st.State = "switched"
+			if !st.NotifiedAnomaly {
+				// Edge-triggered: notify STRICTLY ONCE per anomaly until recovered!
+				st.NotifiedAnomaly = true
+				notifyAction = "switched"
+			}
+		}
+	} else {
+		st.ConsecutiveMismatch = 0
+		if st.NotifiedAnomaly || st.State == "switched" {
+			st.ConsecutiveRecovery++
+			if st.ConsecutiveRecovery >= recoveryConfirm {
+				st.State = "normal"
+				st.ConsecutiveRecovery = 0
+				if st.NotifiedAnomaly {
+					st.NotifiedAnomaly = false
+					notifyAction = "recovered"
+				}
+			}
+		} else {
+			st.State = "normal"
+			st.ConsecutiveRecovery = 0
+		}
+	}
+
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO return_route_states (
+			node_uuid, target_id, current_route, expected_route, state,
+			consecutive_mismatch, consecutive_recovery, notified_anomaly, last_checked_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(node_uuid, target_id) DO UPDATE SET
+			current_route = excluded.current_route,
+			expected_route = excluded.expected_route,
+			state = excluded.state,
+			consecutive_mismatch = excluded.consecutive_mismatch,
+			consecutive_recovery = excluded.consecutive_recovery,
+			notified_anomaly = excluded.notified_anomaly,
+			last_checked_at = excluded.last_checked_at,
+			updated_at = excluded.updated_at
+	`, st.NodeUUID, st.TargetID, st.CurrentRoute, st.ExpectedRoute, st.State,
+		st.ConsecutiveMismatch, st.ConsecutiveRecovery, boolToInt(st.NotifiedAnomaly), st.LastCheckedAt, st.UpdatedAt); err != nil {
+		return "", nil, fmt.Errorf("upsert return_route_states: %w", err)
+	}
+
+	if notifyAction != "" && s.notifier != nil {
+		srvName := s.lookupServerName(ctx, nodeUUID)
+		if notifyAction == "switched" {
+			_ = s.notifier.Send(ctx, notify.Event{
+				Type:       notify.EventReturnRoute,
+				Severity:   notify.SeverityWarning,
+				NodeUUID:   nodeUUID,
+				NodeName:   srvName,
+				Title:      "回程线路切换告警",
+				Body:       fmt.Sprintf("目标 %s 预期 %s → 当前 %s (连续 %d 次确认，相同异常仅通知 1 次)", targetID, st.ExpectedRoute, st.CurrentRoute, switchConfirm),
+				OccurredAt: now,
+			})
+		} else if notifyAction == "recovered" {
+			_ = s.notifier.Send(ctx, notify.Event{
+				Type:       notify.EventReturnRoute,
+				Severity:   notify.SeverityRecovery,
+				IsRecovery: true,
+				NodeUUID:   nodeUUID,
+				NodeName:   srvName,
+				Title:      "回程线路恢复正常",
+				Body:       fmt.Sprintf("目标 %s 已连续 %d 次恢复至预期线路 %s", targetID, recoveryConfirm, st.ExpectedRoute),
+				OccurredAt: now,
+			})
+		}
+	}
+	return notifyAction, &st, nil
+}
+
+// ============================================================================
+// 8. Mainland Reachability Suspected-Blocked Joint Detector (Spec 4.4)
+// ============================================================================
+
+// ReachabilityCarrierSample captures one carrier's traceroute + linked ping sample.
+type ReachabilityCarrierSample struct {
+	ISP                string // mobile | telecom | unicom
+	Reached            bool
+	LastAnchorHop      string // IP/ASN of last reachable hop
+	LastReachableTTL   int
+	TrailingTimeouts   int
+	PingLossPct        float64 // 0..100 from linked ping task
+	PingSampleCount    int
+}
+
+type carrierBaselineState struct {
+	recentAnchors  []string
+	baselineAnchor string
+	baselineTTL    int
+	traceTruncated []bool
+	pingHighLoss   []bool
+	recoveryStreak int
+}
+
+type reachabilityGroupState struct {
+	State          string // normal | observing | suspected_blocked
+	HighConfidence bool
+	Carriers       map[string]*carrierBaselineState
+}
+
+// ReachabilityVerdict describes the outcome of evaluating mainland reachability for (nodeUUID, ipVersion).
+type ReachabilityVerdict struct {
+	State            string `json:"state"`
+	HighConfidence   bool   `json:"high_confidence"`
+	AnomalousISPs    int    `json:"anomalous_isps"`
+	Event            string `json:"event"` // "" | "observing" | "suspected_blocked" | "recovered"
+}
+
+// EvaluateMainlandReachability executes Spec 4.4 suspected-blocked joint detection:
+// - Baseline election: target reachable or same terminal anchor >= 2 of last 3 samples
+// - Single-carrier anomaly requires BOTH:
+//     >= 90% truncated traceroute (>=2 samples, stopped before baseline end with >=3 trailing timeouts)
+//     AND >= 90% Ping loss (>=2 samples)
+// - Node verdict: agentOnline && >=2 carriers anomalous -> observing -> suspected_blocked (3 carriers => high_confidence)
+// - Recovery: >=2 carriers recover consecutively recoveryConfirm times -> normal.
+func (s *Service) EvaluateMainlandReachability(nodeUUID string, ipVersion int, agentOnline bool, samples []ReachabilityCarrierSample, recoveryConfirm int) ReachabilityVerdict {
+	if recoveryConfirm <= 0 {
+		recoveryConfirm = 3
+	}
+	key := fmt.Sprintf("%s:v%d", nodeUUID, ipVersion)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	grp, ok := s.reachability[key]
+	if !ok {
+		grp = &reachabilityGroupState{
+			State:    "normal",
+			Carriers: make(map[string]*carrierBaselineState),
+		}
+		s.reachability[key] = grp
+	}
+
+	for _, sm := range samples {
+		isp := strings.ToLower(strings.TrimSpace(sm.ISP))
+		if isp == "" {
+			continue
+		}
+		cs, exists := grp.Carriers[isp]
+		if !exists {
+			cs = &carrierBaselineState{}
+			grp.Carriers[isp] = cs
+		}
+
+		// Baseline election: reached or same terminal anchor >= 2 of last 3 samples.
+		if sm.Reached || sm.LastAnchorHop != "" {
+			anchor := sm.LastAnchorHop
+			if sm.Reached && anchor == "" {
+				anchor = "TARGET_REACHED"
+			}
+			cs.recentAnchors = append(cs.recentAnchors, anchor)
+			if len(cs.recentAnchors) > 3 {
+				cs.recentAnchors = cs.recentAnchors[len(cs.recentAnchors)-3:]
+			}
+			if cs.baselineAnchor == "" {
+				if sm.Reached {
+					cs.baselineAnchor = anchor
+					if sm.LastReachableTTL > 0 {
+						cs.baselineTTL = sm.LastReachableTTL
+					} else {
+						cs.baselineTTL = 10
+					}
+				} else {
+					counts := make(map[string]int)
+					for _, a := range cs.recentAnchors {
+						counts[a]++
+						if counts[a] >= 2 {
+							cs.baselineAnchor = a
+							cs.baselineTTL = sm.LastReachableTTL
+							if cs.baselineTTL <= 0 {
+								cs.baselineTTL = 10
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+
+		// Truncated traceroute detection: not reached, stopped before baseline end, >= 3 trailing timeouts.
+		truncated := !sm.Reached && sm.TrailingTimeouts >= 3 && (cs.baselineTTL == 0 || sm.LastReachableTTL < cs.baselineTTL)
+		cs.traceTruncated = append(cs.traceTruncated, truncated)
+		if len(cs.traceTruncated) > 5 {
+			cs.traceTruncated = cs.traceTruncated[len(cs.traceTruncated)-5:]
+		}
+
+		highLoss := sm.PingSampleCount >= 2 && sm.PingLossPct >= 90.0
+		cs.pingHighLoss = append(cs.pingHighLoss, highLoss)
+		if len(cs.pingHighLoss) > 5 {
+			cs.pingHighLoss = cs.pingHighLoss[len(cs.pingHighLoss)-5:]
+		}
+
+		if !truncated && !highLoss {
+			cs.recoveryStreak++
+		} else {
+			cs.recoveryStreak = 0
+		}
+	}
+
+	anomalousCount := 0
+	recoveredCount := 0
+	for _, cs := range grp.Carriers {
+		if cs.baselineAnchor == "" {
+			continue
+		}
+		if len(cs.traceTruncated) >= 2 && len(cs.pingHighLoss) >= 2 {
+			truncRatio := boolTrueRatio(cs.traceTruncated)
+			lossRatio := boolTrueRatio(cs.pingHighLoss)
+			if truncRatio >= 0.90 && lossRatio >= 0.90 {
+				anomalousCount++
+			}
+		}
+		if cs.recoveryStreak >= recoveryConfirm {
+			recoveredCount++
+		}
+	}
+
+	verdict := ReachabilityVerdict{
+		State:          grp.State,
+		HighConfidence: grp.HighConfidence,
+		AnomalousISPs:  anomalousCount,
+	}
+
+	if agentOnline && anomalousCount >= 2 {
+		grp.HighConfidence = anomalousCount >= 3
+		verdict.HighConfidence = grp.HighConfidence
+		switch grp.State {
+		case "normal":
+			grp.State = "observing"
+			verdict.State = "observing"
+			verdict.Event = "observing"
+		case "observing":
+			grp.State = "suspected_blocked"
+			verdict.State = "suspected_blocked"
+			verdict.Event = "suspected_blocked"
+		default:
+			verdict.State = grp.State
+		}
+		return verdict
+	}
+
+	if (grp.State == "suspected_blocked" || grp.State == "observing") && recoveredCount >= 2 {
+		prev := grp.State
+		grp.State = "normal"
+		grp.HighConfidence = false
+		verdict.State = "normal"
+		verdict.HighConfidence = false
+		if prev == "suspected_blocked" {
+			verdict.Event = "recovered"
+		}
+	}
+	return verdict
+}
+
+func boolTrueRatio(vals []bool) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	n := 0
+	for _, v := range vals {
+		if v {
+			n++
+		}
+	}
+	return float64(n) / float64(len(vals))
+}
+
+func (s *Service) ListReturnRouteStates(ctx context.Context, nodeUUID string) ([]ReturnRouteStateRow, error) {
+	q := `
+		SELECT node_uuid, target_id, current_route, expected_route, state,
+		       consecutive_mismatch, consecutive_recovery, notified_anomaly, last_checked_at, updated_at
+		FROM return_route_states
+	`
+	var args []any
+	if nodeUUID != "" {
+		q += " WHERE node_uuid = ?"
+		args = append(args, nodeUUID)
+	}
+	q += " ORDER BY updated_at DESC"
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ReturnRouteStateRow, 0)
+	for rows.Next() {
+		var r ReturnRouteStateRow
+		var notif int
+		var lastChecked sql.NullString
+		if err := rows.Scan(
+			&r.NodeUUID, &r.TargetID, &r.CurrentRoute, &r.ExpectedRoute, &r.State,
+			&r.ConsecutiveMismatch, &r.ConsecutiveRecovery, &notif, &lastChecked, &r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.NotifiedAnomaly = notif == 1
+		if lastChecked.Valid {
+			r.LastCheckedAt = lastChecked.String
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// --- HTTP Handlers for Alert Rules, Events & Return Route States ---
+
+func (s *Service) handleListReturnRouteStates(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListReturnRouteStates(r.Context(), r.URL.Query().Get("node_uuid"))
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Service) handleListAlertRules(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListAlertRules(r.Context(), r.URL.Query().Get("kind"))
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Service) handleCreateAlertRule(w http.ResponseWriter, r *http.Request) {
+	var req UpsertAlertRuleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+		return
+	}
+	rule, err := s.CreateAlertRule(r.Context(), req)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "monitor.alerts.create", "alert_rule", rule.ID, audit.StatusOK, map[string]any{"kind": rule.Kind})
+	apierr.WriteJSON(w, http.StatusCreated, rule)
+}
+
+func (s *Service) handleUpdateAlertRule(w http.ResponseWriter, r *http.Request) {
+	var req UpsertAlertRuleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+		return
+	}
+	id := r.PathValue("id")
+	rule, err := s.UpdateAlertRule(r.Context(), id, req)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "monitor.alerts.update", "alert_rule", id, audit.StatusOK, map[string]any{"kind": rule.Kind})
+	apierr.WriteJSON(w, http.StatusOK, rule)
+}
+
+func (s *Service) handleDeleteAlertRule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.DeleteAlertRule(r.Context(), id); err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "monitor.alerts.delete", "alert_rule", id, audit.StatusOK, nil)
+	apierr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Service) handleSetAlertRuleSilence(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SilenceMode string `json:"silence_mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.SetAlertRuleSilence(r.Context(), id, req.SilenceMode); err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "monitor.alerts.silence", "alert_rule", id, audit.StatusOK, map[string]any{"silence_mode": req.SilenceMode})
+	apierr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Service) handleListAlertEvents(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.ListAlertEvents(r.Context(), r.URL.Query().Get("kind"), limit)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// --- Helpers ---
+
+func (s *Service) insertAlertEvent(ctx context.Context, kind, nodeUUID, severity, title, body string, ts time.Time) {
+	var nodeSQL sql.NullString
+	if nodeUUID != "" {
+		nodeSQL = sql.NullString{String: nodeUUID, Valid: true}
+	}
+	_, _ = s.db.ExecContext(ctx, `
+		INSERT INTO alert_events(kind, node_uuid, severity, title, body, created_at)
+		VALUES(?, ?, ?, ?, ?, ?)
+	`, kind, nodeSQL, severity, title, body, db.FormatUTC(ts.UTC()))
+}
+
+func (s *Service) lookupServerName(ctx context.Context, uuid string) string {
+	var name string
+	if err := s.db.QueryRowContext(ctx, `SELECT name FROM servers WHERE uuid = ?`, uuid).Scan(&name); err == nil && name != "" {
+		return name
+	}
+	return uuid
+}
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func floatConfig(cfg map[string]any, key string, def float64) float64 {
+	if cfg == nil {
+		return def
+	}
+	if v, ok := cfg[key]; ok {
+		switch n := v.(type) {
+		case float64:
+			return n
+		case int:
+			return float64(n)
+		}
+	}
+	return def
+}

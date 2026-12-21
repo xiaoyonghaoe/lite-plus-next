@@ -715,6 +715,53 @@ func (s *Service) BuildTrafficReport(ctx context.Context, period string, nowUTC 
 	return strings.Join(lines, "\n"), nil
 }
 
+// SendTrafficReport builds and dispatches a consolidated traffic summary report via notifier and alert_events.
+func (s *Service) SendTrafficReport(ctx context.Context, period string, nowUTC time.Time) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(period))
+	if p == "" {
+		p = "daily"
+	}
+	report, err := s.BuildTrafficReport(ctx, p, nowUTC)
+	if err != nil {
+		return "", err
+	}
+	title := "流量统计报表 (" + p + ")"
+	s.insertAlertEvent(ctx, "traffic", "", notify.SeverityInfo, title, report, nowUTC)
+	if s.notifier != nil {
+		_ = s.notifier.Send(ctx, notify.Event{
+			Type:       notify.EventRenewalExpiry,
+			Severity:   notify.SeverityInfo,
+			Title:      title,
+			Body:       report,
+			OccurredAt: nowUTC,
+			Meta:       map[string]any{"subtype": "traffic_report", "period": p},
+		})
+	}
+	return report, nil
+}
+
+// StartTrafficReportScheduler runs a background loop that dispatches the daily traffic report at 00:00 CST.
+func (s *Service) StartTrafficReportScheduler(ctx context.Context) {
+	go func() {
+		lastSentCSTDate := s.now().In(BeijingTZ).Format("2006-01-02")
+		ticker := time.NewTicker(1 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				now := s.now().UTC()
+				curDate := now.In(BeijingTZ).Format("2006-01-02")
+				if curDate != lastSentCSTDate {
+					lastSentCSTDate = curDate
+					_, _ = s.SendTrafficReport(ctx, "daily", now)
+				}
+			}
+		}
+	}()
+}
+
 // ============================================================================
 // 5. Ping Loss Alert Evaluator
 // ============================================================================
@@ -1305,30 +1352,34 @@ func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetI
 		return "", nil, fmt.Errorf("upsert return_route_states: %w", err)
 	}
 
-	if notifyAction != "" && s.notifier != nil {
-		srvName := s.lookupServerName(ctx, nodeUUID)
-		if notifyAction == "switched" {
-			_ = s.notifier.Send(ctx, notify.Event{
-				Type:       notify.EventReturnRoute,
-				Severity:   notify.SeverityWarning,
-				NodeUUID:   nodeUUID,
-				NodeName:   srvName,
-				Title:      "回程线路切换告警",
-				Body:       fmt.Sprintf("目标 %s 预期 %s → 当前 %s (连续 %d 次确认，相同异常仅通知 1 次)", targetID, st.ExpectedRoute, st.CurrentRoute, switchConfirm),
-				OccurredAt: now,
-			})
-		} else if notifyAction == "recovered" {
-			_ = s.notifier.Send(ctx, notify.Event{
-				Type:       notify.EventReturnRoute,
-				Severity:   notify.SeverityRecovery,
-				IsRecovery: true,
-				NodeUUID:   nodeUUID,
-				NodeName:   srvName,
-				Title:      "回程线路恢复正常",
-				Body:       fmt.Sprintf("目标 %s 已连续 %d 次恢复至预期线路 %s", targetID, recoveryConfirm, st.ExpectedRoute),
-				OccurredAt: now,
-			})
+	if notifyAction != "" {
+		if s.notifier != nil {
+			srvName := s.lookupServerName(ctx, nodeUUID)
+			if notifyAction == "switched" {
+				_ = s.notifier.Send(ctx, notify.Event{
+					Type:       notify.EventReturnRoute,
+					Severity:   notify.SeverityWarning,
+					NodeUUID:   nodeUUID,
+					NodeName:   srvName,
+					Title:      "回程线路切换告警",
+					Body:       fmt.Sprintf("目标 %s 预期 %s → 当前 %s (连续 %d 次确认，相同异常仅通知 1 次)", targetID, st.ExpectedRoute, st.CurrentRoute, switchConfirm),
+					OccurredAt: now,
+				})
+			} else if notifyAction == "recovered" {
+				_ = s.notifier.Send(ctx, notify.Event{
+					Type:       notify.EventReturnRoute,
+					Severity:   notify.SeverityRecovery,
+					IsRecovery: true,
+					NodeUUID:   nodeUUID,
+					NodeName:   srvName,
+					Title:      "回程线路恢复正常",
+					Body:       fmt.Sprintf("目标 %s 已连续 %d 次恢复至预期线路 %s", targetID, recoveryConfirm, st.ExpectedRoute),
+					OccurredAt: now,
+				})
+			}
 		}
+		// Immediately trigger debounced CF public probe sync on return-route state flip/recovery.
+		_, _ = s.SyncPublicProbeToKV(ctx, true)
 	}
 	return notifyAction, &st, nil
 }
@@ -1654,6 +1705,35 @@ func (s *Service) handleListAlertEvents(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Service) handleSendTrafficReport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Period string `json:"period"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	period := strings.ToLower(strings.TrimSpace(req.Period))
+	if period == "" {
+		period = "today"
+	}
+	switch period {
+	case "today", "daily", "weekly", "monthly":
+	default:
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "period must be today, daily, weekly, or monthly").
+			WithField("period").WithAllowedValues("today", "daily", "weekly", "monthly"))
+		return
+	}
+	report, err := s.SendTrafficReport(r.Context(), period, s.now().UTC())
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "monitor.traffic_report.send", "traffic_report", period, audit.StatusOK, map[string]any{"period": period})
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{
+		"sent":   true,
+		"period": period,
+		"report": report,
+	})
 }
 
 // --- Helpers ---

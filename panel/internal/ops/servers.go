@@ -159,6 +159,8 @@ type UpdateServerRequest struct {
 	TrafficLimitBytes  *int64  `json:"traffic_limit_bytes,omitempty"`
 	TrafficLimitType   *string `json:"traffic_limit_type,omitempty"`
 	TrafficResetDay    *int    `json:"traffic_reset_day,omitempty"`
+	TrafficResetTime   *string `json:"traffic_reset_time,omitempty"`
+	TrafficResetTZ     *string `json:"traffic_reset_tz,omitempty"`
 	BillingPriceMicros *int64  `json:"billing_price_micros,omitempty"`
 	BillingCurrency    *string `json:"billing_currency,omitempty"`
 	BillingCycleDays   *int    `json:"billing_cycle_days,omitempty"`
@@ -591,6 +593,8 @@ func (s *Service) UpdateServer(ctx context.Context, uuid string, req UpdateServe
 	}
 
 	sshPortChanged := false
+	ipChanged := false
+	trafficScheduleChanged := false
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
 		if n == "" || len(n) > 100 {
@@ -624,10 +628,18 @@ func (s *Service) UpdateServer(ctx context.Context, uuid string, req UpdateServe
 		cur.BandwidthText = NormalizeBandwidth(*req.BandwidthText)
 	}
 	if req.IPv4 != nil {
-		cur.IPv4 = strings.TrimSpace(*req.IPv4)
+		v := strings.TrimSpace(*req.IPv4)
+		if v != cur.IPv4 {
+			ipChanged = true
+			cur.IPv4 = v
+		}
 	}
 	if req.IPv6 != nil {
-		cur.IPv6 = strings.TrimSpace(*req.IPv6)
+		v := strings.TrimSpace(*req.IPv6)
+		if v != cur.IPv6 {
+			ipChanged = true
+			cur.IPv6 = v
+		}
 	}
 	if req.DialStack != nil {
 		ds := strings.TrimSpace(*req.DialStack)
@@ -663,7 +675,13 @@ func (s *Service) UpdateServer(ctx context.Context, uuid string, req UpdateServe
 		if *req.TrafficResetDay < 0 || *req.TrafficResetDay > 31 {
 			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "traffic_reset_day must be 0..31").WithField("traffic_reset_day")
 		}
-		cur.TrafficResetDay = *req.TrafficResetDay
+		if *req.TrafficResetDay != cur.TrafficResetDay {
+			trafficScheduleChanged = true
+			cur.TrafficResetDay = *req.TrafficResetDay
+		}
+	}
+	if req.TrafficResetTime != nil || req.TrafficResetTZ != nil {
+		trafficScheduleChanged = true
 	}
 	if req.BillingPriceMicros != nil {
 		if *req.BillingPriceMicros < 0 {
@@ -729,6 +747,28 @@ func (s *Service) UpdateServer(ctx context.Context, uuid string, req UpdateServe
 	if sshPortChanged {
 		// Sync firewall SSH port rule to agent if connected (non-fatal if offline).
 		_, _ = s.PushFirewallApply(ctx, uuid)
+	}
+	if trafficScheduleChanged {
+		// Sync traffic reset schedule into deployment profile and push agent.config.apply.
+		if prof, perr := s.GetDeploymentProfile(ctx, uuid); perr == nil {
+			prof.Config.TrafficResetDay = cur.TrafficResetDay
+			if req.TrafficResetTime != nil && strings.TrimSpace(*req.TrafficResetTime) != "" {
+				prof.Config.TrafficResetTime = strings.TrimSpace(*req.TrafficResetTime)
+			}
+			if req.TrafficResetTZ != nil && strings.TrimSpace(*req.TrafficResetTZ) != "" {
+				prof.Config.TrafficResetTZ = strings.TrimSpace(*req.TrafficResetTZ)
+			}
+			_, _ = s.UpdateDeploymentProfile(ctx, uuid, prof.Config)
+			_, _ = s.ApplyDeploymentProfile(ctx, uuid)
+		}
+	}
+	if ipChanged {
+		s.mu.RLock()
+		cb := s.onIPChanged
+		s.mu.RUnlock()
+		if cb != nil {
+			cb(ctx, uuid)
+		}
 	}
 	return cur, nil
 }

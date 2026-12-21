@@ -187,6 +187,11 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 		return deps.Auth.Authenticate(deps.Auth.RequireSessionOnly(deps.Audit)(h))
 	}
 
+	// Public non-root agent install scripts (Linux systemd, macOS launchd, Windows PowerShell)
+	mux.HandleFunc("GET /install-agent.sh", s.handleInstallAgentLinuxScript)
+	mux.HandleFunc("GET /install-agent-macos.sh", s.handleInstallAgentMacOSScript)
+	mux.HandleFunc("GET /install-agent.ps1", s.handleInstallAgentWindowsScript)
+
 	// Dashboard summary
 	mux.Handle("GET /api/v1/dashboard/summary", readScoped(s.handleDashboardSummary))
 
@@ -230,6 +235,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("DELETE /api/v1/monitor/alerts/rules/{id}", operateScoped(s.handleDeleteAlertRule))
 	mux.Handle("PUT /api/v1/monitor/alerts/rules/{id}/silence", operateScoped(s.handleSetAlertRuleSilence))
 	mux.Handle("GET /api/v1/monitor/alerts/events", readScoped(s.handleListAlertEvents))
+	mux.Handle("POST /api/v1/monitor/traffic-report/send", operateScoped(s.handleSendTrafficReport))
 
 	// Firewall Tab 1 (Port/Inbound Rules — strictly excludes SSH rules)
 	mux.Handle("GET /api/v1/firewall/nodes/{uuid}/policy", readScoped(s.handleGetFirewallPolicy))

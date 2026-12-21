@@ -389,6 +389,30 @@ func (w *LogWatcher) TailFileOnce(sourceID string) ([]L7Hit, error) {
 	return allHits, nil
 }
 
+// SourceIDs returns a snapshot of all configured log source IDs.
+func (w *LogWatcher) SourceIDs() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ids := make([]string, 0, len(w.sources))
+	for id := range w.sources {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// TailAllOnce polls all configured file-based log sources once and returns all triggered L7 hits.
+func (w *LogWatcher) TailAllOnce() []L7Hit {
+	ids := w.SourceIDs()
+	var hits []L7Hit
+	for _, id := range ids {
+		h, err := w.TailFileOnce(id)
+		if err == nil && len(h) > 0 {
+			hits = append(hits, h...)
+		}
+	}
+	return hits
+}
+
 // FlushCursors atomically persists dirty log cursors to disk (called on a delayed schedule, never every second).
 func (w *LogWatcher) FlushCursors() error {
 	w.mu.Lock()

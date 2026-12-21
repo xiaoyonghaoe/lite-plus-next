@@ -600,7 +600,25 @@ func (s *Service) ReorderInbounds(ctx context.Context, orderedIDs []string) erro
 			return fmt.Errorf("reorder inbound %s: %w", id, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	// Mark all users referencing any reordered inbound dirty so CF KV subscription order refreshes.
+	var userIDs []string
+	if rows, rerr := s.db.QueryContext(ctx, `SELECT DISTINCT user_id FROM user_grants`); rerr == nil {
+		for rows.Next() {
+			var uid string
+			if rows.Scan(&uid) == nil && uid != "" {
+				userIDs = append(userIDs, uid)
+			}
+		}
+		_ = rows.Close()
+	}
+	if len(userIDs) > 0 {
+		s.notifySubDirty(ctx, userIDs, false)
+	}
+	return nil
 }
 
 // ProbeReality dispatches proxy.reality.probe RPC to nodeUUID for REALITY target verification.

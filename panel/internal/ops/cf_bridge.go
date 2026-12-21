@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -134,7 +135,7 @@ func (c *CloudflareKVClient) Delete(ctx context.Context, accountID, namespaceID,
 // 1. CF Public Probe Sync (Strict Sanitization Filter -> probe:live / history / meta)
 // ============================================================================
 
-// SanitizedProbeLive is written to PUBLIC_KV under "probe:live".
+// SanitizedProbeLive is written to PUBLIC_KV under "probe:live" (aligned with cf-pages/functions/types.ts ProbeLiveKV).
 // Strictly omits: hidden servers, real ipv4/ipv6, private_remark, agent tokens, and private billing prices!
 type SanitizedProbeLive struct {
 	UpdatedAt string                   `json:"updated_at"`
@@ -142,92 +143,141 @@ type SanitizedProbeLive struct {
 }
 
 type SanitizedProbeLiveNode struct {
-	UUID              string                   `json:"uuid"`
-	Name              string                   `json:"name"`
-	Region            string                   `json:"region"`
-	Online            bool                     `json:"online"`
-	LastSeenAt        string                   `json:"last_seen_at,omitempty"`
-	CPUUsage          float64                  `json:"cpu_usage"`
-	MemUsedPct        float64                  `json:"mem_used_pct"`
-	SwapUsedPct       float64                  `json:"swap_used_pct"`
-	DiskUsedPct       float64                  `json:"disk_used_pct"`
-	Load1             float64                  `json:"load1"`
-	NetInRate         uint64                   `json:"net_in_rate"`
-	NetOutRate        uint64                   `json:"net_out_rate"`
-	CycleUsedBytes    int64                    `json:"cycle_used_bytes"`
-	TrafficLimitBytes int64                    `json:"traffic_limit_bytes"`
-	TrafficResetDay   int                      `json:"traffic_reset_day"`
-	Latencies         []SanitizedLatencyItem   `json:"latencies,omitempty"`
-	ReturnRoutes      []SanitizedRouteItem     `json:"return_routes,omitempty"`
+	UUID            string                 `json:"uuid"`
+	Name            string                 `json:"name"`
+	Region          string                 `json:"region"`
+	OS              string                 `json:"os"`
+	Arch            string                 `json:"arch"`
+	Online          bool                   `json:"online"`
+	LastSeenAt      string                 `json:"last_seen_at"`
+	CPUPct          float64                `json:"cpu_pct"`
+	MemPct          float64                `json:"mem_pct"`
+	SwapPct         float64                `json:"swap_pct"`
+	DiskPct         float64                `json:"disk_pct"`
+	Load1           float64                `json:"load_1"`
+	NetUpBPS        uint64                 `json:"net_up_bps"`
+	NetDownBPS      uint64                 `json:"net_down_bps"`
+	TotalUpBytes    uint64                 `json:"total_up_bytes"`
+	TotalDownBytes  uint64                 `json:"total_down_bytes"`
+	MonthUsedBytes  int64                  `json:"month_used_bytes"`
+	MonthLimitBytes int64                  `json:"month_limit_bytes"`
+	TrafficResetDay int                    `json:"traffic_reset_day,omitempty"`
+	LatencyTargets  []SanitizedLatencyItem `json:"latency_targets"`
+	ReturnRoutes    []SanitizedRouteItem   `json:"return_routes,omitempty"`
 }
 
 type SanitizedLatencyItem struct {
-	TargetID   string  `json:"target_id"`
-	TargetName string  `json:"target_name"`
-	AvgRTTMs   float64 `json:"avg_rtt_ms"`
-	LossPct    float64 `json:"loss_pct"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	RTTMs   *float64 `json:"rtt_ms"`
+	LossPct float64  `json:"loss_pct"`
+	Bars1H  []string `json:"bars_1h"`
 }
 
 type SanitizedRouteItem struct {
-	TargetID     string `json:"target_id"`
-	CurrentRoute string `json:"current_route"`
-	State        string `json:"state"`
+	ISP   string `json:"isp"`
+	Route string `json:"route"`
+	OK    bool   `json:"ok"`
 }
 
-// SanitizedProbeMeta is written to PUBLIC_KV under "probe:meta".
+// SanitizedProbeMeta is written to PUBLIC_KV under "probe:meta" (aligned with cf-pages/functions/types.ts ProbeMetaKV).
 type SanitizedProbeMeta struct {
+	SiteTitle string                   `json:"site_title"`
 	UpdatedAt string                   `json:"updated_at"`
 	Nodes     []SanitizedProbeMetaNode `json:"nodes"`
 }
 
 type SanitizedProbeMetaNode struct {
-	UUID          string `json:"uuid"`
-	Name          string `json:"name"`
-	Tags          string `json:"tags"`
-	Weight        int    `json:"weight"`
-	Region        string `json:"region"`
-	PublicRemark  string `json:"public_remark"`
-	BandwidthText string `json:"bandwidth_text"`
-	OS            string `json:"os,omitempty"`
-	Arch          string `json:"arch,omitempty"`
-	CPUCores      int    `json:"cpu_cores,omitempty"`
-	MemTotal      uint64 `json:"mem_total,omitempty"`
-	DiskTotal     uint64 `json:"disk_total,omitempty"`
+	UUID           string `json:"uuid"`
+	Name           string `json:"name"`
+	Tags           string `json:"tags,omitempty"`
+	Weight         int    `json:"weight"`
+	Region         string `json:"region"`
+	PublicRemark   string `json:"public_remark,omitempty"`
+	BandwidthText  string `json:"bandwidth_text"`
+	OS             string `json:"os"`
+	Arch           string `json:"arch"`
+	CPUCores       int    `json:"cpu_cores"`
+	MemTotalBytes  uint64 `json:"mem_total_bytes"`
+	DiskTotalBytes uint64 `json:"disk_total_bytes"`
 }
 
-// SanitizedProbeHistory is written to PUBLIC_KV under "probe:history" (merged 24h points).
+// SanitizedProbeHistory is written to PUBLIC_KV under "probe:history" (aligned with cf-pages/functions/types.ts ProbeHistoryKV).
 type SanitizedProbeHistory struct {
-	UpdatedAt string                        `json:"updated_at"`
-	Nodes     map[string][]SanitizedHistPt  `json:"nodes"`
+	UpdatedAt string                              `json:"updated_at"`
+	Aggregate []SanitizedAggregateHistoryPoint    `json:"aggregate"`
+	ByNode    map[string]SanitizedNodeHistoryData `json:"by_node"`
 }
 
-type SanitizedHistPt struct {
-	TS        int64   `json:"ts"`
-	CPUPct    float64 `json:"cpu_pct"`
-	MemPct    float64 `json:"mem_pct"`
-	NetInBPS  uint64  `json:"net_in_bps"`
-	NetOutBPS uint64  `json:"net_out_bps"`
+type SanitizedAggregateHistoryPoint struct {
+	TS      string `json:"ts"`
+	UpBPS   uint64 `json:"up_bps"`
+	DownBPS uint64 `json:"down_bps"`
 }
 
-// BuildSanitizedProbeSnapshots constructs strictly sanitized probe:live, probe:history, and probe:meta payloads.
+type SanitizedNodeHistoryData struct {
+	Load []SanitizedLoadHistoryPoint `json:"load"`
+	Ping []SanitizedPingHistoryPoint `json:"ping"`
+}
+
+type SanitizedLoadHistoryPoint struct {
+	TS   string  `json:"ts"`
+	CPU  float64 `json:"cpu"`
+	Mem  float64 `json:"mem"`
+	Load float64 `json:"load"`
+}
+
+type SanitizedPingHistoryPoint struct {
+	TS      string   `json:"ts"`
+	Target  string   `json:"target"`
+	RTTMs   *float64 `json:"rtt_ms"`
+	LossPct float64  `json:"loss_pct"`
+}
+
+// BuildSanitizedProbeSnapshots constructs strictly sanitized probe:live, probe:history, and probe:meta payloads
+// aligned 1:1 with cf-pages/functions/types.ts.
 func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedProbeLive, *SanitizedProbeHistory, *SanitizedProbeMeta, error) {
 	servers, err := s.ListServers(ctx, "", "", "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	nowStr := db.FormatUTC(s.now().UTC())
+	now := s.now().UTC()
+	nowStr := db.FormatUTC(now)
 
-	// Target names for latency display.
+	siteTitle := "Lite-Plus Next"
+	var rawTitle string
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key = 'site_title'`).Scan(&rawTitle); err == nil && strings.TrimSpace(rawTitle) != "" {
+		siteTitle = strings.TrimSpace(rawTitle)
+	}
+
+	// Target names & ISPs for latency & return-route display.
 	targetNames := make(map[string]string)
+	targetISPs := make(map[string]string)
 	if targets, err := s.ListMonitorTargets(ctx, ""); err == nil {
 		for _, t := range targets {
 			targetNames[t.ID] = t.Name
+			if t.ISP != "" {
+				targetISPs[t.ID] = t.ISP
+			}
 		}
 	}
 
 	live := &SanitizedProbeLive{UpdatedAt: nowStr, Nodes: make([]SanitizedProbeLiveNode, 0)}
-	meta := &SanitizedProbeMeta{UpdatedAt: nowStr, Nodes: make([]SanitizedProbeMetaNode, 0)}
-	hist := &SanitizedProbeHistory{UpdatedAt: nowStr, Nodes: make(map[string][]SanitizedHistPt)}
+	meta := &SanitizedProbeMeta{SiteTitle: siteTitle, UpdatedAt: nowStr, Nodes: make([]SanitizedProbeMetaNode, 0)}
+	hist := &SanitizedProbeHistory{
+		UpdatedAt: nowStr,
+		Aggregate: make([]SanitizedAggregateHistoryPoint, 0),
+		ByNode:    make(map[string]SanitizedNodeHistoryData),
+	}
+
+	type aggBucket struct {
+		ts      time.Time
+		upBPS   uint64
+		downBPS uint64
+	}
+	aggByTS := make(map[int64]*aggBucket)
+	cutoff24h := now.Add(-24 * time.Hour)
+	cutoff1h := now.Add(-1 * time.Hour)
 
 	for _, srv := range servers {
 		// Strict sanitization: NEVER export hidden servers!
@@ -236,18 +286,19 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 		}
 
 		liveNode := SanitizedProbeLiveNode{
-			UUID:              srv.UUID,
-			Name:              srv.Name,
-			Region:            srv.EffectiveRegion,
-			Online:            srv.Online,
-			TrafficLimitBytes: srv.TrafficLimitBytes,
-			TrafficResetDay:   srv.TrafficResetDay,
+			UUID:            srv.UUID,
+			Name:            srv.Name,
+			Region:          srv.EffectiveRegion,
+			Online:          srv.Online,
+			MonthLimitBytes: srv.TrafficLimitBytes,
+			TrafficResetDay: srv.TrafficResetDay,
+			LatencyTargets:  make([]SanitizedLatencyItem, 0),
 		}
 		if srv.LastSeenAt != nil {
 			liveNode.LastSeenAt = *srv.LastSeenAt
 		}
 		if tr, err := s.GetServerTraffic(ctx, srv.UUID); err == nil {
-			liveNode.CycleUsedBytes = tr.EffectiveBytes
+			liveNode.MonthUsedBytes = tr.EffectiveBytes
 		}
 
 		metaNode := SanitizedProbeMetaNode{
@@ -260,65 +311,140 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 			BandwidthText: srv.BandwidthText,
 		}
 
+		nodeHist := SanitizedNodeHistoryData{
+			Load: make([]SanitizedLoadHistoryPoint, 0),
+			Ping: make([]SanitizedPingHistoryPoint, 0),
+		}
+
 		s.mu.RLock()
 		if nt, ok := s.telemetry[srv.UUID]; ok {
+			latestLoad := 0.0
 			if nt.latest != nil {
 				m := nt.latest.Metrics
-				liveNode.CPUUsage = m.CPUUsage
+				liveNode.OS = m.OS
+				liveNode.Arch = m.Arch
+				liveNode.CPUPct = m.CPUUsage
 				liveNode.Load1 = m.Load1
-				liveNode.NetInRate = m.NetInRate
-				liveNode.NetOutRate = m.NetOutRate
+				latestLoad = m.Load1
+				liveNode.NetUpBPS = m.NetOutRate
+				liveNode.NetDownBPS = m.NetInRate
+				liveNode.TotalUpBytes = m.NetOutTotal
+				liveNode.TotalDownBytes = m.NetInTotal
 				if m.MemTotal > 0 {
-					liveNode.MemUsedPct = float64(m.MemUsed) * 100.0 / float64(m.MemTotal)
+					liveNode.MemPct = float64(m.MemUsed) * 100.0 / float64(m.MemTotal)
 				}
 				if m.SwapTotal > 0 {
-					liveNode.SwapUsedPct = float64(m.SwapUsed) * 100.0 / float64(m.SwapTotal)
+					liveNode.SwapPct = float64(m.SwapUsed) * 100.0 / float64(m.SwapTotal)
 				}
 				if m.DiskTotal > 0 {
-					liveNode.DiskUsedPct = float64(m.DiskUsed) * 100.0 / float64(m.DiskTotal)
+					liveNode.DiskPct = float64(m.DiskUsed) * 100.0 / float64(m.DiskTotal)
 				}
 				metaNode.OS = m.OS
 				metaNode.Arch = m.Arch
 				metaNode.CPUCores = m.CPUCores
-				metaNode.MemTotal = m.MemTotal
-				metaNode.DiskTotal = m.DiskTotal
+				metaNode.MemTotalBytes = m.MemTotal
+				metaNode.DiskTotalBytes = m.DiskTotal
 			}
-			for tid, pts := range nt.pingSamples {
-				if len(pts) > 0 {
-					last := pts[len(pts)-1]
-					liveNode.Latencies = append(liveNode.Latencies, SanitizedLatencyItem{
-						TargetID:   tid,
-						TargetName: targetNames[tid],
-						AvgRTTMs:   last.rttMs,
-						LossPct:    last.lossPct,
+
+			// Latency targets + 12-bar 1h status history & ping history records.
+			tids := make([]string, 0, len(nt.pingSamples))
+			for tid := range nt.pingSamples {
+				tids = append(tids, tid)
+			}
+			sort.Strings(tids)
+			for _, tid := range tids {
+				pts := nt.pingSamples[tid]
+				if len(pts) == 0 {
+					continue
+				}
+				tName := targetNames[tid]
+				if tName == "" {
+					tName = tid
+				}
+				last := pts[len(pts)-1]
+				var rttPtr *float64
+				if last.lossPct < 100 && last.rttMs > 0 {
+					v := last.rttMs
+					rttPtr = &v
+				}
+				bars := buildLatencyBars1H(pts, cutoff1h)
+				liveNode.LatencyTargets = append(liveNode.LatencyTargets, SanitizedLatencyItem{
+					ID:      tid,
+					Name:    tName,
+					RTTMs:   rttPtr,
+					LossPct: last.lossPct,
+					Bars1H:  bars,
+				})
+				for _, pt := range pts {
+					if pt.ts.Before(cutoff24h) {
+						continue
+					}
+					var pRTT *float64
+					if pt.lossPct < 100 && pt.rttMs > 0 {
+						v := pt.rttMs
+						pRTT = &v
+					}
+					nodeHist.Ping = append(nodeHist.Ping, SanitizedPingHistoryPoint{
+						TS:      db.FormatUTC(pt.ts.UTC()),
+						Target:  tName,
+						RTTMs:   pRTT,
+						LossPct: pt.lossPct,
 					})
 				}
 			}
-			// Compact 24h history from 1h rollup (or 5m rollup fallback).
-			pts := make([]SanitizedHistPt, 0, len(nt.rollup1h))
-			cutoff24h := s.now().UTC().Add(-24 * time.Hour)
-			for _, b := range nt.rollup1h {
+
+			// Compact 24h load & aggregate bandwidth history from 1h rollup (falling back to 5m/1m when fresh).
+			sourceBuckets := nt.rollup1h
+			if len(sourceBuckets) < 2 && len(nt.rollup5m) > len(sourceBuckets) {
+				sourceBuckets = nt.rollup5m
+			}
+			if len(sourceBuckets) < 2 && len(nt.rollup1m) > len(sourceBuckets) {
+				sourceBuckets = nt.rollup1m
+			}
+			for _, b := range sourceBuckets {
 				if b.BucketStart.Before(cutoff24h) || b.Count == 0 {
 					continue
 				}
-				pts = append(pts, SanitizedHistPt{
-					TS:        b.BucketStart.Unix(),
-					CPUPct:    b.CPUSum / float64(b.Count),
-					MemPct:    b.MemPctSum / float64(b.Count),
-					NetInBPS:  b.NetInSum / uint64(b.Count),
-					NetOutBPS: b.NetOutSum / uint64(b.Count),
+				avgCPU := b.CPUSum / float64(b.Count)
+				avgMem := b.MemPctSum / float64(b.Count)
+				avgUp := b.NetOutSum / uint64(b.Count)
+				avgDown := b.NetInSum / uint64(b.Count)
+
+				nodeHist.Load = append(nodeHist.Load, SanitizedLoadHistoryPoint{
+					TS:   db.FormatUTC(b.BucketStart.UTC()),
+					CPU:  avgCPU,
+					Mem:  avgMem,
+					Load: latestLoad,
 				})
+
+				tsKey := b.BucketStart.UTC().Unix()
+				agg, exists := aggByTS[tsKey]
+				if !exists {
+					agg = &aggBucket{ts: b.BucketStart.UTC()}
+					aggByTS[tsKey] = agg
+				}
+				agg.upBPS += avgUp
+				agg.downBPS += avgDown
 			}
-			hist.Nodes[srv.UUID] = pts
 		}
 		s.mu.RUnlock()
 
+		hist.ByNode[srv.UUID] = nodeHist
+
 		if rrStates, err := s.ListReturnRouteStates(ctx, srv.UUID); err == nil {
 			for _, rs := range rrStates {
+				isp := targetISPs[rs.TargetID]
+				if isp == "" {
+					isp = targetNames[rs.TargetID]
+				}
+				if isp == "" {
+					isp = rs.TargetID
+				}
+				okState := strings.EqualFold(rs.State, "normal") || strings.EqualFold(rs.State, "ok")
 				liveNode.ReturnRoutes = append(liveNode.ReturnRoutes, SanitizedRouteItem{
-					TargetID:     rs.TargetID,
-					CurrentRoute: rs.CurrentRoute,
-					State:        rs.State,
+					ISP:   isp,
+					Route: rs.CurrentRoute,
+					OK:    okState,
 				})
 			}
 		}
@@ -327,7 +453,48 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 		meta.Nodes = append(meta.Nodes, metaNode)
 	}
 
+	aggKeys := make([]int64, 0, len(aggByTS))
+	for k := range aggByTS {
+		aggKeys = append(aggKeys, k)
+	}
+	sort.Slice(aggKeys, func(i, j int) bool { return aggKeys[i] < aggKeys[j] })
+	for _, k := range aggKeys {
+		b := aggByTS[k]
+		hist.Aggregate = append(hist.Aggregate, SanitizedAggregateHistoryPoint{
+			TS:      db.FormatUTC(b.ts),
+			UpBPS:   b.upBPS,
+			DownBPS: b.downBPS,
+		})
+	}
+
 	return live, hist, meta, nil
+}
+
+func buildLatencyBars1H(pts []pingMetricPoint, cutoff1h time.Time) []string {
+	recent := make([]pingMetricPoint, 0, 12)
+	for _, pt := range pts {
+		if !pt.ts.Before(cutoff1h) {
+			recent = append(recent, pt)
+		}
+	}
+	if len(recent) == 0 {
+		recent = pts
+	}
+	if len(recent) > 12 {
+		recent = recent[len(recent)-12:]
+	}
+	bars := make([]string, 0, len(recent))
+	for _, pt := range recent {
+		switch {
+		case pt.lossPct >= 50 || pt.rttMs <= 0:
+			bars = append(bars, "down")
+		case pt.lossPct >= 5:
+			bars = append(bars, "warn")
+		default:
+			bars = append(bars, "ok")
+		}
+	}
+	return bars
 }
 
 // SyncPublicProbeToKV pushes probe:live (throttled to probe_push_interval_min, or 5s debounce on stateFlip),

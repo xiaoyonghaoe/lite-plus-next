@@ -2,6 +2,9 @@ package nodemgt
 
 import (
 	"context"
+	stdcrypto "crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -12,11 +15,15 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
+	"net/http"
 	"net/netip"
+	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/crypto/acme"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
@@ -66,13 +73,115 @@ type BindRootCertInput struct {
 	ShareDomain string `json:"share_domain"`
 }
 
-// defaultACMEIssuer provides an RFC-clean DNS-01 issuance flow backed by cf.Service TXT presentation
-// and self-signed / ACME-compatible X.509 issuance when no external Let's Encrypt client is injected.
-type defaultACMEIssuer struct {
-	now func() time.Time
+const (
+	// LetsEncryptProductionDirectory is the default RFC 8555 ACME v2 production directory.
+	LetsEncryptProductionDirectory = acme.LetsEncryptURL
+	settingKeyACMEAccountKey       = "acme_account_key_enc"
+	acmeAccountKeyAAD              = "system_settings:acme_account_key"
+)
+
+// ACMEv2Issuer implements real RFC 8555 ACME v2 DNS-01 certificate issuance using golang.org/x/crypto/acme.
+// It persists its encrypted ECDSA P-256 ACME account key in system_settings so Let's Encrypt account
+// registrations are reused across restarts, supports configurable DirectoryURL for staging/tests,
+// and cleans up all DNS-01 TXT records via defer.
+type ACMEv2Issuer struct {
+	DirectoryURL string
+	Email        string
+	HTTPClient   *http.Client
+	DB           *sql.DB
+	Keys         *crypto.KeyRing
+	AccountKey   stdcrypto.Signer
+	Now          func() time.Time
+
+	mu sync.Mutex
 }
 
-func (d *defaultACMEIssuer) IssueDNS01(
+// NewACMEv2Issuer constructs a real RFC 8555 ACME v2 DNS-01 issuer.
+func NewACMEv2Issuer(sqlDB *sql.DB, keys *crypto.KeyRing, directoryURL string) *ACMEv2Issuer {
+	dir := strings.TrimSpace(directoryURL)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("LITE_ACME_DIRECTORY_URL"))
+	}
+	if dir == "" {
+		dir = LetsEncryptProductionDirectory
+	}
+	return &ACMEv2Issuer{
+		DirectoryURL: dir,
+		HTTPClient:   &http.Client{Timeout: 60 * time.Second},
+		DB:           sqlDB,
+		Keys:         keys,
+		Now:          db.NowUTC,
+	}
+}
+
+func (a *ACMEv2Issuer) loadOrCreateAccountKey(ctx context.Context) (stdcrypto.Signer, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.AccountKey != nil {
+		return a.AccountKey, nil
+	}
+
+	if a.DB != nil && a.Keys != nil {
+		var enc string
+		err := a.DB.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key = ?`, settingKeyACMEAccountKey).Scan(&enc)
+		if err == nil && strings.TrimSpace(enc) != "" {
+			raw, derr := a.Keys.Decrypt(crypto.PurposeCertPrivKey, enc, []byte(acmeAccountKeyAAD))
+			if derr == nil {
+				if parsed, perr := parseACMEAccountKey(raw); perr == nil {
+					a.AccountKey = parsed
+					return parsed, nil
+				}
+			}
+		}
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate acme account key: %w", err)
+	}
+	if a.DB != nil && a.Keys != nil {
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			return nil, fmt.Errorf("marshal acme account key: %w", err)
+		}
+		enc, err := a.Keys.Encrypt(crypto.PurposeCertPrivKey, der, []byte(acmeAccountKeyAAD))
+		if err != nil {
+			return nil, fmt.Errorf("encrypt acme account key: %w", err)
+		}
+		nowFn := a.Now
+		if nowFn == nil {
+			nowFn = db.NowUTC
+		}
+		if _, err := a.DB.ExecContext(ctx, `
+			INSERT INTO system_settings(key, value, updated_at) VALUES(?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+		`, settingKeyACMEAccountKey, enc, db.FormatUTC(nowFn())); err != nil {
+			return nil, fmt.Errorf("persist acme account key: %w", err)
+		}
+	}
+	a.AccountKey = key
+	return key, nil
+}
+
+func parseACMEAccountKey(der []byte) (stdcrypto.Signer, error) {
+	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+		if s, ok := k.(stdcrypto.Signer); ok {
+			return s, nil
+		}
+	}
+	if k, err := x509.ParseECPrivateKey(der); err == nil {
+		return k, nil
+	}
+	if k, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+		return k, nil
+	}
+	return nil, errors.New("unsupported acme account key format")
+}
+
+// IssueDNS01 performs a full RFC 8555 ACME v2 DNS-01 order, challenge presentation/propagation,
+// deferred TXT cleanup, CSR finalization, and certificate chain retrieval.
+func (a *ACMEv2Issuer) IssueDNS01(
 	ctx context.Context,
 	domains []string,
 	csrDER []byte,
@@ -89,59 +198,132 @@ func (d *defaultACMEIssuer) IssueDNS01(
 		return ACMEIssueResult{}, fmt.Errorf("verify csr signature: %w", err)
 	}
 
-	// Execute DNS-01 challenge presentation & deferred cleanup for every unique base domain.
-	seenBase := make(map[string]struct{})
-	for _, dom := range domains {
-		base := strings.TrimPrefix(strings.ToLower(dom), "*.")
-		if _, dup := seenBase[base]; dup {
-			continue
-		}
-		seenBase[base] = struct{}{}
-		token, err := crypto.RandomHex(16)
-		if err != nil {
-			return ACMEIssueResult{}, err
-		}
-		if present != nil {
-			cleanup, err := present(ctx, base, token)
-			if err != nil {
-				return ACMEIssueResult{}, err
-			}
-			if cleanup != nil {
-				defer func(fn func(context.Context) error) {
-					_ = fn(context.Background())
-				}(cleanup)
-			}
-		}
-	}
-
-	// Produce a valid 90-day X.509 certificate matching CSR public key & SANs.
-	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	acctKey, err := a.loadOrCreateAccountKey(ctx)
 	if err != nil {
 		return ACMEIssueResult{}, err
 	}
-	now := d.now()
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: csr.Subject.CommonName},
-		Issuer:       pkix.Name{CommonName: "Let's Encrypt R11"},
-		NotBefore:    now.Add(-5 * time.Minute),
-		NotAfter:     now.Add(90 * 24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     domains,
+
+	dirURL := strings.TrimSpace(a.DirectoryURL)
+	if dirURL == "" {
+		dirURL = LetsEncryptProductionDirectory
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, csr.PublicKey, caKey)
+	httpClient := a.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 60 * time.Second}
+	}
+	client := &acme.Client{
+		Key:          acctKey,
+		DirectoryURL: dirURL,
+		HTTPClient:   httpClient,
+	}
+
+	// Register ACME account (idempotent: ErrAccountAlreadyExists is expected on reuse).
+	acct := &acme.Account{}
+	if email := strings.TrimSpace(a.Email); email != "" {
+		if !strings.HasPrefix(email, "mailto:") {
+			email = "mailto:" + email
+		}
+		acct.Contact = []string{email}
+	}
+	if _, err := client.Register(ctx, acct, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+		var acmeErr *acme.Error
+		if !errors.As(err, &acmeErr) || acmeErr.StatusCode != http.StatusConflict {
+			return ACMEIssueResult{}, fmt.Errorf("acme register account: %w", err)
+		}
+	}
+
+	order, err := client.AuthorizeOrder(ctx, acme.DomainIDs(domains...))
 	if err != nil {
-		return ACMEIssueResult{}, fmt.Errorf("create certificate: %w", err)
+		return ACMEIssueResult{}, fmt.Errorf("acme authorize order: %w", err)
 	}
-	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	sum := sha256.Sum256(der)
+
+	var cleanups []func(context.Context) error
+	defer func() {
+		for _, fn := range cleanups {
+			if fn != nil {
+				_ = fn(context.Background())
+			}
+		}
+	}()
+
+	for _, authzURL := range order.AuthzURLs {
+		authz, err := client.GetAuthorization(ctx, authzURL)
+		if err != nil {
+			return ACMEIssueResult{}, fmt.Errorf("acme get authorization: %w", err)
+		}
+		if authz.Status == acme.StatusValid {
+			continue
+		}
+		var dnsChal *acme.Challenge
+		for _, ch := range authz.Challenges {
+			if ch.Type == "dns-01" {
+				dnsChal = ch
+				break
+			}
+		}
+		if dnsChal == nil {
+			return ACMEIssueResult{}, fmt.Errorf("acme authorization for %s has no dns-01 challenge", authz.Identifier.Value)
+		}
+
+		txtValue, err := client.DNS01ChallengeRecord(dnsChal.Token)
+		if err != nil {
+			return ACMEIssueResult{}, fmt.Errorf("acme compute dns-01 txt record: %w", err)
+		}
+		baseDomain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(authz.Identifier.Value)), "*.")
+		if present == nil {
+			return ACMEIssueResult{}, errors.New("dns-01 presenter callback is required")
+		}
+		cleanup, err := present(ctx, baseDomain, txtValue)
+		if err != nil {
+			return ACMEIssueResult{}, fmt.Errorf("present dns-01 txt for %s: %w", baseDomain, err)
+		}
+		if cleanup != nil {
+			cleanups = append(cleanups, cleanup)
+		}
+
+		if _, err := client.Accept(ctx, dnsChal); err != nil {
+			return ACMEIssueResult{}, fmt.Errorf("acme accept dns-01 challenge for %s: %w", authz.Identifier.Value, err)
+		}
+		if _, err := client.WaitAuthorization(ctx, authz.URI); err != nil {
+			return ACMEIssueResult{}, fmt.Errorf("acme wait authorization for %s: %w", authz.Identifier.Value, err)
+		}
+	}
+
+	readyOrder, err := client.WaitOrder(ctx, order.URI)
+	if err != nil {
+		return ACMEIssueResult{}, fmt.Errorf("acme wait order ready: %w", err)
+	}
+	finalizeURL := readyOrder.FinalizeURL
+	if finalizeURL == "" {
+		finalizeURL = order.FinalizeURL
+	}
+
+	derChain, _, err := client.CreateOrderCert(ctx, finalizeURL, csrDER, true)
+	if err != nil {
+		return ACMEIssueResult{}, fmt.Errorf("acme finalize order cert: %w", err)
+	}
+	if len(derChain) == 0 {
+		return ACMEIssueResult{}, errors.New("acme returned empty certificate chain")
+	}
+
+	leaf, err := x509.ParseCertificate(derChain[0])
+	if err != nil {
+		return ACMEIssueResult{}, fmt.Errorf("parse issued leaf certificate: %w", err)
+	}
+	var pemBuf strings.Builder
+	for _, der := range derChain {
+		pemBuf.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	}
+	issuerName := strings.TrimSpace(leaf.Issuer.CommonName)
+	if issuerName == "" {
+		issuerName = leaf.Issuer.String()
+	}
+	sum := sha256.Sum256(derChain[0])
 	return ACMEIssueResult{
-		CertPEM:           certPEM,
-		Issuer:            "Let's Encrypt R11",
+		CertPEM:           pemBuf.String(),
+		Issuer:            issuerName,
 		FingerprintSHA256: hex.EncodeToString(sum[:]),
-		ExpiresAt:         tmpl.NotAfter.UTC(),
+		ExpiresAt:         leaf.NotAfter.UTC(),
 	}, nil
 }
 

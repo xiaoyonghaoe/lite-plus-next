@@ -24,13 +24,14 @@ const MaxManualFirewallRules = 200
 
 // FirewallNodePolicy represents host static firewall node-level switches (dual-stack interlocked).
 type FirewallNodePolicy struct {
-	NodeUUID      string `json:"node_uuid"`
-	Revision      int64  `json:"revision"`
-	DefaultDenyV4 bool   `json:"default_deny_v4"`
-	DefaultDenyV6 bool   `json:"default_deny_v6"`
-	BlockPingV4   bool   `json:"block_ping_v4"`
-	BlockPingV6   bool   `json:"block_ping_v6"`
-	UpdatedAt     string `json:"updated_at"`
+	NodeUUID          string `json:"node_uuid"`
+	Revision          int64  `json:"revision"`
+	DefaultDenyV4     bool   `json:"default_deny_v4"`
+	DefaultDenyV6     bool   `json:"default_deny_v6"`
+	BlockPingV4       bool   `json:"block_ping_v4"`
+	BlockPingV6       bool   `json:"block_ping_v6"`
+	ProtectionEnabled bool   `json:"protection_enabled"`
+	UpdatedAt         string `json:"updated_at"`
 }
 
 // UpdateFirewallPolicyRequest updates dual-stack interlocked default_deny and block_ping switches.
@@ -41,6 +42,7 @@ type UpdateFirewallPolicyRequest struct {
 	DefaultDenyV6     *bool `json:"default_deny_v6,omitempty"`
 	BlockPingV4       *bool `json:"block_ping_v4,omitempty"`
 	BlockPingV6       *bool `json:"block_ping_v6,omitempty"`
+	ProtectionEnabled *bool `json:"protection_enabled,omitempty"`
 	SkipSnapshotCheck bool  `json:"skip_snapshot_check,omitempty"`
 	DryRun            bool  `json:"dry_run,omitempty"`
 }
@@ -150,15 +152,19 @@ func (s *Service) GetFirewallPolicy(ctx context.Context, nodeUUID string) (*Fire
 		WHERE node_uuid = ?
 	`, nodeUUID).Scan(&p.NodeUUID, &p.Revision, &d4, &d6, &b4, &b6, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return &FirewallNodePolicy{NodeUUID: nodeUUID, Revision: 1, UpdatedAt: db.FormatUTC(s.now().UTC())}, nil
-	}
-	if err != nil {
+		p = FirewallNodePolicy{NodeUUID: nodeUUID, Revision: 1, UpdatedAt: db.FormatUTC(s.now().UTC())}
+	} else if err != nil {
 		return nil, err
+	} else {
+		p.DefaultDenyV4 = d4 == 1
+		p.DefaultDenyV6 = d6 == 1
+		p.BlockPingV4 = b4 == 1
+		p.BlockPingV6 = b6 == 1
 	}
-	p.DefaultDenyV4 = d4 == 1
-	p.DefaultDenyV6 = d6 == 1
-	p.BlockPingV4 = b4 == 1
-	p.BlockPingV6 = b6 == 1
+	var protEnabled int
+	if perr := s.db.QueryRowContext(ctx, `SELECT enabled FROM protection_node_configs WHERE node_uuid = ?`, nodeUUID).Scan(&protEnabled); perr == nil {
+		p.ProtectionEnabled = protEnabled == 1
+	}
 	return &p, nil
 }
 
@@ -208,6 +214,11 @@ func (s *Service) UpdateFirewallPolicy(ctx context.Context, nodeUUID string, req
 	cur.DefaultDenyV6 = newDefaultDeny
 	cur.BlockPingV4 = newBlockPing
 	cur.BlockPingV6 = newBlockPing
+	protToggled := false
+	if req.ProtectionEnabled != nil && *req.ProtectionEnabled != cur.ProtectionEnabled {
+		cur.ProtectionEnabled = *req.ProtectionEnabled
+		protToggled = true
+	}
 	cur.Revision++
 	cur.UpdatedAt = db.FormatUTC(s.now().UTC())
 
@@ -228,6 +239,35 @@ func (s *Service) UpdateFirewallPolicy(ctx context.Context, nodeUUID string, req
 	`, nodeUUID, cur.Revision, boolToInt(cur.DefaultDenyV4), boolToInt(cur.DefaultDenyV6),
 		boolToInt(cur.BlockPingV4), boolToInt(cur.BlockPingV6), cur.UpdatedAt); err != nil {
 		return nil, err
+	}
+
+	if protToggled || req.ProtectionEnabled != nil {
+		protCfg, perr := s.GetProtectionConfig(ctx, nodeUUID)
+		if perr != nil {
+			return nil, perr
+		}
+		protCfg.Enabled = cur.ProtectionEnabled
+		if cur.ProtectionEnabled && !protCfg.RuntimeEnabled {
+			protCfg.RuntimeEnabled = true
+		}
+		protCfg.Revision++
+		protCfg.UpdatedAt = cur.UpdatedAt
+		wlJSON, _ := json.Marshal(protCfg.Whitelist)
+		polJSON, _ := json.Marshal(protCfg.Policies)
+		logJSON, _ := json.Marshal(protCfg.LogSources)
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO protection_node_configs(node_uuid, revision, enabled, runtime_enabled, whitelist_json, policies_json, log_sources_json, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(node_uuid) DO UPDATE SET
+				revision = excluded.revision,
+				enabled = excluded.enabled,
+				runtime_enabled = excluded.runtime_enabled,
+				updated_at = excluded.updated_at
+		`, nodeUUID, protCfg.Revision, boolToInt(protCfg.Enabled), boolToInt(protCfg.RuntimeEnabled),
+			string(wlJSON), string(polJSON), string(logJSON), cur.UpdatedAt); err != nil {
+			return nil, err
+		}
+		s.pushProtectionApply(ctx, protCfg)
 	}
 
 	_, _ = s.PushFirewallApply(ctx, nodeUUID)

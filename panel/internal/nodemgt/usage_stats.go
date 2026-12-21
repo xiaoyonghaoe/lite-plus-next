@@ -374,6 +374,13 @@ func (s *Service) upsertDomainBucket(ctx context.Context, gran, bStart, nodeUUID
 	`, gran, bStart, nodeUUID, inboundID, vid, userID, rootDomain, up, down)
 }
 
+// PruneAndTrimStatsBuckets runs periodic 3-tier rolling bucket retention pruning and stale online IP cleanup.
+func (s *Service) PruneAndTrimStatsBuckets(ctx context.Context) {
+	now := s.now()
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM user_online_ips WHERE last_seen_at < ?`, db.FormatUTC(now.Add(-45*time.Second)))
+	s.pruneAndTrimStatsBuckets(ctx, now)
+}
+
 // pruneAndTrimStatsBuckets enforces 3-tier retention (5m: 30m, 30m: 24h, 1d: 7d)
 // and keeps at most Top-20 root domains per closed bucket.
 func (s *Service) pruneAndTrimStatsBuckets(ctx context.Context, now time.Time) {

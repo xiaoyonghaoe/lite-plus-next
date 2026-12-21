@@ -90,6 +90,7 @@ type ProxyUser struct {
 	Grants               []GrantRef                `json:"grants"`
 	Subscriptions        []UserSubscriptionSummary `json:"subscriptions"`
 	ExtraLinks           []UserExtraLink           `json:"extra_links"`
+	OnlineIPs            []OnlineIPRecord          `json:"online_ips"`
 	CreatedAt            string                    `json:"created_at"`
 	UpdatedAt            string                    `json:"updated_at"`
 }
@@ -184,15 +185,41 @@ func (s *Service) ListUsers(ctx context.Context) ([]ProxyUser, error) {
 	for rows.Next() {
 		u, err := scanUserRow(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		out = append(out, u)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
 	}
+	// Explicitly close rows before hydrating relations to avoid nested queries under MaxOpenConns(1).
+	_ = rows.Close()
+
+	// Batch-load active online IPs (45s freshness window) in one query.
+	onlineByUser := make(map[string][]OnlineIPRecord)
+	cutoff := db.FormatUTC(s.now().Add(-45 * time.Second))
+	if ipRows, ipErr := s.db.QueryContext(ctx, `
+		SELECT user_id, node_uuid, ip, last_seen_at
+		FROM user_online_ips
+		WHERE last_seen_at >= ?
+		ORDER BY last_seen_at DESC
+	`, cutoff); ipErr == nil {
+		for ipRows.Next() {
+			var rec OnlineIPRecord
+			if ipRows.Scan(&rec.UserID, &rec.NodeUUID, &rec.IP, &rec.LastSeenAt) == nil {
+				onlineByUser[rec.UserID] = append(onlineByUser[rec.UserID], rec)
+			}
+		}
+		_ = ipRows.Close()
+	}
+
 	for i := range out {
-		s.hydrateUserRelations(ctx, &out[i])
+		s.hydrateUserRelations(ctx, &out[i], false)
+		if ips, ok := onlineByUser[out[i].ID]; ok {
+			out[i].OnlineIPs = ips
+		}
 	}
 	return out, nil
 }
@@ -211,7 +238,7 @@ func (s *Service) GetUser(ctx context.Context, id string) (*ProxyUser, error) {
 		}
 		return nil, err
 	}
-	s.hydrateUserRelations(ctx, &u)
+	s.hydrateUserRelations(ctx, &u, true)
 	return &u, nil
 }
 
@@ -238,10 +265,11 @@ func scanUserRow(sc rowScanner) (ProxyUser, error) {
 	u.Grants = []GrantRef{}
 	u.Subscriptions = []UserSubscriptionSummary{}
 	u.ExtraLinks = []UserExtraLink{}
+	u.OnlineIPs = []OnlineIPRecord{}
 	return u, nil
 }
 
-func (s *Service) hydrateUserRelations(ctx context.Context, u *ProxyUser) {
+func (s *Service) hydrateUserRelations(ctx context.Context, u *ProxyUser, includeOnlineIPs bool) {
 	// Grants
 	if rows, err := s.db.QueryContext(ctx, `
 		SELECT g.inbound_id, g.virtual_inbound_id, i.name, COALESCE(v.name, '')
@@ -305,6 +333,12 @@ func (s *Service) hydrateUserRelations(ctx context.Context, u *ProxyUser) {
 			}
 		}
 		_ = rows.Close()
+	}
+
+	if includeOnlineIPs {
+		if ips, err := s.ListOnlineIPs(ctx, u.ID); err == nil {
+			u.OnlineIPs = ips
+		}
 	}
 }
 

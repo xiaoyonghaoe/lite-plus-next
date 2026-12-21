@@ -2,10 +2,13 @@ package ops
 
 import (
 	"context"
+	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/lite-plus/lite-plus-next/panel/internal/notify"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -158,6 +161,7 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 		}
 		detected := ClassifyReturnRoute(t.ISP, resp.Hops, nil)
 		_, _, _ = s.ProcessReturnRouteCheck(ctx, nodeUUID, t.ID, detected, t.ExpectedRoute, 2, 3, now)
+		s.evaluateBoundMainlandReachability(ctx, nodeUUID, t, resp, now)
 		return
 	}
 
@@ -199,6 +203,8 @@ func (s *Service) RecordPingResult(ctx context.Context, nodeUUID, targetID strin
 	// Advance per-(node,target) EWMA warmup/evaluation machine when a positive RTT is measured.
 	if resp.OK && avgRTT > 0 {
 		key := nodeUUID + ":" + targetID
+		var transition EWMATransition
+		var windowAvg float64
 		s.mu.Lock()
 		mach, ok := s.ewmaMachines[key]
 		if !ok {
@@ -229,8 +235,9 @@ func (s *Service) RecordPingResult(ctx context.Context, nodeUUID, targetID strin
 				}
 			}
 			if count >= mach.Cfg.MinSamples {
-				mach.Evaluate(EWMAWindowStats{
-					AvgMs:         sum / float64(count),
+				windowAvg = sum / float64(count)
+				transition = mach.Evaluate(EWMAWindowStats{
+					AvgMs:         windowAvg,
 					MinMs:         minV,
 					MaxMs:         maxV,
 					SampleCount:   count,
@@ -239,5 +246,153 @@ func (s *Service) RecordPingResult(ctx context.Context, nodeUUID, targetID strin
 			}
 		}
 		s.mu.Unlock()
+
+		if transition.Event != "" {
+			s.handleEWMATransition(ctx, nodeUUID, targetID, windowAvg, transition, now)
+		}
+	}
+}
+
+func (s *Service) handleEWMATransition(ctx context.Context, nodeUUID, targetID string, avgMs float64, tr EWMATransition, now time.Time) {
+	sev := notify.SeverityWarning
+	isRecovery := false
+	title := "延迟异常告警"
+	switch tr.Event {
+	case "alert_high":
+		title = "延迟异常升高告警"
+	case "alert_low":
+		title = "延迟异常骤降告警"
+	case "direction_flip_high":
+		title = "延迟异常方向反转 (升高)"
+	case "direction_flip_low":
+		title = "延迟异常方向反转 (骤降)"
+	case "recovery":
+		sev = notify.SeverityRecovery
+		isRecovery = true
+		title = "延迟恢复正常"
+	}
+	body := fmt.Sprintf("目标 %s 当前窗口均延迟 %.1fms (EWMA 基线 %.1fms, 状态 %s, 事件 %s)",
+		targetID, avgMs, tr.BaselineMs, tr.State, tr.Event)
+	s.insertAlertEvent(ctx, "latency", nodeUUID, sev, title, body, now)
+
+	if s.notifier != nil {
+		srvName := s.lookupServerName(ctx, nodeUUID)
+		_ = s.notifier.Send(ctx, notify.Event{
+			Type:       notify.EventReturnRoute,
+			Severity:   sev,
+			IsRecovery: isRecovery,
+			NodeUUID:   nodeUUID,
+			NodeName:   srvName,
+			Title:      title,
+			Body:       body,
+			OccurredAt: now,
+			Meta: map[string]any{
+				"subtype":     "ewma_latency",
+				"target_id":   targetID,
+				"event":       tr.Event,
+				"avg_ms":      avgMs,
+				"baseline_ms": tr.BaselineMs,
+			},
+		})
+	}
+}
+
+func (s *Service) evaluateBoundMainlandReachability(ctx context.Context, nodeUUID string, t MonitorTarget, resp wsproto.NetTracerouteResponse, now time.Time) {
+	if strings.TrimSpace(t.ISP) == "" {
+		return
+	}
+	var checkCN int
+	if err := s.db.QueryRowContext(ctx, `SELECT check_cn_reachability FROM monitor_bindings WHERE target_id = ? AND node_uuid = ?`, t.ID, nodeUUID).Scan(&checkCN); err != nil || checkCN != 1 {
+		return
+	}
+
+	var lastAnchor string
+	lastReachableTTL := 0
+	trailingTimeouts := 0
+	reached := resp.Reached
+	targetHost := strings.TrimSpace(t.Target)
+	for _, h := range resp.Hops {
+		ip := strings.TrimSpace(h.IP)
+		if ip == "" || ip == "*" {
+			trailingTimeouts++
+			continue
+		}
+		trailingTimeouts = 0
+		lastReachableTTL = h.TTL
+		lastAnchor = ip
+		if h.ASN != "" {
+			lastAnchor = lastAnchor + "/" + strings.TrimSpace(h.ASN)
+		}
+		if targetHost != "" && strings.EqualFold(ip, targetHost) {
+			reached = true
+		}
+	}
+
+	// Estimate recent ping loss for this node/ISP from any ping samples recorded within the last 5 minutes.
+	pingLossPct := 0.0
+	pingSampleCount := 0
+	cutoff := now.Add(-5 * time.Minute)
+	s.mu.RLock()
+	if nt, ok := s.telemetry[nodeUUID]; ok {
+		for _, pts := range nt.pingSamples {
+			for _, pt := range pts {
+				if pt.ts.Before(cutoff) {
+					continue
+				}
+				pingLossPct += pt.lossPct
+				pingSampleCount++
+			}
+		}
+	}
+	s.mu.RUnlock()
+	if pingSampleCount > 0 {
+		pingLossPct /= float64(pingSampleCount)
+	}
+
+	ipVer := t.IPVersion
+	if ipVer != 6 {
+		ipVer = 4
+	}
+	verdict := s.EvaluateMainlandReachability(nodeUUID, ipVer, s.isNodeConnected(nodeUUID), []ReachabilityCarrierSample{
+		{
+			ISP:              t.ISP,
+			Reached:          reached,
+			LastAnchorHop:    lastAnchor,
+			LastReachableTTL: lastReachableTTL,
+			TrailingTimeouts: trailingTimeouts,
+			PingLossPct:      pingLossPct,
+			PingSampleCount:  pingSampleCount,
+		},
+	}, 3)
+
+	if verdict.Event == "suspected_blocked" || verdict.Event == "recovered" {
+		sev := notify.SeverityCritical
+		isRec := false
+		title := fmt.Sprintf("大陆可达性疑似阻断 (IPv%d)", ipVer)
+		body := fmt.Sprintf("异常运营商数: %d, 高置信度: %v", verdict.AnomalousISPs, verdict.HighConfidence)
+		if verdict.Event == "recovered" {
+			sev = notify.SeverityRecovery
+			isRec = true
+			title = fmt.Sprintf("大陆可达性恢复正常 (IPv%d)", ipVer)
+			body = "多运营商回程与连通性已连续恢复"
+		}
+		s.insertAlertEvent(ctx, "return_route", nodeUUID, sev, title, body, now)
+		if s.notifier != nil {
+			_ = s.notifier.Send(ctx, notify.Event{
+				Type:       notify.EventReturnRoute,
+				Severity:   sev,
+				IsRecovery: isRec,
+				NodeUUID:   nodeUUID,
+				NodeName:   s.lookupServerName(ctx, nodeUUID),
+				Title:      title,
+				Body:       body,
+				OccurredAt: now,
+				Meta: map[string]any{
+					"subtype":         "mainland_reachability",
+					"ip_version":      ipVer,
+					"high_confidence": verdict.HighConfidence,
+				},
+			})
+		}
 	}
 }

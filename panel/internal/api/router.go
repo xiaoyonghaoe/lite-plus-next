@@ -18,18 +18,20 @@ type ModuleRegistrar func(mux *http.ServeMux, deps RouteDeps)
 
 // RouteDeps exposes shared auth, audit, and WSS hub dependencies to mounted Phase 2 modules.
 type RouteDeps struct {
-	Auth  *auth.Service
-	Audit *audit.Service
-	Hub   *ws.Hub
+	Auth            *auth.Service
+	Audit           *audit.Service
+	Hub             *ws.Hub
+	RegisterDynamic func(fn func(w http.ResponseWriter, r *http.Request) bool)
 }
 
 // Server wires all Milestone 1 HTTP routes, middleware, WSS hub, and Phase 2 mount hooks.
 type Server struct {
-	cfg   config.Config
-	auth  *auth.Service
-	audit *audit.Service
-	hub   *ws.Hub
-	mux   *http.ServeMux
+	cfg             config.Config
+	auth            *auth.Service
+	audit           *audit.Service
+	hub             *ws.Hub
+	mux             *http.ServeMux
+	dynamicHandlers []func(w http.ResponseWriter, r *http.Request) bool
 }
 
 // NewServer constructs the HTTP router with all Milestone 1 endpoints and optional Phase 2 registrars.
@@ -47,6 +49,11 @@ func NewServer(cfg config.Config, authSvc *auth.Service, auditSvc *audit.Service
 		Auth:  authSvc,
 		Audit: auditSvc,
 		Hub:   hub,
+		RegisterDynamic: func(fn func(w http.ResponseWriter, r *http.Request) bool) {
+			if fn != nil {
+				s.dynamicHandlers = append(s.dynamicHandlers, fn)
+			}
+		},
 	}
 	for _, register := range modules {
 		if register != nil {
@@ -115,9 +122,24 @@ func (s *Server) registerMilestone1Routes() {
 	m.Handle("GET /api/v1/audit-logs", readScoped(s.handleListAuditLogs))
 }
 
-// Handler returns the root http.Handler wrapped with CORS headers when configured.
+// Handler returns the root http.Handler wrapped with CORS headers and dynamic non-API dispatchers.
 func (s *Server) Handler() http.Handler {
-	return s.corsMiddleware(s.mux)
+	var h http.Handler = s.mux
+	if len(s.dynamicHandlers) > 0 {
+		dyn := append([]func(http.ResponseWriter, *http.Request) bool(nil), s.dynamicHandlers...)
+		next := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") {
+				for _, fn := range dyn {
+					if fn(w, r) {
+						return
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	return s.corsMiddleware(h)
 }
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {

@@ -248,9 +248,12 @@ func (i *Instance) Start(ctx context.Context) {
 		i.Billing.StartFXRefreshLoop(bgCtx)
 		i.Ops.StartSSHQueuePoller(bgCtx)
 		i.Ops.StartMonitorProbeLoop(bgCtx)
+		i.Ops.StartTrafficReportScheduler(bgCtx)
 		i.NodeMgt.StartCertRenewScheduler(bgCtx)
+		i.NodeMgt.StartGeoManifestScheduler(bgCtx)
 
-		// Offline-grace evaluator (180s), periodic CF probe KV sync loop, and SQLite WAL checkpoint.
+		// Offline-grace evaluator (180s), 15s user monthly traffic reset check, periodic CF probe KV sync,
+		// 5m 3-tier stats rollup pruning, traffic flush, and SQLite WAL checkpoint.
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
 			walTicker := time.NewTicker(5 * time.Minute)
@@ -263,8 +266,10 @@ func (i *Instance) Start(ctx context.Context) {
 				case <-ticker.C:
 					i.Ops.CheckOfflineGrace(bgCtx, db.NowUTC(), 0)
 					_, _ = i.Ops.SyncPublicProbeToKV(bgCtx, false)
+					_, _ = i.NodeMgt.CheckMonthlyResets(bgCtx)
 				case <-walTicker.C:
 					i.Ops.FlushPendingTraffic(bgCtx, "")
+					i.NodeMgt.PruneAndTrimStatsBuckets(bgCtx)
 					if i.Store != nil {
 						_ = i.Store.CheckpointWAL(bgCtx)
 					}

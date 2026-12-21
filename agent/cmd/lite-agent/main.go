@@ -333,6 +333,70 @@ func (a *AgentRuntime) registerHandlers() {
 		if err != nil {
 			return nil, err
 		}
+		// Decode extended L7 log sources & policy thresholds from the same JSON frame and configure LogWatcher.
+		var ext struct {
+			LogSources []struct {
+				ID         string `json:"id"`
+				Parser     string `json:"parser"`
+				Format     string `json:"format"`
+				Path       string `json:"path"`
+				DeployMode string `json:"deploy_mode"`
+			} `json:"log_sources"`
+			Policies []struct {
+				ID               string   `json:"id"`
+				Mode             string   `json:"mode"`
+				LogSourceID      string   `json:"log_source_id"`
+				RequestThreshold int      `json:"request_threshold"`
+				RequestWindowSec int      `json:"request_window_sec"`
+				Paths            []string `json:"paths"`
+				PathStatus       []int    `json:"path_status"`
+				PathThreshold    int      `json:"path_threshold"`
+				PathWindowSec    int      `json:"path_window_sec"`
+				BanDurationSec   int      `json:"ban_duration_sec"`
+				GroupID          string   `json:"group_id"`
+			} `json:"policies"`
+		}
+		if err := f.DecodePayload(&ext); err == nil {
+			if !p.Enabled || !p.RuntimeEnabled {
+				_ = a.LogWatcher.Configure(nil, nil)
+			} else {
+				sources := make([]protection.LogSourceConfig, 0, len(ext.LogSources))
+				for _, ls := range ext.LogSources {
+					format := ls.Format
+					if format == "" {
+						format = ls.Parser
+					}
+					sources = append(sources, protection.LogSourceConfig{
+						ID:         ls.ID,
+						Format:     format,
+						Path:       ls.Path,
+						DeployMode: ls.DeployMode,
+					})
+				}
+				rules := make([]protection.L7PolicyRule, 0, len(ext.Policies))
+				for _, pol := range ext.Policies {
+					if pol.LogSourceID == "" {
+						continue
+					}
+					rules = append(rules, protection.L7PolicyRule{
+						ID:               pol.ID,
+						SourceID:         pol.LogSourceID,
+						Mode:             pol.Mode,
+						RequestThreshold: pol.RequestThreshold,
+						RequestWindowSec: pol.RequestWindowSec,
+						Paths:            pol.Paths,
+						PathStatus:       pol.PathStatus,
+						PathThreshold:    pol.PathThreshold,
+						PathWindowSec:    pol.PathWindowSec,
+						BanDurationSec:   pol.BanDurationSec,
+						GroupID:          pol.GroupID,
+					})
+				}
+				if cfgErr := a.LogWatcher.Configure(sources, rules); cfgErr != nil {
+					a.Logger.Warn("failed configuring L7 log watcher", "err", cfgErr)
+				}
+			}
+		}
 		rep, err := wsproto.NewReply(f.Type, f.RequestID, 0, ack)
 		return &rep, err
 	})
@@ -394,6 +458,22 @@ func (a *AgentRuntime) StartBackgroundLoops(ctx context.Context) {
 	a.Firewall.StartSelfHealLoop(ctx)
 	a.LogWatcher.StartCursorFlushLoop(ctx)
 	agentrt.StartFreeOSMemoryLoop(ctx, agentrt.DefaultFreeOSMemInterval)
+
+	// 2-second L7 protection log tail loop feeding hits into protection.Manager.RecordHit.
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				for _, hit := range a.LogWatcher.TailAllOnce() {
+					a.Protection.RecordHit(ctx, hit)
+				}
+			}
+		}
+	}()
 
 	a.Ledger.Start(ctx, func() (uint64, uint64) {
 		return probe.ReadHostNetBytes(nil, nil)

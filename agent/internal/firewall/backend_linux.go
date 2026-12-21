@@ -39,7 +39,7 @@ func (b *PlatformBackend) Detect(ctx context.Context) (BackendKind, []string) {
 		UFWActive:              isUFWActive(ctx),
 		FirewalldActive:        isFirewalldActive(ctx),
 		ThirdPartyIPTablesRule: hasThirdPartyIPTables(ctx),
-		NFTablesAvailable:      HasNetlinkNetfilter() || commandExists("nft"),
+		NFTablesAvailable:      HasNetlinkNetfilter() && commandExists("nft"),
 		IPTablesAvailable:      commandExists("iptables"),
 	}
 	return SelectBackend(sig)

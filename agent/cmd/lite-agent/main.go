@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -68,8 +70,10 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 		},
 		OnInboundsChg: func(activeInbounds int) {
 			if collector != nil {
-				m := collector.Collect(context.Background())
-				agentrt.AdjustMemLimit(m.MemTotal/(1024*1024), activeInbounds)
+				go func(n int) {
+					m := collector.Collect(context.Background())
+					agentrt.AdjustMemLimit(m.MemTotal/(1024*1024), n)
+				}(activeInbounds)
 			}
 		},
 	})
@@ -94,7 +98,7 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 
 	fwMgr := firewall.NewManager(firewall.Config{
 		Layout:        layout,
-		WatchdogProbe: buildPanelConnectivityProbe(cfg.Endpoint, cfg.BearerToken),
+		WatchdogProbe: buildPanelConnectivityProbe(cfg.Endpoint, cfg.BearerToken, cfg.InsecureSkipVerify),
 		OnTamper: func(detail string) {
 			_ = client.SendEvent(wsproto.EventFirewallTampered, detail, nil)
 		},
@@ -550,13 +554,28 @@ func (a *AgentRuntime) Shutdown(ctx context.Context) {
 	_ = a.LogWatcher.FlushCursors()
 }
 
-func buildPanelConnectivityProbe(wsEndpoint, bearer string) firewall.ConnectivityProbe {
+func buildPanelConnectivityProbe(wsEndpoint, bearer string, insecureTLS bool) firewall.ConnectivityProbe {
 	httpURL := strings.Replace(wsEndpoint, "wss://", "https://", 1)
 	httpURL = strings.Replace(httpURL, "ws://", "http://", 1)
 	if idx := strings.Index(httpURL, "/api/agent/ws"); idx > 0 {
 		httpURL = httpURL[:idx] + "/api/v1/health"
 	}
-	client := &http.Client{Timeout: 4 * time.Second}
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   1500 * time.Millisecond,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout: 1500 * time.Millisecond,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	if insecureTLS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{
+		Timeout:   2500 * time.Millisecond,
+		Transport: tr,
+	}
 	return func(ctx context.Context) error {
 		if httpURL == "" {
 			return nil

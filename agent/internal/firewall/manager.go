@@ -52,6 +52,9 @@ type Manager struct {
 	mu           sync.Mutex
 	activePolicy *wsproto.FirewallApplyPayload
 	activeScript string
+	capsCachedAt time.Time
+	capsOK       bool
+	capsVersion  int
 }
 
 // NewManager creates a host firewall Manager.
@@ -234,13 +237,28 @@ func (m *Manager) StartSelfHealLoop(ctx context.Context) {
 	}()
 }
 
-// Capabilities reports agent firewall capability flags for metrics.system.
+// Capabilities reports agent firewall capability flags for metrics.system (cached 30s to avoid repeated exec).
 func (m *Manager) Capabilities(ctx context.Context) (supported bool, version int) {
-	kind, _ := m.backend.Detect(ctx)
-	if kind == BackendNFTables || kind == BackendIPTables || kind == BackendNetsh || kind == BackendUFW || kind == BackendFirewalld {
-		return true, 1
+	m.mu.Lock()
+	if !m.capsCachedAt.IsZero() && time.Since(m.capsCachedAt) < 30*time.Second {
+		ok, ver := m.capsOK, m.capsVersion
+		m.mu.Unlock()
+		return ok, ver
 	}
-	return false, 0
+	m.mu.Unlock()
+
+	kind, _ := m.backend.Detect(ctx)
+	ok, ver := false, 0
+	if kind == BackendNFTables || kind == BackendIPTables || kind == BackendNetsh || kind == BackendUFW || kind == BackendFirewalld {
+		ok, ver = true, 1
+	}
+
+	m.mu.Lock()
+	m.capsCachedAt = time.Now()
+	m.capsOK = ok
+	m.capsVersion = ver
+	m.mu.Unlock()
+	return ok, ver
 }
 
 func (m *Manager) loadSavedSnapshot() {

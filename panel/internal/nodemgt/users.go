@@ -1177,6 +1177,18 @@ func (s *Service) ListOnlineIPs(ctx context.Context, userID string) ([]OnlineIPR
 	return out, rows.Err()
 }
 
+// KickUser broadcasts proxy.user.revoke to all granted online nodes to immediately disconnect active sessions
+// without disabling the user account.
+func (s *Service) KickUser(ctx context.Context, userID string) (int, error) {
+	if _, err := s.GetUser(ctx, userID); err != nil {
+		return 0, err
+	}
+	nodes := s.findUserGrantedNodes(ctx, userID)
+	s.broadcastUserRevoke(ctx, nodes, userID, "admin_force_kick")
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM user_online_ips WHERE user_id = ?`, userID)
+	return len(nodes), nil
+}
+
 // ClearOnlineIPs clears recorded online IPs, updates ips_cleared_at, and broadcasts proxy.user.clear_ips.
 func (s *Service) ClearOnlineIPs(ctx context.Context, userID string) error {
 	if _, err := s.GetUser(ctx, userID); err != nil {

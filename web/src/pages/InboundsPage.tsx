@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   useCerts,
   useCheckInboundMutation,
@@ -292,11 +292,18 @@ export function InboundsPage() {
   const [realityAutofillMsg, setRealityAutofillMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
+  const [modalError, setModalError] = useState<unknown>(null);
 
   const inbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const certs = useMemo(() => certsQuery.data ?? [], [certsQuery.data]);
   const decoys = useMemo(() => decoysQuery.data ?? [], [decoysQuery.data]);
+
+  useEffect(() => {
+    if (modalOpen && !draft.id && !draft.node_uuid && servers.length > 0) {
+      setDraft((prev) => (prev.node_uuid ? prev : { ...prev, node_uuid: servers[0]?.uuid ?? '' }));
+    }
+  }, [modalOpen, draft.id, draft.node_uuid, servers]);
 
   const serverNameMap = useMemo(
     () => new Map(servers.map((s) => [s.uuid, s.name])),
@@ -474,10 +481,13 @@ export function InboundsPage() {
   };
 
   const openNew = () => {
-    setDraft(makeNewDraft(servers[0]?.uuid ?? ''));
+    const nextDraft = makeNewDraft(servers[0]?.uuid ?? '');
+    nextDraft.sort_index = inbounds.length + 1;
+    setDraft(nextDraft);
     setActiveTab('basic');
     setVirtErr(null);
     setVirtOk(null);
+    setModalError(null);
     setRealityProbeRes(null);
     setRealityAutofillMsg(null);
     setPendingDeleteVirt(null);
@@ -490,6 +500,7 @@ export function InboundsPage() {
     setActiveTab('basic');
     setVirtErr(null);
     setVirtOk(null);
+    setModalError(null);
     setRealityProbeRes(null);
     setRealityAutofillMsg(null);
     setPendingDeleteVirt(null);
@@ -636,12 +647,45 @@ export function InboundsPage() {
   };
 
   const handleSave = async () => {
-    if (portConflict) {
-      setErrorState(new Error(`同节点端口冲突：与入站「${portConflict.name}」冲突`));
-      return;
-    }
+    setModalError(null);
     setErrorState(null);
     setNotice(null);
+
+    if (!draft.name.trim()) {
+      setActiveTab('basic');
+      setModalError(new Error('请填写「入站备注名」后再保存'));
+      return;
+    }
+    if (!draft.node_uuid) {
+      setActiveTab('basic');
+      setModalError(new Error('请选择「所属服务器」后再保存'));
+      return;
+    }
+    if (!Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) {
+      setActiveTab('basic');
+      setModalError(new Error('监听端口必须是 1 ~ 65535 之间的整数'));
+      return;
+    }
+    if (portConflict) {
+      setActiveTab('basic');
+      setModalError(new Error(`同节点端口冲突：当前端口 ${draft.port} 与已启用入站「${portConflict.name}」冲突`));
+      return;
+    }
+    if (draft.share_strategy === 'other' && !draft.public_host.trim()) {
+      setActiveTab('basic');
+      setModalError(new Error('分享地址策略为「其他」时必须填写「公开地址」'));
+      return;
+    }
+    if (hasIpv6Warning && selectedServer) {
+      setActiveTab('advanced');
+      setModalError(
+        new Error(
+          `所选节点「${selectedServer.name}」未上报公网 IPv6，请将监听地址栈切回「仅 IPv4」`,
+        ),
+      );
+      return;
+    }
+
     const destOverrideList = draft.dest_override
       .split(',')
       .map((s) => s.trim().toLowerCase())
@@ -665,7 +709,7 @@ export function InboundsPage() {
         port: draft.port,
         transport: draft.transport,
         security: draft.security,
-        cert_id: draft.cert_id || null,
+        cert_id: draft.security === 'tls' ? draft.cert_id || null : null,
         flow: cap.showFlowField ? draft.flow : '',
         share_strategy: draft.share_strategy,
         public_host: draft.public_host.trim(),
@@ -716,16 +760,17 @@ export function InboundsPage() {
           await createVirtMutation.mutateAsync({ inbound_id: saved.id, name: v.name });
         }
       }
+      setModalError(null);
       setModalOpen(false);
-      setNotice(`入站「${draft.name}」已保存并触发配置/防火墙同步`);
+      setNotice(`入站「${draft.name.trim()}」已保存并下发节点同步`);
     } catch (err) {
-      setErrorState(err);
+      setModalError(err);
     }
   };
 
   const handleRealityProbe = async () => {
     if (!draft.node_uuid || !draft.reality_dest) return;
-    setErrorState(null);
+    setModalError(null);
     try {
       const res = await realityProbeMutation.mutateAsync({
         node_uuid: draft.node_uuid,
@@ -734,7 +779,7 @@ export function InboundsPage() {
       });
       setRealityProbeRes(res);
     } catch (err) {
-      setErrorState(err);
+      setModalError(err);
     }
   };
 
@@ -1074,8 +1119,16 @@ export function InboundsPage() {
         }
         footer={
           <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-[11px] text-[var(--muted-foreground)]">
-              {portConflict ? '⚠️ 存在端口冲突，请修改监听端口' : '保存后将自动下发至目标节点并同步 nftables'}
+            <span
+              className={`text-[11px] ${
+                modalError || portConflict ? 'text-[var(--error)] font-medium' : 'text-[var(--muted-foreground)]'
+              }`}
+            >
+              {portConflict
+                ? '⚠️ 存在端口冲突，请修改监听端口'
+                : modalError
+                  ? `⚠️ ${modalError instanceof Error ? modalError.message : '保存失败，请查看上方错误提示'}`
+                  : '保存后将自动下发至目标节点并异步同步 nftables'}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -1087,21 +1140,20 @@ export function InboundsPage() {
               </button>
               <button
                 type="button"
-                disabled={
-                  upsertMutation.isPending ||
-                  !draft.name.trim() ||
-                  !draft.node_uuid ||
-                  Boolean(portConflict)
-                }
+                disabled={upsertMutation.isPending}
                 onClick={() => void handleSave()}
-                className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
               >
+                {upsertMutation.isPending && (
+                  <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+                )}
                 {upsertMutation.isPending ? '保存并下发...' : '保存并下发节点'}
               </button>
             </div>
           </div>
         }
       >
+        <FeedbackBanner error={modalError} onDismiss={() => setModalError(null)} />
         {portConflict && (
           <div className="p-3 rounded-lg border border-[var(--error)] text-[var(--error)] bg-[color-mix(in_srgb,var(--error)_8%,var(--card))]">
             同节点四层端口冲突：当前端口 {draft.port} 与已启用入站「{portConflict.name}」冲突（跨内核亦禁止撞车）。
@@ -1132,11 +1184,16 @@ export function InboundsPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
                 <label className="sm:col-span-4 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">入站备注名</span>
+                  <span className="text-[var(--muted-foreground)]">
+                    入站备注名 <span className="text-[var(--error)]">*</span>
+                  </span>
                   <input
                     type="text"
                     value={draft.name}
-                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    onChange={(e) => {
+                      setDraft({ ...draft, name: e.target.value });
+                      if (modalError) setModalError(null);
+                    }}
                     placeholder="如：美国 -ps1"
                     className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                   />
@@ -1153,10 +1210,15 @@ export function InboundsPage() {
                 </label>
 
                 <label className="sm:col-span-4 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">所属服务器</span>
+                  <span className="text-[var(--muted-foreground)]">
+                    所属服务器 <span className="text-[var(--error)]">*</span>
+                  </span>
                   <select
                     value={draft.node_uuid}
-                    onChange={(e) => setDraft({ ...draft, node_uuid: e.target.value })}
+                    onChange={(e) => {
+                      setDraft({ ...draft, node_uuid: e.target.value });
+                      if (modalError) setModalError(null);
+                    }}
                     className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                   >
                     <option value="">请选择节点</option>

@@ -4,7 +4,10 @@ import {
   useClearUserIpsMutation,
   useDeleteProxyUserMutation,
   useInbounds,
+  useKickUserMutation,
   useProxyUsers,
+  useResetUserUsageMutation,
+  useRotateUserCredentialsMutation,
   useRotateUserSubTokenMutation,
   useServers,
   useUpsertProxyUserMutation,
@@ -13,15 +16,17 @@ import {
 import type { ProxyUserItem, UserExtraLinkItem, UserGrantRef } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
-import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import { copyToClipboard, formatBytes, formatDateShort, formatDateTime } from '../lib/format';
+
+type UserModalTab = 'basic' | 'quota' | 'grants' | 'links';
 
 interface UserDraft {
   id?: string;
   username: string;
   status: ProxyUserItem['status'];
   quota_gb: string;
+  used_bytes: number;
   traffic_reset_day: number;
   expires_at: string;
   rate_limit_mbps: string;
@@ -31,14 +36,24 @@ interface UserDraft {
   extra_links: UserExtraLinkItem[];
 }
 
+interface GrantableOption {
+  key: string;
+  inbound_id: string;
+  virtual_inbound_id: number | null;
+  label: string;
+  meta: string;
+  isVirtual: boolean;
+}
+
 const EMPTY_USER: UserDraft = {
   username: '',
   status: 'active',
-  quota_gb: '0',
+  quota_gb: '500',
+  used_bytes: 0,
   traffic_reset_day: 1,
   expires_at: '',
   rate_limit_mbps: '0',
-  device_limit: 0,
+  device_limit: 3,
   remark: '',
   grants: [],
   extra_links: [],
@@ -50,14 +65,26 @@ function userToDraft(u: ProxyUserItem): UserDraft {
     username: u.username,
     status: u.status,
     quota_gb: u.quota_bytes > 0 ? String(Math.round(u.quota_bytes / 1024 ** 3)) : '0',
+    used_bytes: u.used_bytes,
     traffic_reset_day: u.traffic_reset_day,
     expires_at: u.expires_at ? u.expires_at.slice(0, 10) : '',
     rate_limit_mbps: u.rate_limit_bps > 0 ? String(Math.round(u.rate_limit_bps / 1_000_000)) : '0',
     device_limit: u.device_limit,
     remark: u.remark,
     grants: [...(u.grants ?? [])],
-    extra_links: [...(u.extra_links ?? [])],
+    extra_links: (u.extra_links ?? []).map((el) => ({
+      ...el,
+      expires_at: el.expires_at ? el.expires_at.slice(0, 10) : null,
+    })),
   };
+}
+
+function addDaysToDateInput(current: string, days: number): string {
+  const today = new Date();
+  const base = current && /^\d{4}-\d{2}-\d{2}$/.test(current) ? new Date(`${current}T00:00:00Z`) : today;
+  const start = base.getTime() > today.getTime() ? base : today;
+  const next = new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
+  return next.toISOString().slice(0, 10);
 }
 
 export function UsersPage() {
@@ -68,19 +95,25 @@ export function UsersPage() {
   const upsertMutation = useUpsertProxyUserMutation();
   const deleteMutation = useDeleteProxyUserMutation();
   const rotateSubMutation = useRotateUserSubTokenMutation();
+  const rotateCredsMutation = useRotateUserCredentialsMutation();
+  const resetUsageMutation = useResetUserUsageMutation();
+  const kickUserMutation = useKickUserMutation();
   const clearIpsMutation = useClearUserIpsMutation();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [editOpen, setEditOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<UserModalTab>('basic');
   const [draft, setDraft] = useState<UserDraft>(EMPTY_USER);
+  const [modalError, setModalError] = useState<unknown>(null);
+  const [modalSuccess, setModalSuccess] = useState<string | null>(null);
+
   const [grantUser, setGrantUser] = useState<ProxyUserItem | null>(null);
   const [grantDraft, setGrantDraft] = useState<UserGrantRef[]>([]);
+  const [grantModalError, setGrantModalError] = useState<unknown>(null);
+
   const [ipUser, setIpUser] = useState<ProxyUserItem | null>(null);
   const [subPreviewUser, setSubPreviewUser] = useState<ProxyUserItem | null>(null);
-  const [newExtraKind, setNewExtraKind] = useState<'link' | 'subscription'>('link');
-  const [newExtraUrl, setNewExtraUrl] = useState('');
-  const [newExtraRemark, setNewExtraRemark] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
@@ -91,6 +124,34 @@ export function UsersPage() {
     () => new Map((serversQuery.data ?? []).map((s) => [s.uuid, s.name])),
     [serversQuery.data],
   );
+
+  // Flattened grantable options (physical inbound + each virtual inbound) matching prototype 1:1
+  const grantableOptions = useMemo<GrantableOption[]>(() => {
+    const out: GrantableOption[] = [];
+    const sorted = [...inbounds].sort((a, b) => a.sort_index - b.sort_index);
+    for (const inb of sorted) {
+      const nodeName = inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid;
+      out.push({
+        key: `${inb.id}::phys`,
+        inbound_id: inb.id,
+        virtual_inbound_id: null,
+        label: `${inb.name}（主入站）`,
+        meta: `${nodeName} · ${inb.protocol.toUpperCase()} :${inb.port} · ${inb.security.toUpperCase()}`,
+        isVirtual: false,
+      });
+      for (const v of inb.virtual_inbounds) {
+        out.push({
+          key: `${inb.id}::v${v.id}`,
+          inbound_id: inb.id,
+          virtual_inbound_id: v.id,
+          label: `${inb.name} [${v.name}]`,
+          meta: `虚拟入站 v${v.id} · ${nodeName} · :${inb.port}`,
+          isVirtual: true,
+        });
+      }
+    }
+    return out;
+  }, [inbounds, serverNameMap]);
 
   const buildSubUrl = (u: ProxyUserItem): string => {
     const token = u.subscription_token || '<token>';
@@ -125,69 +186,176 @@ export function UsersPage() {
   const totalUsedBytes = users.reduce((s, u) => s + u.used_bytes, 0);
 
   const openNew = () => {
-    setDraft(EMPTY_USER);
+    setDraft({
+      ...EMPTY_USER,
+      grants: [],
+      extra_links: [],
+    });
+    setActiveTab('basic');
+    setModalError(null);
+    setModalSuccess(null);
     setEditOpen(true);
   };
 
   const openEdit = (u: ProxyUserItem) => {
     setDraft(userToDraft(u));
+    setActiveTab('basic');
+    setModalError(null);
+    setModalSuccess(null);
     setEditOpen(true);
   };
 
   const openGrantsModal = (u: ProxyUserItem) => {
     setGrantUser(u);
     setGrantDraft([...(u.grants ?? [])]);
+    setGrantModalError(null);
   };
+
+  const hasGrant = (
+    list: UserGrantRef[],
+    inboundId: string,
+    virtualId: number | null,
+  ): boolean =>
+    list.some((g) => g.inbound_id === inboundId && (g.virtual_inbound_id ?? null) === virtualId);
 
   const toggleGrantInList = (
     list: UserGrantRef[],
     inboundId: string,
     virtualId: number | null,
   ): UserGrantRef[] => {
-    const exists = list.some(
-      (g) => g.inbound_id === inboundId && g.virtual_inbound_id === virtualId,
-    );
+    const exists = hasGrant(list, inboundId, virtualId);
     return exists
-      ? list.filter((g) => !(g.inbound_id === inboundId && g.virtual_inbound_id === virtualId))
+      ? list.filter(
+          (g) => !(g.inbound_id === inboundId && (g.virtual_inbound_id ?? null) === virtualId),
+        )
       : [...list, { inbound_id: inboundId, virtual_inbound_id: virtualId }];
   };
 
+  const selectAllDraftGrants = () => {
+    setDraft((prev) => ({
+      ...prev,
+      grants: grantableOptions.map((o) => ({
+        inbound_id: o.inbound_id,
+        virtual_inbound_id: o.virtual_inbound_id,
+      })),
+    }));
+  };
+
+  const clearDraftGrants = () => {
+    setDraft((prev) => ({ ...prev, grants: [] }));
+  };
+
+  const handleAddExtraLinkItem = (kind: 'link' | 'subscription') => {
+    setDraft((prev) => ({
+      ...prev,
+      extra_links: [
+        ...prev.extra_links,
+        {
+          id: `tmp_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+          kind,
+          url: '',
+          remark: '',
+          name_prefix: '',
+          enabled: true,
+          expires_at: null,
+          last_error: '',
+        },
+      ],
+    }));
+  };
+
+  const updateExtraLink = (id: string, patch: Partial<UserExtraLinkItem>) => {
+    setDraft((prev) => ({
+      ...prev,
+      extra_links: prev.extra_links.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    }));
+  };
+
+  const removeExtraLink = (id: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      extra_links: prev.extra_links.filter((item) => item.id !== id),
+    }));
+  };
+
   const handleSaveUser = async () => {
+    setModalError(null);
+    setModalSuccess(null);
     setErrorState(null);
     setNotice(null);
+
+    const username = draft.username.trim();
+    if (!username) {
+      setActiveTab('basic');
+      setModalError(new Error('请填写「用户名」后再保存'));
+      return;
+    }
+
     const quotaGb = Number(draft.quota_gb);
+    if (!Number.isFinite(quotaGb) || quotaGb < 0) {
+      setActiveTab('quota');
+      setModalError(new Error('流量上限必须为大于等于 0 的数字'));
+      return;
+    }
+
     const rateMbps = Number(draft.rate_limit_mbps);
+    if (!Number.isFinite(rateMbps) || rateMbps < 0) {
+      setActiveTab('quota');
+      setModalError(new Error('带宽限速必须为大于等于 0 的数字'));
+      return;
+    }
+
+    const normalizedExtraLinks: UserExtraLinkItem[] = [];
+    for (const el of draft.extra_links) {
+      const cleanUrl = el.url.trim();
+      if (!cleanUrl) {
+        setActiveTab('links');
+        setModalError(new Error('存在未填写地址的外部链接，请补充 URL 或删除该条目'));
+        return;
+      }
+      normalizedExtraLinks.push({
+        ...el,
+        url: cleanUrl,
+        remark: el.remark.trim(),
+        name_prefix: el.name_prefix.trim(),
+        expires_at: el.expires_at ? `${el.expires_at.slice(0, 10)}T00:00:00Z` : null,
+      });
+    }
+
     try {
       await upsertMutation.mutateAsync({
         id: draft.id,
-        username: draft.username.trim(),
+        username,
         status: draft.status,
-        quota_bytes: Number.isFinite(quotaGb) && quotaGb > 0 ? Math.round(quotaGb * 1024 ** 3) : 0,
-        traffic_reset_day: Math.max(0, Math.min(31, Math.floor(draft.traffic_reset_day))),
-        expires_at: draft.expires_at ? `${draft.expires_at}T00:00:00Z` : null,
-        rate_limit_bps:
-          Number.isFinite(rateMbps) && rateMbps > 0 ? Math.round(rateMbps * 1_000_000) : 0,
-        device_limit: Math.max(0, Math.floor(draft.device_limit)),
+        quota_bytes: quotaGb > 0 ? Math.round(quotaGb * 1024 ** 3) : 0,
+        traffic_reset_day: Math.max(0, Math.min(31, Math.floor(draft.traffic_reset_day || 0))),
+        // Send "" on empty so UpdateUser explicitly clears existing expires_at back to permanent.
+        expires_at: draft.expires_at ? `${draft.expires_at}T00:00:00Z` : '',
+        rate_limit_bps: rateMbps > 0 ? Math.round(rateMbps * 1_000_000) : 0,
+        device_limit: Math.max(0, Math.floor(draft.device_limit || 0)),
         remark: draft.remark.trim(),
         grants: draft.grants,
-        extra_links: draft.extra_links,
+        extra_links: normalizedExtraLinks,
       });
       setEditOpen(false);
-      setNotice(`用户「${draft.username}」已保存并触发权密分离凭证与订阅同步`);
+      setNotice(
+        `用户「${username}」已保存（${quotaGb > 0 ? `上限 ${quotaGb} GB` : '不限流量'} · ${draft.grants.length} 个授权入站）并同步节点 / CF KV`,
+      );
     } catch (err) {
-      setErrorState(err);
+      setModalError(err);
     }
   };
 
   const handleSaveGrants = async () => {
     if (!grantUser) return;
+    setGrantModalError(null);
     setErrorState(null);
     try {
-      await upsertMutation.mutateAsync({ ...grantUser, grants: grantDraft });
+      await upsertMutation.mutateAsync({ id: grantUser.id, grants: grantDraft });
       setGrantUser(null);
       setNotice(`用户「${grantUser.username}」授权已更新（取消再勾回保留原密钥不断网）`);
     } catch (err) {
-      setErrorState(err);
+      setGrantModalError(err);
     }
   };
 
@@ -215,27 +383,85 @@ export function UsersPage() {
     }
   };
 
-  const handleAddExtraLink = () => {
-    if (!newExtraUrl.trim()) return;
-    setDraft((prev) => ({
-      ...prev,
-      extra_links: [
-        ...prev.extra_links,
-        {
-          id: `tmp_${Date.now()}`,
-          kind: newExtraKind,
-          url: newExtraUrl.trim(),
-          remark: newExtraRemark.trim(),
-          name_prefix: newExtraKind === 'subscription' ? newExtraRemark.trim() : '',
-          enabled: true,
-          expires_at: null,
-          last_error: '',
-        },
-      ],
-    }));
-    setNewExtraUrl('');
-    setNewExtraRemark('');
+  const handleModalRotateCreds = async () => {
+    if (!draft.id) return;
+    if (
+      !window.confirm(
+        `确认为用户「${draft.username}」轮换全部授权入站的独立密钥？所有设备需刷新订阅重新连接。`,
+      )
+    ) {
+      return;
+    }
+    setModalError(null);
+    setModalSuccess(null);
+    try {
+      const res = await rotateCredsMutation.mutateAsync(draft.id);
+      setModalSuccess(`已轮换 ${res.rotated} 条入站独立密钥并下发节点与 CF KV`);
+    } catch (err) {
+      setModalError(err);
+    }
   };
+
+  const handleModalRotateSub = async () => {
+    if (!draft.id) return;
+    if (
+      !window.confirm(
+        `确认为用户「${draft.username}」重置 32 位订阅 Token？旧订阅链接将立即失效并从 CF KV 移除。`,
+      )
+    ) {
+      return;
+    }
+    setModalError(null);
+    setModalSuccess(null);
+    try {
+      const res = await rotateSubMutation.mutateAsync(draft.id);
+      setModalSuccess(`已重置订阅 Token（${res.subscription_token.slice(0, 8)}...）并同步 CF KV`);
+    } catch (err) {
+      setModalError(err);
+    }
+  };
+
+  const handleModalKickUser = async () => {
+    if (!draft.id) return;
+    setModalError(null);
+    setModalSuccess(null);
+    try {
+      const res = await kickUserMutation.mutateAsync(draft.id);
+      setModalSuccess(`已向 ${res.nodes} 个授权节点下发 proxy.user.revoke 强制踢线`);
+    } catch (err) {
+      setModalError(err);
+    }
+  };
+
+  const handleModalResetUsage = async () => {
+    if (!draft.id) {
+      setDraft((prev) => ({ ...prev, used_bytes: 0 }));
+      setModalSuccess('本期已用流量已归零');
+      return;
+    }
+    if (!window.confirm(`确认清零用户「${draft.username}」的本期已用流量？`)) {
+      return;
+    }
+    setModalError(null);
+    setModalSuccess(null);
+    try {
+      await resetUsageMutation.mutateAsync(draft.id);
+      setDraft((prev) => ({ ...prev, used_bytes: 0 }));
+      setModalSuccess('本期已用流量已清零并同步至所有节点');
+    } catch (err) {
+      setModalError(err);
+    }
+  };
+
+  const modalTabs: Array<{ key: UserModalTab; label: string }> = [
+    { key: 'basic', label: '基础资料' },
+    { key: 'quota', label: '流量与限速' },
+    { key: 'grants', label: `入站授权${draft.grants.length > 0 ? ` (${draft.grants.length})` : ''}` },
+    {
+      key: 'links',
+      label: `外部链接${draft.extra_links.length > 0 ? ` (${draft.extra_links.length})` : ''}`,
+    },
+  ];
 
   return (
     <section className="space-y-4 text-xs">
@@ -318,6 +544,15 @@ export function UsersPage() {
         <EmptyState
           title="暂无代理用户"
           description="点击「+ 新建用户」直接配置流量上限、入站授权与零模板个人订阅"
+          action={
+            <button
+              type="button"
+              onClick={openNew}
+              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+            >
+              + 新建用户
+            </button>
+          }
         />
       ) : (
         <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
@@ -368,7 +603,7 @@ export function UsersPage() {
                               onChange={(next) =>
                                 upsertMutation.mutate(
                                   {
-                                    ...u,
+                                    id: u.id,
                                     status: next ? 'active' : 'disabled',
                                   },
                                   { onError: (err) => setErrorState(err) },
@@ -490,15 +725,49 @@ export function UsersPage() {
         </div>
       )}
 
-      {/* User Edit Modal (.modal-lg) */}
+      {/* User Create / Edit Modal (.modal-lg, Fixed-Height 4 Tabs — 1:1 Prototype L3041-3197) */}
       <Modal
         open={editOpen}
         size="lg"
-        title={draft.id ? `编辑用户 · ${draft.username}` : '新建用户'}
-        subtitle="直接配额上限 · 权密分离 · 支持附加外部单节点或上游远程订阅"
+        title={draft.id ? `编辑用户 · ${draft.username}` : '新建用户（直接配置流量上限与权限）'}
+        subtitle="直接配置流量上限与限速 · 权密分离独立密钥 · 保留原订阅 Token"
         onClose={() => setEditOpen(false)}
+        tabs={
+          <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs -mb-px">
+            {modalTabs.map((t) => {
+              const active = activeTab === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setActiveTab(t.key)}
+                  className={`px-3.5 py-2 border-b-2 transition whitespace-nowrap ${
+                    active
+                      ? 'border-[var(--primary)] text-[var(--primary)] font-semibold'
+                      : 'border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+        }
+        footerLeft={
+          modalError ? (
+            <span className="text-[var(--error)] font-medium">
+              ⚠️ {modalError instanceof Error ? modalError.message : '操作失败，请查看上方提示'}
+            </span>
+          ) : modalSuccess ? (
+            <span className="text-[var(--success)]">✓ {modalSuccess}</span>
+          ) : (
+            <span className="text-[11px] text-[var(--muted-foreground)]">
+              已选 {draft.grants.length} 个授权入站 · {draft.extra_links.length} 条外部链接
+            </span>
+          )
+        }
         footer={
-          <div className="w-full flex items-center justify-end gap-2">
+          <>
             <button
               type="button"
               onClick={() => setEditOpen(false)}
@@ -508,167 +777,518 @@ export function UsersPage() {
             </button>
             <button
               type="button"
-              disabled={upsertMutation.isPending || !draft.username.trim()}
+              disabled={upsertMutation.isPending}
               onClick={() => void handleSaveUser()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
             >
-              {upsertMutation.isPending ? '保存中...' : '保存用户'}
+              {upsertMutation.isPending && (
+                <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+              )}
+              {upsertMutation.isPending ? '保存并同步中...' : '保存并同步节点 / CF KV'}
             </button>
-          </div>
+          </>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">用户名 *</span>
-            <input
-              type="text"
-              value={draft.username}
-              onChange={(e) => setDraft({ ...draft, username: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">备注</span>
-            <input
-              type="text"
-              value={draft.remark}
-              onChange={(e) => setDraft({ ...draft, remark: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">直接流量上限 (GiB, 0 = 不限)</span>
-            <input
-              type="number"
-              min={0}
-              value={draft.quota_gb}
-              onChange={(e) => setDraft({ ...draft, quota_gb: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">
-              每月流量重置日 (0=不重置, 1..31月末截断)
-            </span>
-            <input
-              type="number"
-              min={0}
-              max={31}
-              value={draft.traffic_reset_day}
-              onChange={(e) => setDraft({ ...draft, traffic_reset_day: Number(e.target.value) })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">带宽限速 (Mbps, 0 = 不限)</span>
-            <input
-              type="number"
-              min={0}
-              value={draft.rate_limit_mbps}
-              onChange={(e) => setDraft({ ...draft, rate_limit_mbps: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">同时在线 IP 上限 (0 = 不限)</span>
-            <input
-              type="number"
-              min={0}
-              value={draft.device_limit}
-              onChange={(e) => setDraft({ ...draft, device_limit: Number(e.target.value) })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-            />
-          </label>
-          <label className="space-y-1 sm:col-span-2">
-            <span className="text-[var(--muted-foreground)]">到期日期（留空永久）</span>
-            <input
-              type="date"
-              value={draft.expires_at}
-              onChange={(e) => setDraft({ ...draft, expires_at: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-            />
-          </label>
-        </div>
+        <FeedbackBanner
+          error={modalError}
+          success={modalSuccess}
+          onDismiss={() => {
+            setModalError(null);
+            setModalSuccess(null);
+          }}
+        />
 
-        {/* Extra Links (link / subscription) */}
-        <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2.5">
-          <div className="font-semibold">
-            外部扩展链接（单节点 link 或远程订阅 subscription，内置 SSRF 防护）
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <select
-              value={newExtraKind}
-              onChange={(e) => setNewExtraKind(e.target.value as 'link' | 'subscription')}
-              className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="link">单节点 URI (link)</option>
-              <option value="subscription">远程订阅 (subscription)</option>
-            </select>
-            <input
-              type="text"
-              value={newExtraUrl}
-              onChange={(e) => setNewExtraUrl(e.target.value)}
-              placeholder="vless://... 或 https://..."
-              className="sm:col-span-5 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-            />
-            <input
-              type="text"
-              value={newExtraRemark}
-              onChange={(e) => setNewExtraRemark(e.target.value)}
-              placeholder="备注 / 节点前缀"
-              className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            />
-            <button
-              type="button"
-              onClick={handleAddExtraLink}
-              className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium"
-            >
-              + 追加
-            </button>
-          </div>
-          {draft.extra_links.length > 0 && (
-            <div className="divide-y divide-[var(--card-border)] rounded-lg border border-[var(--border)] bg-[var(--card)]">
-              {draft.extra_links.map((el) => (
-                <div key={el.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <Pill variant={el.kind === 'subscription' ? 'primary' : 'muted'}>{el.kind}</Pill>
-                    <span className="font-mono truncate">{el.url}</span>
-                    {el.remark && (
-                      <span className="text-[var(--muted-foreground)]">({el.remark})</span>
-                    )}
-                  </div>
+        {/* USER TAB 1: BASIC (1:1 Prototype L3060-3090) */}
+        {activeTab === 'basic' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--card-border)]">
+              <div>
+                <div className="text-sm font-semibold">启用账号</div>
+                <div className="text-[var(--muted-foreground)] mt-0.5">
+                  禁用后立即向所有授权节点下发 revokeUser 踢线。
+                </div>
+              </div>
+              <Switch
+                checked={draft.status === 'active'}
+                onChange={(next) =>
+                  setDraft((prev) => ({ ...prev, status: next ? 'active' : 'disabled' }))
+                }
+                ariaLabel="启用账号"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">
+                  用户名 <span className="text-[var(--error)]">*</span>
+                </span>
+                <input
+                  type="text"
+                  value={draft.username}
+                  onChange={(e) => {
+                    setDraft({ ...draft, username: e.target.value });
+                    if (modalError) setModalError(null);
+                  }}
+                  placeholder="如：alice / yamin"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">备注 / 邮箱</span>
+                <input
+                  type="text"
+                  value={draft.remark}
+                  onChange={(e) => setDraft({ ...draft, remark: e.target.value })}
+                  placeholder="如：家人 iPhone + Mac"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                />
+              </label>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">代理凭证管理（权密分离 · 按入站独立密钥）</span>
+                <span className="px-2 py-0.5 rounded pill-success shrink-0">UUIDv4 + 独立密钥</span>
+              </div>
+              <div className="text-[var(--muted-foreground)]">
+                每个授权入站拥有独立随机密钥，移除某节点授权时保留原凭证不断网，仅删除入站/用户时外键级联清理，不再依赖旧派生公式。
+              </div>
+              {draft.id ? (
+                <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        extra_links: prev.extra_links.filter((x) => x.id !== el.id),
-                      }))
-                    }
-                    className="text-[var(--error)] shrink-0"
+                    disabled={rotateCredsMutation.isPending}
+                    onClick={() => void handleModalRotateCreds()}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] disabled:opacity-50"
                   >
-                    移除
+                    {rotateCredsMutation.isPending ? '轮换中...' : '🔄 轮换全部入站密钥'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={rotateSubMutation.isPending}
+                    onClick={() => void handleModalRotateSub()}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--warning)] disabled:opacity-50"
+                  >
+                    {rotateSubMutation.isPending ? '重置中...' : '🔗 重置订阅链接 Token'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={kickUserMutation.isPending}
+                    onClick={() => void handleModalKickUser()}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--error)] text-[var(--error)] hover:opacity-85 disabled:opacity-50"
+                  >
+                    {kickUserMutation.isPending ? '踢线中...' : '⚡ 强制踢线'}
                   </button>
                 </div>
-              ))}
+              ) : (
+                <div className="pt-1 text-[11px] text-[var(--primary)]">
+                  ✓ 保存创建后将自动为所选授权入站签发独立 CSPRNG 密钥并生成 32 位个人订阅 Token（请前往「入站授权」标签勾选入站）
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
+
+        {/* USER TAB 2: DIRECT QUOTA & RATE LIMITS (1:1 Prototype L3093-3144) */}
+        {activeTab === 'quota' && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl soft-primary-box space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">直接流量上限（无套餐绑定）</span>
+                <span className="tabular-nums text-[var(--muted-foreground)]">
+                  本期已用：{formatBytes(draft.used_bytes)}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[var(--muted-foreground)]">流量上限（GB，填 0 为不限）</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={draft.quota_gb}
+                    onChange={(e) => setDraft({ ...draft, quota_gb: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] tabular-nums text-sm text-[var(--foreground)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--muted-foreground)]">
+                    每月流量重置日（1~31，0 为不重置）
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={31}
+                    value={draft.traffic_reset_day}
+                    onChange={(e) =>
+                      setDraft({ ...draft, traffic_reset_day: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] tabular-nums text-sm text-[var(--foreground)]"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[var(--muted-foreground)]">快捷上限：</span>
+                {(
+                  [
+                    ['不限', '0'],
+                    ['100 GB', '100'],
+                    ['300 GB', '300'],
+                    ['500 GB', '500'],
+                    ['1 TB', '1024'],
+                  ] as const
+                ).map(([label, val]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => setDraft((prev) => ({ ...prev, quota_gb: val }))}
+                    className={`px-2 py-1 rounded-md border bg-[var(--card)] transition ${
+                      draft.quota_gb === val
+                        ? 'border-[var(--primary)] text-[var(--primary)] font-medium'
+                        : 'border-[var(--border)] hover:border-[var(--primary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="mx-1 text-[var(--border)]">|</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      quota_gb: String((Number(prev.quota_gb) || 0) + 100),
+                    }))
+                  }
+                  className="px-2 py-1 rounded-md pill-success font-medium hover:opacity-85"
+                >
+                  +100 GB 临时扩容
+                </button>
+                <button
+                  type="button"
+                  disabled={resetUsageMutation.isPending}
+                  onClick={() => void handleModalResetUsage()}
+                  className="px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                >
+                  {resetUsageMutation.isPending ? '清零中...' : '清零已用'}
+                </button>
+              </div>
+              <div className="text-[var(--muted-foreground)]">
+                按北京时间 00:00 月末截断自动重置；跨节点用量每跨过 10% 实时同步防超发。
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">到期时间（留空永久）</span>
+                <input
+                  type="date"
+                  value={draft.expires_at}
+                  onChange={(e) => setDraft({ ...draft, expires_at: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">带宽限速（Mbps，0 不限）</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={draft.rate_limit_mbps}
+                  onChange={(e) => setDraft({ ...draft, rate_limit_mbps: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">同时在线 IP 上限（0 不限）</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={draft.device_limit}
+                  onChange={(e) => setDraft({ ...draft, device_limit: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[var(--muted-foreground)]">快捷续期：</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    expires_at: addDaysToDateInput(prev.expires_at, 30),
+                  }))
+                }
+                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
+              >
+                +30 天
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    expires_at: addDaysToDateInput(prev.expires_at, 90),
+                  }))
+                }
+                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
+              >
+                +90 天
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    expires_at: addDaysToDateInput(prev.expires_at, 365),
+                  }))
+                }
+                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
+              >
+                +1 年
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraft((prev) => ({ ...prev, expires_at: '' }))}
+                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
+              >
+                设为永久
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* USER TAB 3: INBOUND & VIRTUAL INBOUND GRANTS (1:1 Prototype L3147-3170) */}
+        {activeTab === 'grants' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold">
+                勾选该用户可访问的入站与虚拟入站（支持中文虚拟标签）
+              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-[var(--muted-foreground)] tabular-nums">
+                  已选 {draft.grants.length} / {grantableOptions.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={selectAllDraftGrants}
+                  className="text-[var(--primary)] hover:underline"
+                >
+                  全选
+                </button>
+                <button
+                  type="button"
+                  onClick={clearDraftGrants}
+                  className="text-[var(--muted-foreground)] hover:underline"
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+
+            {grantableOptions.length === 0 ? (
+              <div className="p-6 rounded-xl border border-dashed border-[var(--border)] text-center text-[var(--muted-foreground)]">
+                暂无可授权入站，请先前往「入站管理」创建物理入站或虚拟入站
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {grantableOptions.map((opt) => {
+                  const checked = hasGrant(draft.grants, opt.inbound_id, opt.virtual_inbound_id);
+                  return (
+                    <label
+                      key={opt.key}
+                      className={`p-3 rounded-xl border flex items-center gap-2.5 cursor-pointer transition ${
+                        checked
+                          ? 'border-[var(--primary)] bg-[color-mix(in_srgb,var(--primary)_6%,var(--content))]'
+                          : 'border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            grants: toggleGrantInList(
+                              prev.grants,
+                              opt.inbound_id,
+                              opt.virtual_inbound_id,
+                            ),
+                          }))
+                        }
+                        className="w-4 h-4 accent-[var(--primary)] shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{opt.label}</div>
+                        <div className="text-[var(--muted-foreground)] truncate mt-0.5">
+                          {opt.meta}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* USER TAB 4: EXTERNAL LINKS (1:1 Prototype L3173-3186 & L6538-6576) */}
+        {activeTab === 'links' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">外部聚合链接（自动合并进该用户的订阅节点）</div>
+                <div className="text-[var(--muted-foreground)] mt-0.5">
+                  同时支持添加<strong>远程外部订阅链接 (https://...)</strong> 与{' '}
+                  <strong>单节点分享链接 (vless/anytls/ss://)</strong>，内置 25 段 SSRF 防护与陈旧降级缓存
+                </div>
+              </div>
+              <div className="flex gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleAddExtraLinkItem('subscription')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
+                >
+                  + 添加订阅链接
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddExtraLinkItem('link')}
+                  className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] font-medium"
+                >
+                  + 添加单节点
+                </button>
+              </div>
+            </div>
+
+            {draft.extra_links.length === 0 ? (
+              <div className="p-6 rounded-xl border border-dashed border-[var(--border)] text-center text-[var(--muted-foreground)]">
+                暂无外部链接，点击右上角可添加远程订阅链接或单节点分享链接
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {draft.extra_links.map((it) => {
+                  const isSub = it.kind === 'subscription';
+                  return (
+                    <div
+                      key={it.id}
+                      className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={it.kind}
+                            onChange={(e) =>
+                              updateExtraLink(it.id, {
+                                kind: e.target.value as 'link' | 'subscription',
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-[var(--card)] border border-[var(--border)] font-medium text-[var(--foreground)]"
+                          >
+                            <option value="subscription">🌐 远程订阅链接 (https://)</option>
+                            <option value="link">🔗 单节点分享链接</option>
+                          </select>
+                          <span className={`px-2 py-0.5 rounded ${isSub ? 'pill-primary' : 'pill-muted'}`}>
+                            {isSub ? '自动拉取聚合' : '单节点直拼'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <label className="inline-flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={it.enabled}
+                              onChange={(e) =>
+                                updateExtraLink(it.id, { enabled: e.target.checked })
+                              }
+                              className="accent-[var(--primary)]"
+                            />
+                            启用
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => removeExtraLink(it.id)}
+                            className="text-[var(--error)] hover:underline"
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={it.url}
+                        onChange={(e) => updateExtraLink(it.id, { url: e.target.value })}
+                        placeholder={
+                          isSub
+                            ? 'https://example.com/sub/...'
+                            : 'vless:// 或 anytls:// 或 ss://...'
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      />
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <span className="text-[var(--muted-foreground)]">
+                            {isSub ? '节点名称前缀 (name_prefix)' : '自定义节点备注 (remark)'}
+                          </span>
+                          <input
+                            type="text"
+                            value={isSub ? it.name_prefix : it.remark}
+                            onChange={(e) =>
+                              updateExtraLink(
+                                it.id,
+                                isSub
+                                  ? { name_prefix: e.target.value }
+                                  : { remark: e.target.value },
+                              )
+                            }
+                            placeholder={isSub ? '例如 [备用机场]' : '留空沿用链接原名称'}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[var(--muted-foreground)]">
+                            到期时间（可选，过期自动剔除）
+                          </span>
+                          <input
+                            type="date"
+                            value={it.expires_at ? it.expires_at.slice(0, 10) : ''}
+                            onChange={(e) =>
+                              updateExtraLink(it.id, {
+                                expires_at: e.target.value || null,
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+                          />
+                        </label>
+                      </div>
+                      {it.last_error && (
+                        <div className="text-[11px] text-[var(--warning)]">
+                          上次拉取异常：{it.last_error}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
 
-      {/* Grant Count Modal (.modal-lg) */}
+      {/* Grant Count Quick Modal (.modal-md — 1:1 Prototype L3200-3222) */}
       <Modal
         open={Boolean(grantUser)}
-        size="lg"
+        size="md"
         title={`编辑授权入站 · ${grantUser?.username ?? ''}`}
-        subtitle="权密分离：物理入站与各虚拟入站完全独立授权，取消再勾回保留原密钥不断网"
+        subtitle="勾选该用户可访问的物理入站与中文虚拟入站 · 保存即按权密分离自动签发/回收独立密钥"
         onClose={() => setGrantUser(null)}
         footer={
           <div className="w-full flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setGrantUser(null)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
+              className="px-3.5 py-1.5 rounded-lg border border-[var(--border)]"
             >
               取消
             </button>
@@ -676,82 +1296,92 @@ export function UsersPage() {
               type="button"
               disabled={upsertMutation.isPending}
               onClick={() => void handleSaveGrants()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
             >
-              保存授权 ({grantDraft.length})
+              {upsertMutation.isPending ? '保存中...' : '保存授权并下发节点'}
             </button>
           </div>
         }
       >
+        <FeedbackBanner error={grantModalError} onDismiss={() => setGrantModalError(null)} />
+        <div className="-mx-6 -mt-5 px-5 py-2.5 border-b border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between">
+          <span className="font-medium text-[var(--primary)] tabular-nums">
+            已选 {grantDraft.length} / {grantableOptions.length} 个入站
+          </span>
+          <div className="space-x-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                setGrantDraft(
+                  grantableOptions.map((o) => ({
+                    inbound_id: o.inbound_id,
+                    virtual_inbound_id: o.virtual_inbound_id,
+                  })),
+                )
+              }
+              className="text-[var(--primary)] hover:underline"
+            >
+              全选
+            </button>
+            <button
+              type="button"
+              onClick={() => setGrantDraft([])}
+              className="text-[var(--muted-foreground)] hover:underline"
+            >
+              清空
+            </button>
+          </div>
+        </div>
+
         <div className="space-y-2.5">
-          {inbounds.map((inb) => {
-            const physOn = grantDraft.some(
-              (g) => g.inbound_id === inb.id && g.virtual_inbound_id === null,
-            );
-            return (
-              <div
-                key={inb.id}
-                className="p-3 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2"
-              >
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span className="flex items-center gap-2">
+          {grantableOptions.length === 0 ? (
+            <EmptyState title="暂无可授权入站" description="请先在入站管理页面创建入站" />
+          ) : (
+            grantableOptions.map((opt) => {
+              const checked = hasGrant(grantDraft, opt.inbound_id, opt.virtual_inbound_id);
+              return (
+                <label
+                  key={opt.key}
+                  className="p-3 rounded-xl border border-[var(--border)] bg-[var(--content)] flex items-center justify-between gap-3 cursor-pointer hover:border-[var(--primary)] transition"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <input
                       type="checkbox"
-                      checked={physOn}
+                      checked={checked}
                       onChange={() =>
-                        setGrantDraft((prev) => toggleGrantInList(prev, inb.id, null))
+                        setGrantDraft((prev) =>
+                          toggleGrantInList(prev, opt.inbound_id, opt.virtual_inbound_id),
+                        )
                       }
-                      className="accent-[var(--primary)]"
+                      className="w-4 h-4 accent-[var(--primary)] shrink-0"
                     />
-                    <span className="font-semibold">{inb.name}</span>
-                    <Pill variant="muted">
-                      {inb.protocol.toUpperCase()} :{inb.port}
-                    </Pill>
-                  </span>
-                  <span className={`px-2 py-0.5 rounded ${physOn ? 'pill-success' : 'pill-muted'}`}>
-                    {physOn ? '已授权' : '未授权'}
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{opt.label}</div>
+                      <div className="text-[var(--muted-foreground)] mt-0.5 truncate">
+                        {opt.meta}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded shrink-0 ${
+                      checked ? 'pill-success' : 'pill-muted'
+                    }`}
+                  >
+                    {checked ? '已授权' : '未授权'}
                   </span>
                 </label>
-                {inb.virtual_inbounds.length > 0 && (
-                  <div className="pl-6 flex flex-wrap gap-2">
-                    {inb.virtual_inbounds.map((v) => {
-                      const vOn = grantDraft.some(
-                        (g) => g.inbound_id === inb.id && g.virtual_inbound_id === v.id,
-                      );
-                      return (
-                        <label
-                          key={v.id}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={vOn}
-                            onChange={() =>
-                              setGrantDraft((prev) => toggleGrantInList(prev, inb.id, v.id))
-                            }
-                            className="accent-[var(--primary)]"
-                          />
-                          <Pill variant="primary" className="text-[10px] px-1.5 py-0">
-                            v{v.id}
-                          </Pill>
-                          <span>{v.name}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </Modal>
 
-      {/* Online IPs Modal (.modal-md) */}
+      {/* Online IPs Modal (.modal-sm — 1:1 Prototype L3225-3240) */}
       <Modal
         open={Boolean(ipUser)}
-        size="md"
+        size="sm"
         title={`在线公网 IP · ${ipUser?.username ?? ''}`}
-        subtitle="45 秒鲜度窗口实时追踪，支持一键清除并下发 proxy.user.clear_ips"
+        subtitle="45 秒活跃窗口 · 超出同时在线 IP 上限时自动拒绝新连接"
         onClose={() => setIpUser(null)}
         footer={
           <div className="w-full flex items-center justify-between gap-2">
@@ -762,20 +1392,20 @@ export function UsersPage() {
                 if (!ipUser) return;
                 clearIpsMutation.mutate(ipUser.id, {
                   onSuccess: () => {
-                    setNotice(`已清除用户「${ipUser.username}」的在线 IP 记录`);
+                    setNotice(`已清除用户「${ipUser.username}」的在线 IP 记录并踢线`);
                     setIpUser(null);
                   },
                   onError: (err) => setErrorState(err),
                 });
               }}
-              className="px-3.5 py-2 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium"
+              className="px-3 py-1.5 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium disabled:opacity-50"
             >
-              一键清除在线 IP
+              🧹 清除在线 IP 并踢线
             </button>
             <button
               type="button"
               onClick={() => setIpUser(null)}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
             >
               关闭
             </button>
@@ -787,21 +1417,17 @@ export function UsersPage() {
         ) : onlineIpsQuery.error ? (
           <FeedbackBanner error={onlineIpsQuery.error} />
         ) : modalOnlineIps.length === 0 ? (
-          <EmptyState title="当前无活跃在线 IP" />
+          <EmptyState title="当前无活跃在线公网 IP" />
         ) : (
-          <div className="divide-y divide-[var(--card-border)] rounded-xl border border-[var(--border)]">
+          <div className="space-y-2.5">
             {modalOnlineIps.map((entry, idx) => (
               <div
                 key={`${entry.ip}-${entry.node_uuid}-${idx}`}
-                className="px-3.5 py-2.5 flex items-center justify-between"
+                className="p-3 rounded-xl bg-[var(--content)] border border-[var(--border)] flex items-center justify-between gap-2"
               >
-                <div>
-                  <div className="font-mono font-semibold">{entry.ip}</div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
-                    节点：{entry.node_name || serverNameMap.get(entry.node_uuid) || entry.node_uuid}
-                  </div>
-                </div>
-                <span className="text-[11px] text-[var(--muted-foreground)] tabular-nums">
+                <span className="font-mono font-medium">{entry.ip}</span>
+                <span className="text-[var(--muted-foreground)] tabular-nums">
+                  {entry.node_name || serverNameMap.get(entry.node_uuid) || entry.node_uuid} ·{' '}
                   {formatDateTime(entry.last_seen_at)}
                 </span>
               </div>
@@ -823,7 +1449,7 @@ export function UsersPage() {
               type="button"
               disabled={!subPreviewUser || rotateSubMutation.isPending}
               onClick={() => subPreviewUser && void handleRotateSubToken(subPreviewUser)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--warning)] text-[var(--warning)] font-medium"
+              className="px-3.5 py-2 rounded-lg border border-[var(--warning)] text-[var(--warning)] font-medium disabled:opacity-50"
             >
               🔄 管理员重置订阅 Token
             </button>

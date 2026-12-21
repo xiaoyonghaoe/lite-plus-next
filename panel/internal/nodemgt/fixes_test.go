@@ -23,6 +23,7 @@ import (
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/panel/internal/nodemgt"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
 func TestOfficialSingBoxSRSBinaryParserV1V2V3(t *testing.T) {
@@ -379,5 +380,149 @@ func TestListUsersOnlineIPsAndReorderInboundsSubDirty(t *testing.T) {
 	}
 	if len(dirtyUsers) != 2 {
 		t.Fatalf("expected ReorderInbounds to mark 2 users dirty for KV sync, got %v", dirtyUsers)
+	}
+}
+
+func TestInboundCreatePushNonBlockingLatencyAndAllProtocols(t *testing.T) {
+	_, _, hub, _, svc := setupTestEnv(t)
+	ctx := context.Background()
+
+	// Simulate a slow blocking CallRPC handler (e.g. 6s firewall watchdog) to prove
+	// inbound create/update/delete NEVER blocks HTTP response on CallRPC!
+	hub.rpcHandler = func(nodeUUID, frameType string, payload any) (wsproto.Frame, error) {
+		time.Sleep(5 * time.Second)
+		return wsproto.NewFrame(frameType, "slow", 1, wsproto.GenericAckResponse{OK: true})
+	}
+
+	cases := []nodemgt.InboundInput{
+		{
+			NodeUUID: "node-relay", Name: "VLESS-REALITY", Protocol: "vless", Core: "xray",
+			Port: 24431, Stack: "ipv4", Transport: "tcp", Security: "reality",
+			FirewallAllow: boolPtr(true), MaxConnsPerIP: intPtr(50),
+			Settings: nodemgt.InboundSettings{RealityDest: "127.0.0.1:8443", SNI: "www.apple.com", RealityShortID: "a1b2c3d4"},
+		},
+		{
+			NodeUUID: "node-relay", Name: "Trojan-TLS", Protocol: "trojan", Core: "xray",
+			Port: 24432, Stack: "ipv4", Transport: "tcp", Security: "tls",
+			FirewallAllow: boolPtr(true), MaxConnsPerIP: intPtr(50),
+			Settings: nodemgt.InboundSettings{TLSDomain: "example.com", SNI: "example.com"},
+		},
+		{
+			NodeUUID: "node-relay", Name: "AnyTLS-REALITY", Protocol: "anytls", Core: "sing-box",
+			Port: 24433, Stack: "ipv4", Transport: "tcp", Security: "reality",
+			FirewallAllow: boolPtr(true), MaxConnsPerIP: intPtr(50),
+			Settings: nodemgt.InboundSettings{RealityDest: "127.0.0.1:8443", AnyTLSKeepalive: "30,30,0"},
+		},
+		{
+			NodeUUID: "node-relay", Name: "SS-2022", Protocol: "shadowsocks", Core: "xray",
+			Port: 24434, Stack: "ipv4", Transport: "tcp", Security: "none",
+			FirewallAllow: boolPtr(true), MaxConnsPerIP: intPtr(50),
+			Settings: nodemgt.InboundSettings{SSMethod: "2022-blake3-aes-128-gcm", SSNetwork: "tcp,udp"},
+		},
+	}
+
+	var createdIDs []string
+	for _, tc := range cases {
+		start := time.Now()
+		inb, _, err := svc.CreateInbound(ctx, tc)
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("CreateInbound(%s) failed: %v", tc.Name, err)
+		}
+		if elapsed > 300*time.Millisecond {
+			t.Fatalf("CreateInbound(%s) took %v, expected < 300ms (non-blocking push)", tc.Name, elapsed)
+		}
+		createdIDs = append(createdIDs, inb.ID)
+	}
+
+	if got := hub.countFrames("node-relay", wsproto.TypeFirewallApply); got != len(cases) {
+		t.Fatalf("expected %d async firewall.apply frames queued, got %d", len(cases), got)
+	}
+	if got := hub.countFrames("node-relay", wsproto.TypeProxyConfigApply); got != len(cases) {
+		t.Fatalf("expected %d async proxy.config.apply frames queued, got %d", len(cases), got)
+	}
+	if got := hub.countFrames("node-relay", wsproto.TypeProtectionApply); got != len(cases) {
+		t.Fatalf("expected %d async protection.apply frames queued, got %d", len(cases), got)
+	}
+
+	// Verify DeleteInbound is also non-blocking (<300ms).
+	start := time.Now()
+	if _, err := svc.DeleteInbound(ctx, createdIDs[0], false); err != nil {
+		t.Fatalf("DeleteInbound failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("DeleteInbound took %v, expected < 300ms", elapsed)
+	}
+}
+
+func TestUserCreateGrantsExtraLinksClearExpireAndKick(t *testing.T) {
+	_, _, hub, _, svc := setupTestEnv(t)
+	ctx := context.Background()
+
+	inb, _, err := svc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "node-relay", Name: "US-Main", Protocol: "vless", Core: "xray",
+		Port: 34431, Stack: "ipv4", Transport: "tcp", Security: "reality",
+		Settings: nodemgt.InboundSettings{RealityDest: "127.0.0.1:8443"},
+	})
+	if err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+	vinb, err := svc.CreateVirtualInbound(ctx, inb.ID, "芝加哥家宽")
+	if err != nil {
+		t.Fatalf("create virtual inbound: %v", err)
+	}
+
+	expStr := "2027-06-30T00:00:00Z"
+	quota := int64(500) * 1024 * 1024 * 1024
+	resetDay := 1
+	devLimit := 3
+	rateBPS := int64(100_000_000)
+	remark := "家人 iPhone + Mac"
+	en := true
+
+	created, _, err := svc.CreateUser(ctx, nodemgt.ProxyUserInput{
+		Username:        "yamin",
+		Status:          "active",
+		QuotaBytes:      &quota,
+		TrafficResetDay: &resetDay,
+		ExpiresAt:       &expStr,
+		RateLimitBPS:    &rateBPS,
+		DeviceLimit:     &devLimit,
+		Remark:          &remark,
+		Grants: &[]nodemgt.GrantRef{
+			{InboundID: inb.ID},
+			{InboundID: inb.ID, VirtualInboundID: &vinb.ID},
+		},
+		ExtraLinks: &[]nodemgt.UserExtraLinkInput{
+			{Kind: "subscription", URL: "https://sub.example.com/test", NamePrefix: "[备用]", Enabled: &en, ExpiresAt: &expStr},
+			{Kind: "link", URL: "vless://11111111-1111-4111-8111-111111111111@jp.example.com:443#JP", Remark: "日本备用", Enabled: &en},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateUser failed: %v", err)
+	}
+	if len(created.Grants) != 2 || len(created.ExtraLinks) != 2 || created.ExpiresAt == nil {
+		t.Fatalf("unexpected created user: grants=%d extra_links=%d expires=%v", len(created.Grants), len(created.ExtraLinks), created.ExpiresAt)
+	}
+
+	// Clearing expires_at via empty string "" resets user to permanent (nil).
+	empty := ""
+	updated, _, err := svc.UpdateUser(ctx, created.ID, nodemgt.ProxyUserInput{
+		ExpiresAt: &empty,
+	})
+	if err != nil {
+		t.Fatalf("UpdateUser clear expires_at failed: %v", err)
+	}
+	if updated.ExpiresAt != nil {
+		t.Fatalf("expected expires_at cleared to nil, got %v", *updated.ExpiresAt)
+	}
+
+	// KickUser broadcasts proxy.user.revoke without disabling user.
+	kickedNodes, err := svc.KickUser(ctx, created.ID)
+	if err != nil || kickedNodes != 1 {
+		t.Fatalf("KickUser failed: nodes=%d err=%v", kickedNodes, err)
+	}
+	if got := hub.countFrames("node-relay", wsproto.TypeProxyUserRevoke); got < 1 {
+		t.Fatalf("expected proxy.user.revoke frame queued on KickUser, got %d", got)
 	}
 }

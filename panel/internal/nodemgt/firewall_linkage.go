@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
@@ -63,7 +62,7 @@ func firewallTriggerChanged(oldInb, newInb *Inbound) bool {
 }
 
 // syncInboundFirewall computes and replaces all origin='inbound' rules for inb, bumps revision,
-// and pushes firewall.apply (60s timeout; offline nodes stay queued without failing).
+// and dispatches firewall.apply asynchronously via PriorityQueue (non-blocking; offline nodes stay queued).
 func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *serverRecord) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -224,11 +223,14 @@ func (s *Service) pushFirewallApply(ctx context.Context, nodeUUID string) error 
 	if err != nil {
 		return err
 	}
-	rpcCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	_, err = s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeFirewallApply, payload)
+	reqID, _ := crypto.NewUUIDv4()
+	frame, err := wsproto.NewFrame(wsproto.TypeFirewallApply, reqID, 0, payload)
 	if err != nil {
-		// If agent went offline mid-flight, keep queued without blocking save.
+		return err
+	}
+	// Dispatch asynchronously via PriorityQueue (PriorityHigh, coalesced automatically)
+	// so inbound save returns promptly (<50ms) without blocking on agent nft/watchdog RPC.
+	if err := s.hub.SendFrame(nodeUUID, frame); err != nil {
 		if apiErr, ok := err.(*apierr.Error); ok && apiErr.Code == apierr.CodeAgentOffline {
 			return nil
 		}

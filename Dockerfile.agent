@@ -32,8 +32,9 @@ RUN mkdir -p /out \
 FROM ${DEBIAN_IMAGE} AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libcap2-bin \
+    && apt-get install -y --no-install-recommends libcap2-bin nftables \
     && rm -rf /var/lib/apt/lists/* \
+    && setcap 'cap_net_admin,cap_net_raw+ep' "$(command -v nft)" \
     && groupadd --gid 10002 lite-agent \
     && useradd --uid 10002 --gid lite-agent --home-dir /opt/lite-plus-agent --shell /usr/sbin/nologin lite-agent \
     && mkdir -p /opt/lite-plus-agent /etc/ssl/certs \

@@ -95,6 +95,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("POST /api/v1/users/{id}/reset-usage", operateScoped(s.handleResetUserUsage(deps.Audit)))
 	mux.Handle("GET /api/v1/users/{id}/online-ips", readScoped(s.handleListOnlineIPs))
 	mux.Handle("POST /api/v1/users/{id}/clear-ips", operateScoped(s.handleClearOnlineIPs(deps.Audit)))
+	mux.Handle("POST /api/v1/users/{id}/kick", operateScoped(s.handleKickUser(deps.Audit)))
 
 	// 3-Tier Traffic & Domain Stats
 	mux.Handle("GET /api/v1/stats/config", readScoped(s.handleGetStatsConfig))
@@ -1019,6 +1020,19 @@ func (s *Service) handleClearOnlineIPs(auditSvc *audit.Service) http.HandlerFunc
 		}
 		recordAudit(r, auditSvc, "nodemgt.user.clear_ips", "proxy_user", userID, nil)
 		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+func (s *Service) handleKickUser(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID := r.PathValue("id")
+		nodes, err := s.KickUser(r.Context(), userID)
+		if err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		recordAudit(r, auditSvc, "nodemgt.user.kick", "proxy_user", userID, map[string]any{"nodes": nodes})
+		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "nodes": nodes})
 	}
 }
 

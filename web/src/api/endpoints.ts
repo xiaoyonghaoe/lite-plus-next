@@ -986,6 +986,44 @@ export function useClearUserIpsMutation() {
   });
 }
 
+export function useRotateUserCredentialsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) =>
+      apiRequest<{ rotated: number }>(
+        `/api/v1/users/${encodeURIComponent(userId)}/credentials/rotate`,
+        { method: 'POST', body: {} },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['users'] }),
+  });
+}
+
+export function useResetUserUsageMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) =>
+      apiRequest<ProxyUserItem>(`/api/v1/users/${encodeURIComponent(userId)}/reset-usage`, {
+        method: 'POST',
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['users'] }),
+  });
+}
+
+export function useKickUserMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) =>
+      apiRequest<{ ok: boolean; nodes: number }>(
+        `/api/v1/users/${encodeURIComponent(userId)}/kick`,
+        { method: 'POST' },
+      ),
+    onSuccess: (_d, userId) => {
+      void qc.invalidateQueries({ queryKey: ['users'] });
+      void qc.invalidateQueries({ queryKey: ['users', userId, 'online-ips'] });
+    },
+  });
+}
+
 // ============================================================================
 // Decoy Sites & Certificates
 // ============================================================================

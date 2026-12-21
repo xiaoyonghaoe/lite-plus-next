@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
+  useCfEdgeConfig,
   useClearUserIpsMutation,
   useDeleteProxyUserMutation,
   useInbounds,
   useProxyUsers,
   useRotateUserSubTokenMutation,
+  useServers,
   useUpsertProxyUserMutation,
+  useUserOnlineIps,
 } from '../api/endpoints';
 import type { ProxyUserItem, UserExtraLinkItem, UserGrantRef } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
@@ -60,6 +63,8 @@ function userToDraft(u: ProxyUserItem): UserDraft {
 export function UsersPage() {
   const usersQuery = useProxyUsers();
   const inboundsQuery = useInbounds();
+  const serversQuery = useServers();
+  const edgeConfigQuery = useCfEdgeConfig();
   const upsertMutation = useUpsertProxyUserMutation();
   const deleteMutation = useDeleteProxyUserMutation();
   const rotateSubMutation = useRotateUserSubTokenMutation();
@@ -79,8 +84,32 @@ export function UsersPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
+  const onlineIpsQuery = useUserOnlineIps(ipUser?.id ?? null);
   const users = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
   const inbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
+  const serverNameMap = useMemo(
+    () => new Map((serversQuery.data ?? []).map((s) => [s.uuid, s.name])),
+    [serversQuery.data],
+  );
+
+  const buildSubUrl = (u: ProxyUserItem): string => {
+    const token = u.subscription_token || '<token>';
+    const edge = edgeConfigQuery.data;
+    const base = (edge?.sub_base_url || window.location.origin).replace(/\/+$/, '');
+    const subPath = (edge?.sub_path || 's').replace(/^\/+|\/+$/g, '') || 's';
+    if (u.subscription_url && /^https?:\/\//i.test(u.subscription_url)) {
+      return u.subscription_url;
+    }
+    if (edge?.sub_base_url || edge?.sub_path) {
+      return `${base}/${subPath}/${token}`;
+    }
+    if (u.subscription_url) {
+      return `${window.location.origin}${u.subscription_url.startsWith('/') ? '' : '/'}${u.subscription_url}`;
+    }
+    return `${base}/${subPath}/${token}`;
+  };
+
+  const modalOnlineIps = onlineIpsQuery.data ?? ipUser?.online_ips ?? [];
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -337,10 +366,13 @@ export function UsersPage() {
                             <Switch
                               checked={u.status === 'active'}
                               onChange={(next) =>
-                                upsertMutation.mutate({
-                                  ...u,
-                                  status: next ? 'active' : 'disabled',
-                                })
+                                upsertMutation.mutate(
+                                  {
+                                    ...u,
+                                    status: next ? 'active' : 'disabled',
+                                  },
+                                  { onError: (err) => setErrorState(err) },
+                                )
                               }
                               ariaLabel={`切换用户 ${u.username}`}
                             />
@@ -438,7 +470,10 @@ export function UsersPage() {
                           type="button"
                           onClick={() => {
                             if (window.confirm(`确认删除用户「${u.username}」？`)) {
-                              deleteMutation.mutate(u.id);
+                              deleteMutation.mutate(u.id, {
+                                onSuccess: () => setNotice(`用户「${u.username}」已删除`),
+                                onError: (err) => setErrorState(err),
+                              });
                             }
                           }}
                           className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
@@ -730,6 +765,7 @@ export function UsersPage() {
                     setNotice(`已清除用户「${ipUser.username}」的在线 IP 记录`);
                     setIpUser(null);
                   },
+                  onError: (err) => setErrorState(err),
                 });
               }}
               className="px-3.5 py-2 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium"
@@ -746,19 +782,23 @@ export function UsersPage() {
           </div>
         }
       >
-        {(ipUser?.online_ips.length ?? 0) === 0 ? (
+        {onlineIpsQuery.isLoading ? (
+          <LoadingBar text="正在查询活跃在线 IP..." />
+        ) : onlineIpsQuery.error ? (
+          <FeedbackBanner error={onlineIpsQuery.error} />
+        ) : modalOnlineIps.length === 0 ? (
           <EmptyState title="当前无活跃在线 IP" />
         ) : (
           <div className="divide-y divide-[var(--card-border)] rounded-xl border border-[var(--border)]">
-            {ipUser?.online_ips.map((entry, idx) => (
+            {modalOnlineIps.map((entry, idx) => (
               <div
-                key={`${entry.ip}-${idx}`}
+                key={`${entry.ip}-${entry.node_uuid}-${idx}`}
                 className="px-3.5 py-2.5 flex items-center justify-between"
               >
                 <div>
                   <div className="font-mono font-semibold">{entry.ip}</div>
                   <div className="text-[11px] text-[var(--muted-foreground)]">
-                    节点：{entry.node_name || entry.node_uuid}
+                    节点：{entry.node_name || serverNameMap.get(entry.node_uuid) || entry.node_uuid}
                   </div>
                 </div>
                 <span className="text-[11px] text-[var(--muted-foreground)] tabular-nums">
@@ -807,18 +847,13 @@ export function UsersPage() {
                 <input
                   type="text"
                   readOnly
-                  value={
-                    subPreviewUser.subscription_url ||
-                    `${window.location.origin}/s/${subPreviewUser.subscription_token || '<token>'}`
-                  }
+                  value={buildSubUrl(subPreviewUser)}
                   className="flex-1 px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono"
                 />
                 <button
                   type="button"
                   onClick={() => {
-                    const url =
-                      subPreviewUser.subscription_url ||
-                      `${window.location.origin}/s/${subPreviewUser.subscription_token || ''}`;
+                    const url = buildSubUrl(subPreviewUser);
                     void copyToClipboard(url).then(() => setNotice('已复制通用订阅链接'));
                   }}
                   className="px-3 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
@@ -832,9 +867,7 @@ export function UsersPage() {
               <div className="font-semibold">显式 ?target= 一键客户端直链</div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {(['mihomo', 'sing-box', 'v2ray', 'surge', 'loon', 'stash'] as const).map((t) => {
-                  const base =
-                    subPreviewUser.subscription_url ||
-                    `${window.location.origin}/s/${subPreviewUser.subscription_token || ''}`;
+                  const base = buildSubUrl(subPreviewUser);
                   const targetUrl = `${base}?target=${t}`;
                   return (
                     <button

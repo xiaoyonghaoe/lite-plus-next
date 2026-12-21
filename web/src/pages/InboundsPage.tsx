@@ -2,10 +2,13 @@ import { useMemo, useState } from 'react';
 import {
   useCerts,
   useCheckInboundMutation,
+  useCreateVirtualInboundMutation,
   useDecoySites,
   useDeleteInboundMutation,
+  useDeleteVirtualInboundMutation,
   useInbounds,
   useRealityProbeMutation,
+  useRenameVirtualInboundMutation,
   useServers,
   useToggleInboundMutation,
   useUpsertInboundMutation,
@@ -190,7 +193,18 @@ function makeNewDraft(defaultNodeUuid: string): InboundDraft {
 }
 
 function inboundToDraft(item: InboundItem): InboundDraft {
+  const firstAcct = item.accounts?.[0];
   const acctParts = (item.settings.accounts_user ?? '').split(':');
+  const rawDestOverride = item.settings.dest_override;
+  const destOverrideStr = Array.isArray(rawDestOverride)
+    ? rawDestOverride.join(',')
+    : typeof rawDestOverride === 'string'
+      ? rawDestOverride
+      : 'http,tls,quic';
+  const fallbackVal = item.settings.fallback || item.settings.masquerade || item.settings.fallback_dest || '';
+  const fallbackEnabled = Boolean(
+    item.settings.fallback || item.settings.masquerade || item.settings.fallback_enabled,
+  );
   return {
     id: item.id,
     node_uuid: item.node_uuid,
@@ -217,8 +231,8 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     ss_master_key: randomBase64Key(
       (item.settings.ss_method ?? '').includes('256') ? 32 : 16,
     ),
-    proxy_user: acctParts[0] || `user_${randomHex(4)}`,
-    proxy_pass: acctParts[1] || randomAlphaNum(12),
+    proxy_user: firstAcct?.user || acctParts[0] || `user_${randomHex(4)}`,
+    proxy_pass: firstAcct?.pass || acctParts[1] || randomAlphaNum(12),
     tcp_header: item.settings.tcp_header ?? 'none',
     tcp_host: item.settings.tcp_host ?? '',
     ws_path: item.settings.ws_path ?? '/',
@@ -231,15 +245,15 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     tls_domain: item.settings.tls_domain ?? '',
     sni: item.settings.sni ?? '',
     alpn: item.settings.alpn ?? 'h2,http/1.1',
-    fallback_enabled: item.settings.fallback_enabled ?? false,
-    fallback_dest: item.settings.fallback_dest ?? '127.0.0.1:8080',
+    fallback_enabled: fallbackEnabled,
+    fallback_dest: fallbackVal || '127.0.0.1:8080',
     reality_dest: item.settings.reality_dest ?? '127.0.0.1:8443',
-    reality_sni: item.settings.reality_sni ?? '',
-    reality_fingerprint: item.settings.reality_fingerprint ?? 'edge',
+    reality_sni: item.settings.sni || item.settings.reality_sni || '',
+    reality_fingerprint: item.settings.fingerprint || item.settings.reality_fingerprint || 'edge',
     reality_short_id: item.settings.reality_short_id ?? 'a1b2c3d4',
-    reality_spider_x: item.settings.reality_spider_x ?? '/',
+    reality_spider_x: item.settings.spider_x || item.settings.reality_spider_x || '/',
     sniffing: item.settings.sniffing ?? true,
-    dest_override: item.settings.dest_override ?? 'http,tls,quic',
+    dest_override: destOverrideStr,
     route_only: item.settings.route_only ?? true,
     udp_fragment: item.settings.udp_fragment ?? false,
     anytls_keepalive: item.settings.anytls_keepalive ?? '30,30,0',
@@ -258,6 +272,9 @@ export function InboundsPage() {
   const deleteMutation = useDeleteInboundMutation();
   const checkMutation = useCheckInboundMutation();
   const realityProbeMutation = useRealityProbeMutation();
+  const createVirtMutation = useCreateVirtualInboundMutation();
+  const renameVirtMutation = useRenameVirtualInboundMutation();
+  const deleteVirtMutation = useDeleteVirtualInboundMutation();
 
   const [search, setSearch] = useState('');
   const [nodeFilter, setNodeFilter] = useState('all');
@@ -488,7 +505,7 @@ export function InboundsPage() {
     setModalOpen(true);
   };
 
-  const handleAddVirt = () => {
+  const handleAddVirt = async () => {
     const err = validateVirtualInboundName(
       newVirtName,
       draft.virtual_inbounds.map((v) => v.name),
@@ -499,16 +516,34 @@ export function InboundsPage() {
       return;
     }
     setVirtErr(null);
+    const cleanName = newVirtName.trim();
+    if (draft.id) {
+      try {
+        const created = await createVirtMutation.mutateAsync({
+          inbound_id: draft.id,
+          name: cleanName,
+        });
+        setDraft((prev) => ({
+          ...prev,
+          virtual_inbounds: [...prev.virtual_inbounds, created],
+        }));
+        setNewVirtName('');
+        setVirtOk(`已持久化添加虚拟入站 v${created.id} · ${created.name}`);
+      } catch (e) {
+        setVirtErr(e instanceof Error ? e.message : '添加虚拟入站失败');
+        setVirtOk(null);
+      }
+      return;
+    }
     const nextTempId =
       draft.virtual_inbounds.reduce((m, v) => Math.max(m, v.id), 0) + 1;
-    const cleanName = newVirtName.trim();
     setDraft((prev) => ({
       ...prev,
       virtual_inbounds: [
         ...prev.virtual_inbounds,
         {
           id: nextTempId,
-          inbound_id: prev.id ?? '',
+          inbound_id: '',
           name: cleanName,
           grant_count: 0,
           created_at: new Date().toISOString(),
@@ -516,10 +551,10 @@ export function InboundsPage() {
       ],
     }));
     setNewVirtName('');
-    setVirtOk(`已添加虚拟入站 v${nextTempId} · ${cleanName}`);
+    setVirtOk(`已暂存虚拟入站 v${nextTempId} · ${cleanName}（将在创建入站后自动写入）`);
   };
 
-  const handleCommitVirtRename = (id: number) => {
+  const handleCommitVirtRename = async (id: number) => {
     const others = draft.virtual_inbounds.filter((v) => v.id !== id).map((v) => v.name);
     const err = validateVirtualInboundName(editingVirtVal, others);
     if (err) {
@@ -529,6 +564,27 @@ export function InboundsPage() {
     }
     setVirtErr(null);
     const cleanName = editingVirtVal.trim();
+    if (draft.id) {
+      try {
+        const renamed = await renameVirtMutation.mutateAsync({
+          inbound_id: draft.id,
+          vid: id,
+          name: cleanName,
+        });
+        setDraft((prev) => ({
+          ...prev,
+          virtual_inbounds: prev.virtual_inbounds.map((v) =>
+            v.id === id ? { ...v, name: renamed.name } : v,
+          ),
+        }));
+        setEditingVirtId(null);
+        setVirtOk(`v${id} 已就地改名为「${renamed.name}」（保留原 ID 不断网）`);
+      } catch (e) {
+        setVirtErr(e instanceof Error ? e.message : '重命名虚拟入站失败');
+        setVirtOk(null);
+      }
+      return;
+    }
     setDraft((prev) => ({
       ...prev,
       virtual_inbounds: prev.virtual_inbounds.map((v) =>
@@ -536,7 +592,33 @@ export function InboundsPage() {
       ),
     }));
     setEditingVirtId(null);
-    setVirtOk(`v${id} 已就地改名为「${cleanName}」（保留原 ID 不断网）`);
+    setVirtOk(`v${id} 已改名为「${cleanName}」`);
+  };
+
+  const handleConfirmDeleteVirt = async () => {
+    if (!pendingDeleteVirt) return;
+    const target = pendingDeleteVirt;
+    if (draft.id) {
+      try {
+        await deleteVirtMutation.mutateAsync({ inbound_id: draft.id, vid: target.id });
+        setDraft((prev) => ({
+          ...prev,
+          virtual_inbounds: prev.virtual_inbounds.filter((x) => x.id !== target.id),
+        }));
+        setPendingDeleteVirt(null);
+        setVirtErr(null);
+        setVirtOk(`已删除虚拟入站 v${target.id} · ${target.name}`);
+      } catch (e) {
+        setVirtErr(e instanceof Error ? e.message : '删除虚拟入站失败');
+        setVirtOk(null);
+      }
+      return;
+    }
+    setDraft((prev) => ({
+      ...prev,
+      virtual_inbounds: prev.virtual_inbounds.filter((x) => x.id !== target.id),
+    }));
+    setPendingDeleteVirt(null);
   };
 
   const handleToggleAllowNode = (uuid: string) => {
@@ -560,8 +642,17 @@ export function InboundsPage() {
     }
     setErrorState(null);
     setNotice(null);
+    const destOverrideList = draft.dest_override
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const isHysteria2 = draft.protocol === 'hysteria2';
+    const hasHttpFallback = cap.fallbackMode === 'http_8080' && draft.fallback_enabled;
+    const fallbackTarget = draft.fallback_dest.trim() || '127.0.0.1:8080';
+    const effectiveSni =
+      draft.security === 'reality' ? draft.reality_sni.trim() : draft.sni.trim();
     try {
-      await upsertMutation.mutateAsync({
+      const saved = await upsertMutation.mutateAsync({
         id: draft.id,
         node_uuid: draft.node_uuid,
         name: draft.name.trim(),
@@ -582,7 +673,10 @@ export function InboundsPage() {
         firewall_allow: draft.firewall_allow,
         firewall_allow_nodes: draft.firewall_allow_nodes,
         max_conns_per_ip: cap.supportsTcpConnLimit ? Math.max(0, draft.max_conns_per_ip) : 0,
-        virtual_inbounds: draft.virtual_inbounds,
+        accounts:
+          (draft.protocol === 'http' || draft.protocol === 'socks') && draft.proxy_user.trim()
+            ? [{ user: draft.proxy_user.trim(), pass: draft.proxy_pass }]
+            : undefined,
         settings: {
           ss_method: draft.ss_method,
           ss_network: draft.ss_network,
@@ -596,27 +690,32 @@ export function InboundsPage() {
           http_host: draft.http_host,
           http_mode: draft.http_mode,
           tls_domain: draft.tls_domain,
-          sni: draft.sni,
+          sni: effectiveSni,
           alpn: draft.alpn,
-          fallback_enabled: cap.fallbackMode !== 'none' && draft.fallback_enabled,
-          fallback_dest: cap.fallbackMode === 'http_8080' ? '127.0.0.1:8080' : draft.fallback_dest,
-          reality_dest: draft.reality_dest,
-          reality_sni: draft.reality_sni,
-          reality_fingerprint: cap.showUtlsFingerprint ? draft.reality_fingerprint : undefined,
-          reality_short_id: draft.reality_short_id,
-          reality_spider_x: draft.reality_spider_x,
+          fallback: hasHttpFallback && !isHysteria2 ? fallbackTarget : undefined,
+          masquerade:
+            hasHttpFallback && isHysteria2
+              ? fallbackTarget.startsWith('http')
+                ? fallbackTarget
+                : `http://${fallbackTarget}`
+              : undefined,
+          reality_dest: draft.security === 'reality' ? draft.reality_dest.trim() : undefined,
+          fingerprint: cap.showUtlsFingerprint ? draft.reality_fingerprint : undefined,
+          reality_short_id: draft.security === 'reality' ? draft.reality_short_id.trim() : undefined,
+          spider_x: draft.security === 'reality' ? draft.reality_spider_x.trim() : undefined,
           sniffing: draft.sniffing,
-          dest_override: draft.dest_override,
+          dest_override: destOverrideList.length > 0 ? destOverrideList : undefined,
           route_only: cap.forceSniffRouteOnly ? true : draft.route_only,
           udp_fragment: cap.showUdpFragment ? draft.udp_fragment : false,
-          anytls_keepalive: draft.anytls_keepalive,
+          anytls_keepalive: draft.protocol === 'anytls' ? draft.anytls_keepalive : undefined,
           allow_transparent: cap.showAllowTransparent ? draft.allow_transparent : false,
-          accounts_user:
-            draft.protocol === 'http' || draft.protocol === 'socks'
-              ? `${draft.proxy_user}:${draft.proxy_pass}`
-              : undefined,
         },
       });
+      if (!draft.id && saved?.id && draft.virtual_inbounds.length > 0) {
+        for (const v of draft.virtual_inbounds) {
+          await createVirtMutation.mutateAsync({ inbound_id: saved.id, name: v.name });
+        }
+      }
       setModalOpen(false);
       setNotice(`入站「${draft.name}」已保存并触发配置/防火墙同步`);
     } catch (err) {
@@ -642,7 +741,7 @@ export function InboundsPage() {
   const handleSelfCheck = async (inb: InboundItem) => {
     setErrorState(null);
     try {
-      const res = await checkMutation.mutateAsync(inb.id);
+      const res = await checkMutation.mutateAsync({ id: inb.id, node_uuid: inb.node_uuid });
       setNotice(
         res.ok
           ? `入站「${inb.name}」连通性自检通过（${res.rtt_ms}ms · ${res.detail}）`
@@ -802,9 +901,11 @@ export function InboundsPage() {
                         : 'muted';
                   const secLabel =
                     inb.security === 'reality'
-                      ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.reality_sni || inb.settings.reality_dest}` : ''}`
+                      ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : ''}`
                       : inb.security === 'tls'
-                        ? inb.settings.fallback_enabled
+                        ? inb.settings.fallback ||
+                          inb.settings.masquerade ||
+                          inb.settings.fallback_enabled
                           ? 'TLS · 明文回落 :8080'
                           : 'TLS'
                         : 'NONE';
@@ -821,7 +922,10 @@ export function InboundsPage() {
                         <Switch
                           checked={inb.enabled}
                           onChange={(next) =>
-                            toggleMutation.mutate({ id: inb.id, enabled: next })
+                            toggleMutation.mutate(
+                              { id: inb.id, enabled: next },
+                              { onError: (err) => setErrorState(err) },
+                            )
                           }
                           ariaLabel={`切换入站 ${inb.name}`}
                         />
@@ -904,7 +1008,10 @@ export function InboundsPage() {
                                 `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
                               )
                             ) {
-                              deleteMutation.mutate(inb.id);
+                              deleteMutation.mutate(inb.id, {
+                                onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
+                                onError: (err) => setErrorState(err),
+                              });
                             }
                           }}
                           className="px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
@@ -1342,14 +1449,15 @@ export function InboundsPage() {
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
-                                  handleCommitVirtRename(v.id);
+                                  void handleCommitVirtRename(v.id);
                                 }
                               }}
                               className="flex-1 px-2 py-1 rounded border border-[var(--primary)] bg-[var(--background)]"
                             />
                             <button
                               type="button"
-                              onClick={() => handleCommitVirtRename(v.id)}
+                              disabled={renameVirtMutation.isPending}
+                              onClick={() => void handleCommitVirtRename(v.id)}
                               className="px-2 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px]"
                             >
                               确定
@@ -1411,15 +1519,8 @@ export function InboundsPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setDraft((prev) => ({
-                          ...prev,
-                          virtual_inbounds: prev.virtual_inbounds.filter(
-                            (x) => x.id !== pendingDeleteVirt.id,
-                          ),
-                        }));
-                        setPendingDeleteVirt(null);
-                      }}
+                      disabled={deleteVirtMutation.isPending}
+                      onClick={() => void handleConfirmDeleteVirt()}
                       className="px-2 py-1 rounded bg-[var(--error)] text-white"
                     >
                       确认删除
@@ -1436,7 +1537,7 @@ export function InboundsPage() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      handleAddVirt();
+                      void handleAddVirt();
                     }
                   }}
                   placeholder="输入新虚拟入站名称（如：新加坡家宽），按回车添加"
@@ -1444,7 +1545,8 @@ export function InboundsPage() {
                 />
                 <button
                   type="button"
-                  onClick={handleAddVirt}
+                  disabled={createVirtMutation.isPending}
+                  onClick={() => void handleAddVirt()}
                   className="shrink-0 px-3.5 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
                 >
                   + 添加虚拟入站

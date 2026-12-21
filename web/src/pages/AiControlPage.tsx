@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  useAiTools,
   useApiTokens,
   useAuditLogs,
   useCreateApiTokenMutation,
@@ -12,23 +13,6 @@ import { Pill } from '../components/ui/Pill';
 import { copyToClipboard, formatDateTime } from '../lib/format';
 
 type AiTab = 'tokens' | 'cli_mcp' | 'audit';
-
-const MCP_TOOLS = [
-  'list_servers',
-  'get_server_metrics',
-  'list_inbounds',
-  'upsert_inbound',
-  'list_outbounds',
-  'upsert_outbound',
-  'probe_outbound_latency',
-  'upsert_route',
-  'test_route',
-  'manage_user_grant',
-  'upsert_decoy_site',
-  'get_billing_renewal_plan',
-  'toggle_ssh_access',
-  'get_audit_logs',
-] as const;
 
 const DRY_RUN_PRESETS = [
   {
@@ -80,11 +64,13 @@ export function AiControlPage() {
 
   const tokensQuery = useApiTokens();
   const auditQuery = useAuditLogs(actorFilter);
+  const aiToolsQuery = useAiTools();
   const createTokenMutation = useCreateApiTokenMutation();
   const revokeTokenMutation = useRevokeApiTokenMutation();
 
   const tokens = tokensQuery.data ?? [];
   const auditEntries = auditQuery.data?.items ?? [];
+  const mcpTools = aiToolsQuery.data ?? [];
 
   const handleCreateToken = async () => {
     if (!tokenName.trim()) return;
@@ -176,7 +162,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
       />
 
       <FeedbackBanner
-        error={errorState || tokensQuery.error || auditQuery.error}
+        error={errorState || tokensQuery.error || auditQuery.error || aiToolsQuery.error}
         success={notice}
         onDismiss={() => {
           setErrorState(null);
@@ -262,6 +248,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                                   if (window.confirm(`确认立即吊销 Token「${tok.name}」？`)) {
                                     revokeTokenMutation.mutate(tok.id, {
                                       onSuccess: () => setNotice(`Token「${tok.name}」已吊销`),
+                                      onError: (err) => setErrorState(err),
                                     });
                                   }
                                 }}
@@ -280,21 +267,26 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
             </div>
           )}
 
-          {/* Square Code Chips for MCP Tools (1:1 Prototype L1641-1654) */}
+          {/* Square Code Chips for MCP Tools (live from GET /api/v1/ai/tools) */}
           <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2.5">
             <div className="font-semibold">
-              精简高内聚 MCP 复合工具（{MCP_TOOLS.length} 个）
+              精简高内聚 MCP 复合工具（{mcpTools.length} 个）
             </div>
-            <div className="flex flex-wrap gap-2 font-mono">
-              {MCP_TOOLS.map((t) => (
-                <span
-                  key={t}
-                  className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--code-foreground)]"
-                >
-                  {t}
-                </span>
-              ))}
-            </div>
+            {aiToolsQuery.isLoading ? (
+              <LoadingBar text="正在加载 MCP 工具清单..." />
+            ) : (
+              <div className="flex flex-wrap gap-2 font-mono">
+                {mcpTools.map((t) => (
+                  <span
+                    key={t.name}
+                    title={`${t.description} [${t.required_scope}${t.mutating ? ' · mutating' : ' · read-only'}]`}
+                    className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--code-foreground)]"
+                  >
+                    {t.name}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -363,14 +355,15 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                 {mcpSnippet}
               </pre>
               <div className="pt-2 border-t border-[var(--card-border)] space-y-2">
-                <div className="font-semibold">高内聚意图级 MCP 工具 ({MCP_TOOLS.length} 个)</div>
+                <div className="font-semibold">高内聚意图级 MCP 工具 ({mcpTools.length} 个)</div>
                 <div className="flex flex-wrap gap-1.5 font-mono">
-                  {MCP_TOOLS.map((t) => (
+                  {mcpTools.map((t) => (
                     <span
-                      key={t}
+                      key={t.name}
+                      title={`${t.description} [${t.required_scope}]`}
                       className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--code-foreground)]"
                     >
-                      {t}
+                      {t.name}
                     </span>
                   ))}
                 </div>

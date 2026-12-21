@@ -68,15 +68,19 @@ export interface ServerItem {
   agent_version?: string;
   avg_latency_ms?: number;
   latencies?: ServerLatencySample[];
+  token_grace_expires_at?: string | null;
   previous_token_expires_at?: string | null;
 }
 
 export interface ServerInstallCommandResponse {
   server_uuid: string;
+  agent_token?: string;
   token_masked: string;
   previous_token_expires_at: string | null;
   linux_cmd: string;
   docker_cmd: string;
+  macos_cmd?: string;
+  windows_cmd?: string;
 }
 
 export interface VirtualInboundItem {
@@ -85,6 +89,11 @@ export interface VirtualInboundItem {
   name: string;
   grant_count?: number;
   created_at: string;
+}
+
+export interface InboundStaticAccount {
+  user: string;
+  pass: string;
 }
 
 export interface InboundSettings {
@@ -102,6 +111,10 @@ export interface InboundSettings {
   alpn?: string;
   sni?: string;
   tls_domain?: string;
+  fingerprint?: string;
+  spider_x?: string;
+  fallback?: string;
+  masquerade?: string;
   fallback_enabled?: boolean;
   fallback_dest?: string;
   reality_dest?: string;
@@ -111,7 +124,7 @@ export interface InboundSettings {
   reality_public_key?: string;
   reality_spider_x?: string;
   sniffing?: boolean;
-  dest_override?: string;
+  dest_override?: string[];
   route_only?: boolean;
   udp_fragment?: boolean;
   anytls_keepalive?: string;
@@ -143,6 +156,7 @@ export interface InboundItem {
   firewall_allow_nodes: string[];
   max_conns_per_ip: number;
   settings: InboundSettings;
+  accounts?: InboundStaticAccount[];
   virtual_inbounds: VirtualInboundItem[];
   created_at: string;
   updated_at: string;
@@ -151,6 +165,7 @@ export interface InboundItem {
 export interface RealityProbeResult {
   ok: boolean;
   rtt_ms: number;
+  tls_version?: string;
   tls13: boolean;
   alpn: string;
   san: string[];
@@ -166,6 +181,7 @@ export interface OutboundItem {
   source_inbound_id: string | null;
   node_uuids: string[];
   settings: Record<string, string | number | boolean>;
+  secrets?: Record<string, string | number | boolean>;
   enabled: boolean;
   created_at: string;
   updated_at: string;
@@ -253,6 +269,14 @@ export interface UserGrantRef {
   virtual_inbound_id: number | null;
 }
 
+export interface OnlineIpEntry {
+  user_id?: string;
+  node_uuid: string;
+  node_name?: string;
+  ip: string;
+  last_seen_at: string;
+}
+
 export interface ProxyUserItem {
   id: string;
   username: string;
@@ -265,7 +289,7 @@ export interface ProxyUserItem {
   device_limit: number;
   remark: string;
   grants: UserGrantRef[];
-  online_ips: Array<{ node_uuid: string; node_name?: string; ip: string; last_seen_at: string }>;
+  online_ips: OnlineIpEntry[];
   extra_links: UserExtraLinkItem[];
   subscription_token?: string;
   subscription_url?: string;
@@ -417,6 +441,56 @@ export interface FxRateSnapshot {
   rates: Record<string, number>;
   freshness: 'latest' | 'cached' | 'expired' | 'unavailable';
   fetched_at: string | null;
+}
+
+export interface RenewalPlanItem {
+  server_uuid: string;
+  server_name: string;
+  currency: string;
+  unit_price_micros: number;
+  renewal_count: number;
+  total_native_micros: number;
+  total_display_micros: number;
+  billing_cycle_days: number;
+  expired_at: string;
+  renewal_dates: string[];
+  overdue: boolean;
+  projected: boolean;
+  auto_renewal: boolean;
+  selected: boolean;
+  price_per_tb_cny_micros?: number | null;
+}
+
+export interface RenewalPlanResponse {
+  target_month: string;
+  display_currency: string;
+  fx: FxRateSnapshot;
+  available_months: string[];
+  payable_total_micros: number;
+  full_total_micros: number;
+  saved_total_micros: number;
+  original_currency_totals: Record<string, number>;
+  selected_count: number;
+  total_count: number;
+  items: RenewalPlanItem[];
+}
+
+export interface AiToolDefinition {
+  name: string;
+  description: string;
+  required_scope: string;
+  mutating: boolean;
+}
+
+export interface ProtectionNodeConfig {
+  node_uuid: string;
+  revision: number;
+  enabled: boolean;
+  runtime_enabled: boolean;
+  whitelist: string[];
+  policies: Array<Record<string, unknown>>;
+  log_sources: Array<Record<string, unknown>>;
+  updated_at?: string;
 }
 
 export interface FirewallNodePolicy {

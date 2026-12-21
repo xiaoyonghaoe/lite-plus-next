@@ -7,6 +7,8 @@ import {
   useDeletePasskeyMutation,
   useGenerateSshTotpMutation,
   usePasskeys,
+  useRegisterPasskeyMutation,
+  useRenamePasskeyMutation,
   useSaveCfEdgeConfigMutation,
   useTotpConfirmMutation,
   useTotpDisableMutation,
@@ -19,6 +21,7 @@ import type { CfCredentialItem, CfEdgeConfig } from '../api/types';
 import { EmptyState, FeedbackBanner, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
+import { QrCodeSvg } from '../components/ui/QrCodeSvg';
 import { copyToClipboard, formatDateTime, generateUuidV4 } from '../lib/format';
 
 type SettingsTab = 'dns' | 'kv' | 'ssh2fa' | 'security';
@@ -62,10 +65,13 @@ export function SettingsCfPage() {
     pushed: boolean;
   } | null>(null);
 
-  // Admin 2FA state
+  // Admin 2FA & Passkey state
   const [adminTotpSetup, setAdminTotpSetup] = useState<TOTPSetupResult | null>(null);
   const [adminTotpCode, setAdminTotpCode] = useState('');
   const [disableTotpCode, setDisableTotpCode] = useState('');
+  const [newPasskeyName, setNewPasskeyName] = useState('');
+  const [renamingPasskeyId, setRenamingPasskeyId] = useState<string | null>(null);
+  const [renamingPasskeyVal, setRenamingPasskeyVal] = useState('');
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
@@ -80,6 +86,8 @@ export function SettingsCfPage() {
   const deleteCredMutation = useDeleteCfCredentialMutation();
   const saveEdgeMutation = useSaveCfEdgeConfigMutation();
   const genSshTotpMutation = useGenerateSshTotpMutation();
+  const registerPasskeyMutation = useRegisterPasskeyMutation();
+  const renamePasskeyMutation = useRenamePasskeyMutation();
   const deletePasskeyMutation = useDeletePasskeyMutation();
   const totpSetupMutation = useTotpSetupMutation();
   const totpConfirmMutation = useTotpConfirmMutation();
@@ -263,8 +271,19 @@ export function SettingsCfPage() {
                           disabled={verifyCredMutation.isPending}
                           onClick={() =>
                             verifyCredMutation.mutate(c.id, {
-                              onSuccess: () =>
-                                setNotice(`凭证「${c.name}」Zone:DNS:Edit 权限校验通过`),
+                              onSuccess: (res) => {
+                                if (res.valid || res.ok) {
+                                  setErrorState(null);
+                                  setNotice(`凭证「${c.name}」Zone:DNS:Edit 权限校验通过`);
+                                } else {
+                                  setNotice(null);
+                                  setErrorState(
+                                    new Error(
+                                      `凭证「${c.name}」权限校验失败：${res.message || res.status || 'Token 无效或缺少 Zone:DNS:Edit 权限'}`,
+                                    ),
+                                  );
+                                }
+                              },
                               onError: (err) => setErrorState(err),
                             })
                           }
@@ -283,7 +302,10 @@ export function SettingsCfPage() {
                           type="button"
                           onClick={() => {
                             if (window.confirm(`确认删除凭证「${c.name}」？`)) {
-                              deleteCredMutation.mutate(c.id);
+                              deleteCredMutation.mutate(c.id, {
+                                onSuccess: () => setNotice(`凭证「${c.name}」已删除`),
+                                onError: (err) => setErrorState(err),
+                              });
                             }
                           }}
                           className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
@@ -647,16 +669,27 @@ export function SettingsCfPage() {
                   </button>
                 ) : (
                   <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-3">
-                    <div className="space-y-1">
-                      <div className="text-[var(--muted-foreground)]">Base32 密钥</div>
-                      <div className="font-mono font-bold select-all">{adminTotpSetup.secret}</div>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="text-[var(--muted-foreground)]">
-                        otpauth URI（导入验证器 App）
-                      </div>
-                      <div className="font-mono text-[11px] break-all select-all text-[var(--muted-foreground)]">
-                        {adminTotpSetup.otpauth_url}
+                    <div className="flex flex-col sm:flex-row items-center sm:items-start gap-3.5">
+                      <QrCodeSvg
+                        value={adminTotpSetup.otpauth_url}
+                        size={148}
+                        label="管理员 TOTP 绑定二维码"
+                      />
+                      <div className="space-y-2 min-w-0 flex-1 w-full">
+                        <div className="space-y-1">
+                          <div className="text-[var(--muted-foreground)]">Base32 密钥</div>
+                          <div className="font-mono font-bold select-all break-all">
+                            {adminTotpSetup.secret}
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="text-[var(--muted-foreground)]">
+                            otpauth URI（扫码或导入验证器 App）
+                          </div>
+                          <div className="font-mono text-[11px] break-all select-all text-[var(--muted-foreground)]">
+                            {adminTotpSetup.otpauth_url}
+                          </div>
+                        </div>
                       </div>
                     </div>
                     <div className="flex gap-2">
@@ -729,6 +762,33 @@ export function SettingsCfPage() {
               </div>
               <Pill variant="primary">{passkeys.length} 台设备</Pill>
             </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={newPasskeyName}
+                onChange={(e) => setNewPasskeyName(e.target.value)}
+                placeholder="新设备名称（如 MacBook Touch ID）"
+                className="flex-1 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+              />
+              <button
+                type="button"
+                disabled={registerPasskeyMutation.isPending}
+                onClick={() => {
+                  setErrorState(null);
+                  setNotice(null);
+                  registerPasskeyMutation.mutate(newPasskeyName.trim() || 'Passkey 设备', {
+                    onSuccess: (created) => {
+                      setNewPasskeyName('');
+                      setNotice(`已绑定 Passkey 设备「${created.name}」`);
+                    },
+                    onError: (err) => setErrorState(err),
+                  });
+                }}
+                className="shrink-0 px-3.5 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+              >
+                {registerPasskeyMutation.isPending ? '注册中...' : '+ 注册 Passkey'}
+              </button>
+            </div>
             {passkeys.length === 0 ? (
               <EmptyState title="尚未绑定 Passkey 设备" />
             ) : (
@@ -738,24 +798,77 @@ export function SettingsCfPage() {
                     key={pk.id}
                     className="px-3.5 py-2.5 flex items-center justify-between gap-2"
                   >
-                    <div>
-                      <div className="font-semibold">{pk.name}</div>
-                      <div className="text-[11px] text-[var(--muted-foreground)] tabular-nums">
-                        绑定于 {formatDateTime(pk.created_at).slice(0, 10)}
-                      </div>
+                    <div className="min-w-0 flex-1">
+                      {renamingPasskeyId === pk.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={renamingPasskeyVal}
+                            onChange={(e) => setRenamingPasskeyVal(e.target.value)}
+                            className="flex-1 px-2 py-1 rounded border border-[var(--primary)] bg-[var(--background)] text-[var(--foreground)]"
+                          />
+                          <button
+                            type="button"
+                            disabled={renamePasskeyMutation.isPending || !renamingPasskeyVal.trim()}
+                            onClick={() =>
+                              renamePasskeyMutation.mutate(
+                                { id: pk.id, name: renamingPasskeyVal.trim() },
+                                {
+                                  onSuccess: () => {
+                                    setRenamingPasskeyId(null);
+                                    setNotice(`Passkey 已重命名为「${renamingPasskeyVal.trim()}」`);
+                                  },
+                                  onError: (err) => setErrorState(err),
+                                },
+                              )
+                            }
+                            className="px-2 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px]"
+                          >
+                            保存
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingPasskeyId(null)}
+                            className="px-2 py-1 rounded border border-[var(--border)] text-[11px]"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="font-semibold truncate">{pk.name}</div>
+                          <div className="text-[11px] text-[var(--muted-foreground)] tabular-nums">
+                            绑定于 {formatDateTime(pk.created_at).slice(0, 10)}
+                          </div>
+                        </>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        deletePasskeyMutation.mutate(pk.id, {
-                          onSuccess: () => setNotice(`Passkey「${pk.name}」已移除`),
-                          onError: (err) => setErrorState(err),
-                        })
-                      }
-                      className="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--error)]"
-                    >
-                      删除
-                    </button>
+                    {renamingPasskeyId !== pk.id && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingPasskeyId(pk.id);
+                            setRenamingPasskeyVal(pk.name);
+                          }}
+                          className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
+                        >
+                          改名
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            deletePasskeyMutation.mutate(pk.id, {
+                              onSuccess: () => setNotice(`Passkey「${pk.name}」已移除`),
+                              onError: (err) => setErrorState(err),
+                            })
+                          }
+                          className="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--error)]"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -917,9 +1030,16 @@ export function SettingsCfPage() {
       >
         {sshTotpModal && (
           <div className="space-y-3">
+            <div className="flex justify-center">
+              <QrCodeSvg
+                value={sshTotpModal.otpauth_url}
+                size={168}
+                label="SSH 2FA 绑定二维码"
+              />
+            </div>
             <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-1">
               <div className="text-[var(--muted-foreground)]">Base32 密钥</div>
-              <div className="font-mono font-bold select-all">{sshTotpModal.secret}</div>
+              <div className="font-mono font-bold select-all break-all">{sshTotpModal.secret}</div>
             </div>
             <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-1">
               <div className="text-[var(--muted-foreground)]">otpauth URI</div>

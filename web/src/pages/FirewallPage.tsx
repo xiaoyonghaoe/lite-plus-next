@@ -5,10 +5,12 @@ import {
   useDeleteFirewallRuleMutation,
   useDeleteSshWhitelistMutation,
   useFirewallNode,
+  useProtectionConfig,
   useServers,
   useSshAccessState,
   useSshTempActionMutation,
   useUpdateFirewallPolicyMutation,
+  useUpdateProtectionConfigMutation,
   useUpsertFirewallRuleMutation,
   useUpsertServerMutation,
 } from '../api/endpoints';
@@ -56,6 +58,7 @@ export function FirewallPage() {
   // Tab 2 SSH Whitelist & Temp Open state
   const [newCidr, setNewCidr] = useState('');
   const [newNote, setNewNote] = useState('');
+  const [newWlScope, setNewWlScope] = useState<string>('global');
   const [sshPortEdits, setSshPortEdits] = useState<Record<string, number>>({});
   const [tempOpenNode, setTempOpenNode] = useState<string | null>(null);
   const [tempScope, setTempScope] = useState<'my_ip' | 'all'>('my_ip');
@@ -67,9 +70,11 @@ export function FirewallPage() {
   const activeNodeUuid =
     selectedNodeUuid !== 'all' ? selectedNodeUuid : (servers[0]?.uuid ?? null);
   const fwQuery = useFirewallNode(activeNodeUuid);
+  const protectionQuery = useProtectionConfig(activeNodeUuid);
   const sshQuery = useSshAccessState();
 
   const updatePolicyMutation = useUpdateFirewallPolicyMutation();
+  const updateProtectionMutation = useUpdateProtectionConfigMutation();
   const upsertRuleMutation = useUpsertFirewallRuleMutation();
   const deleteRuleMutation = useDeleteFirewallRuleMutation();
   const addSshWlMutation = useAddSshWhitelistMutation();
@@ -84,8 +89,9 @@ export function FirewallPage() {
     default_deny_v6: false,
     block_ping_v4: false,
     block_ping_v6: false,
-    protection_enabled: true,
+    protection_enabled: false,
   };
+  const protectionEnabled = protectionQuery.data?.enabled ?? Boolean(policy.protection_enabled);
 
   const activeServer = useMemo(
     () => servers.find((s) => s.uuid === activeNodeUuid) ?? null,
@@ -169,27 +175,61 @@ export function FirewallPage() {
     }
   };
 
+  const handleToggleProtection = async (nextEnabled: boolean) => {
+    if (!activeNodeUuid) return;
+    setErrorState(null);
+    setNotice(null);
+    const current = protectionQuery.data ?? {
+      node_uuid: activeNodeUuid,
+      revision: 1,
+      enabled: false,
+      runtime_enabled: false,
+      whitelist: [],
+      policies: [],
+      log_sources: [],
+    };
+    try {
+      await updateProtectionMutation.mutateAsync({
+        ...current,
+        node_uuid: activeNodeUuid,
+        enabled: nextEnabled,
+      });
+      setNotice(
+        nextEnabled ? '已启用节点动态防护策略 (nftables -200)' : '已关闭节点动态防护策略',
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
   const handleAddWhitelist = async () => {
     const cidr = newCidr.trim();
     if (!cidr) return;
     setErrorState(null);
+    const isGlobal = newWlScope === 'global';
     try {
       await addSshWlMutation.mutateAsync({
-        scope: 'global',
+        scope: isGlobal ? 'global' : 'node',
+        node_uuid: isGlobal ? null : newWlScope,
         cidr,
         note: newNote.trim(),
       });
       setNewCidr('');
       setNewNote('');
-      setNotice(`已添加全局可信 SSH IP/CIDR：${cidr}`);
+      setNotice(
+        isGlobal
+          ? `已添加全局可信 SSH IP/CIDR：${cidr}`
+          : `已为节点「${serverNameMap.get(newWlScope) || newWlScope}」添加 SSH 白名单：${cidr}`,
+      );
     } catch (err) {
       setErrorState(err);
     }
   };
 
   const handleDeleteWhitelist = async (id: string) => {
+    const entry = whitelist.find((w) => w.id === id);
     const anyLocked = servers.some((s) => s.ssh_whitelist_enabled);
-    if (globalWhitelist.length <= 1 && anyLocked) {
+    if (entry?.scope === 'global' && globalWhitelist.length <= 1 && anyLocked) {
       setErrorState(
         new Error('防锁死校验：已有服务器启用了 SSH 收紧，全局可信白名单至少保留 1 条有效 IP/CIDR'),
       );
@@ -205,9 +245,12 @@ export function FirewallPage() {
   };
 
   const handleToggleSshLockdown = async (srvUuid: string, nextEnabled: boolean) => {
-    if (nextEnabled && globalWhitelist.length === 0) {
+    const nodeScopedCount = whitelist.filter(
+      (w) => w.scope === 'node' && w.node_uuid === srvUuid,
+    ).length;
+    if (nextEnabled && globalWhitelist.length === 0 && nodeScopedCount === 0) {
       setErrorState(
-        new Error('防锁死拦截：开启 SSH 收紧前请先在上方登记至少 1 条全局可信 IP/CIDR'),
+        new Error('防锁死拦截：开启 SSH 收紧前请先在上方登记至少 1 条全局或该节点的可信 IP/CIDR'),
       );
       return;
     }
@@ -277,14 +320,14 @@ export function FirewallPage() {
       <PageTabs
         tabs={[
           { key: 'rules', label: '端口与入站规则' },
-          { key: 'ssh', label: 'SSH 开放规则', badge: `白名单 ${globalWhitelist.length}` },
+          { key: 'ssh', label: 'SSH 开放规则', badge: `白名单 ${whitelist.length}` },
         ]}
         active={tab}
         onChange={setTab}
       />
 
       <FeedbackBanner
-        error={errorState || fwQuery.error || sshQuery.error}
+        error={errorState || fwQuery.error || sshQuery.error || protectionQuery.error}
         success={notice}
         onDismiss={() => {
           setErrorState(null);
@@ -375,8 +418,9 @@ export function FirewallPage() {
               </div>
               <div className="flex items-center gap-2">
                 <Switch
-                  checked={Boolean(policy.protection_enabled)}
-                  onChange={(next) => void handleTogglePolicy({ protection_enabled: next })}
+                  checked={protectionEnabled}
+                  disabled={updateProtectionMutation.isPending}
+                  onChange={(next) => void handleToggleProtection(next)}
                   ariaLabel="单 IP 并发动态防护"
                 />
                 <span>
@@ -490,7 +534,13 @@ export function FirewallPage() {
                                   type="button"
                                   onClick={() =>
                                     activeNodeUuid &&
-                                    deleteRuleMutation.mutate({ node_uuid: activeNodeUuid, id: r.id })
+                                    deleteRuleMutation.mutate(
+                                      { node_uuid: activeNodeUuid, id: r.id },
+                                      {
+                                        onSuccess: () => setNotice('手动防火墙规则已删除'),
+                                        onError: (err) => setErrorState(err),
+                                      },
+                                    )
                                   }
                                   className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
                                 >
@@ -539,14 +589,19 @@ export function FirewallPage() {
             </div>
 
             <div className="flex flex-wrap gap-2">
-              {globalWhitelist.length === 0 ? (
+              {whitelist.length === 0 ? (
                 <span className="text-[var(--muted-foreground)]">尚未登记任何可信 IP/CIDR</span>
               ) : (
-                globalWhitelist.map((entry) => (
+                whitelist.map((entry) => (
                   <div
                     key={entry.id}
                     className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--content)]"
                   >
+                    <Pill variant={entry.scope === 'global' ? 'primary' : 'muted'}>
+                      {entry.scope === 'global'
+                        ? '全局'
+                        : serverNameMap.get(entry.node_uuid ?? '') || entry.node_uuid || '节点'}
+                    </Pill>
                     <span className="font-mono font-medium">{entry.cidr}</span>
                     {entry.note && (
                       <span className="text-[var(--muted-foreground)]">({entry.note})</span>
@@ -565,6 +620,18 @@ export function FirewallPage() {
             </div>
 
             <div className="flex flex-wrap gap-2 pt-1">
+              <select
+                value={newWlScope}
+                onChange={(e) => setNewWlScope(e.target.value)}
+                className="px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+              >
+                <option value="global">全局生效 (全部节点)</option>
+                {servers.map((s) => (
+                  <option key={s.uuid} value={s.uuid}>
+                    仅节点：{s.name}
+                  </option>
+                ))}
+              </select>
               <input
                 type="text"
                 value={newCidr}
@@ -705,6 +772,7 @@ export function FirewallPage() {
                                 {
                                   onSuccess: () =>
                                     setNotice(`已立即关闭「${srv.name}」的临时 SSH 放行`),
+                                  onError: (err) => setErrorState(err),
                                 },
                               )
                             }

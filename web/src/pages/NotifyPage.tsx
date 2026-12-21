@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   useNotifyConfig,
   useSaveNotifyConfigMutation,
+  useTelegramPreview,
   useTestTelegramNotifyMutation,
 } from '../api/endpoints';
 import type { NotifyTelegramConfig } from '../api/types';
@@ -36,7 +37,6 @@ const EVENT_META: ReadonlyArray<{
   previewTag: string;
   desc: string;
   badge: string;
-  preview: string;
 }> = [
   {
     key: 'login',
@@ -45,7 +45,6 @@ const EVENT_META: ReadonlyArray<{
     previewTag: '管理员登录通知',
     desc: '登录成功或触发 3 分钟 5 次失败锁定时即时推送（永不受全局静默拦截）',
     badge: '安全必达',
-    preview: `🔐 [Lite-Plus Next] 管理员登录通知\n账号：admin\n方式：密码 + TOTP 2FA\n来源 IP：203.0.113.10\n时间：2026-12-21 20:15:08 CST`,
   },
   {
     key: 'node_online_offline',
@@ -54,7 +53,6 @@ const EVENT_META: ReadonlyArray<{
     previewTag: '机器上线 / 下线',
     desc: '按 180s 宽限防抖；确认离线发 🔴，恢复上线发 🟢 并附精确离线时长（恢复永不静默）',
     badge: '180s 防抖',
-    preview: `🟢 [Lite-Plus Next] 服务器恢复上线\n节点：美国 -ps1 (ppfs2-1)\n离线时长：4 分 12 秒\n状态：Agent WSS 已恢复重连`,
   },
   {
     key: 'renewal_expiry',
@@ -63,7 +61,6 @@ const EVENT_META: ReadonlyArray<{
     previewTag: '续费与到期提醒',
     desc: '每日 09:00 CST 汇总推送 7 天内即将到期服务器（⏳）及自动续费完成通知（🔄）',
     badge: '每日 09:00',
-    preview: `⏳ [Lite-Plus Next] 服务器到期提醒\n1. 美国 -p (DMIT) · 剩余 3 天 · $12.90/月\n2. 芝加哥家宽 · 剩余 5 天 · $18.00/月`,
   },
   {
     key: 'return_route',
@@ -72,7 +69,6 @@ const EVENT_META: ReadonlyArray<{
     previewTag: '回程切线 / 恢复（仅通知 1 次）',
     desc: '每 180s 定时探测，连续 2 次偏离期望线路仅发 1 次切线告警，持续异常不刷屏，连续 3 次恢复再发 1 次',
     badge: 'Edge-Triggered',
-    preview: `⚠️ [Lite-Plus Next] 回程线路切换告警（仅通知 1 次）\n节点：美国 -p (ppfmi-1)\n目标：北京电信 (IPv4)\n期望线路：CN2 GIA\n当前线路：163 骨干网\n说明：持续异常期间不再重复刷屏，恢复后将推送一次恢复通知。`,
   },
 ];
 
@@ -92,6 +88,7 @@ export function NotifyPage() {
   const [draft, setDraft] = useState<NotifyTelegramConfig | null>(null);
   const [newBotToken, setNewBotToken] = useState('');
   const [previewKey, setPreviewKey] = useState<EventKey>('return_route');
+  const previewQuery = useTelegramPreview(previewKey);
   const [inlineFeedback, setInlineFeedback] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
@@ -333,7 +330,11 @@ export function NotifyPage() {
               </span>
             </div>
             <pre className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--foreground)]">
-              {activePreview.preview}
+              {previewQuery.isLoading
+                ? '正在从服务端渲染真实消息预览...'
+                : previewQuery.error
+                  ? '无法获取服务端预览文案，请检查登录状态或重试'
+                  : previewQuery.data?.text || '暂无预览文案'}
             </pre>
           </div>
         </div>

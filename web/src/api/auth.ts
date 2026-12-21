@@ -12,6 +12,7 @@ export type LoginResult = components['schemas']['LoginResult'];
 export type MeResponse = components['schemas']['MeResponse'];
 export type OkResponse = components['schemas']['OkResponse'];
 export type PasskeyChallengeResponse = components['schemas']['PasskeyChallengeResponse'];
+export type PasskeySummary = components['schemas']['PasskeySummary'];
 
 export const authKeys = {
   installStatus: ['install', 'status'] as const,
@@ -204,6 +205,112 @@ export async function loginWithPasskey(): Promise<LoginResult> {
 
   return apiRequest<LoginResult>(
     `/api/v1/auth/passkey/login/finish?challenge_id=${encodeURIComponent(begin.challenge_id)}`,
+    {
+      method: 'POST',
+      body: finishPayload,
+    },
+  );
+}
+
+interface RawCreationOptions {
+  publicKey: {
+    challenge: string;
+    rp: PublicKeyCredentialRpEntity;
+    user: {
+      id: string;
+      name: string;
+      displayName: string;
+    };
+    pubKeyCredParams: PublicKeyCredentialParameters[];
+    timeout?: number;
+    excludeCredentials?: Array<{
+      id: string;
+      type: PublicKeyCredentialType;
+      transports?: AuthenticatorTransport[];
+    }>;
+    authenticatorSelection?: AuthenticatorSelectionCriteria;
+    attestation?: AttestationConveyancePreference;
+  };
+}
+
+function isRawCreationOptions(value: unknown): value is RawCreationOptions {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const maybe = value as { publicKey?: unknown };
+  if (typeof maybe.publicKey !== 'object' || maybe.publicKey === null) {
+    return false;
+  }
+  const pk = maybe.publicKey as { challenge?: unknown; user?: unknown; rp?: unknown };
+  if (typeof pk.challenge !== 'string' || typeof pk.rp !== 'object' || pk.rp === null) {
+    return false;
+  }
+  if (typeof pk.user !== 'object' || pk.user === null) {
+    return false;
+  }
+  const user = pk.user as { id?: unknown; name?: unknown };
+  return typeof user.id === 'string' && typeof user.name === 'string';
+}
+
+export async function registerPasskey(name: string): Promise<PasskeySummary> {
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    throw new Error('当前浏览器不支持 WebAuthn Passkey');
+  }
+
+  const begin = await apiRequest<PasskeyChallengeResponse>('/api/v1/auth/passkeys/register/begin', {
+    method: 'POST',
+    body: { name: name.trim() || 'Passkey 设备' },
+  });
+
+  if (!isRawCreationOptions(begin.options)) {
+    throw new Error('服务端返回的 Passkey 注册挑战参数无效');
+  }
+
+  const pk = begin.options.publicKey;
+  const publicKeyOptions: PublicKeyCredentialCreationOptions = {
+    challenge: base64UrlToUint8Array(pk.challenge),
+    rp: pk.rp,
+    user: {
+      id: base64UrlToUint8Array(pk.user.id),
+      name: pk.user.name,
+      displayName: pk.user.displayName || pk.user.name,
+    },
+    pubKeyCredParams: pk.pubKeyCredParams,
+    timeout: pk.timeout,
+    excludeCredentials: pk.excludeCredentials?.map((c) => ({
+      id: base64UrlToUint8Array(c.id),
+      type: c.type,
+      transports: c.transports,
+    })),
+    authenticatorSelection: pk.authenticatorSelection,
+    attestation: pk.attestation,
+  };
+
+  const credential = await navigator.credentials.create({ publicKey: publicKeyOptions });
+  if (!(credential instanceof PublicKeyCredential)) {
+    throw new Error('未获取到 Passkey 注册凭据');
+  }
+  const response = credential.response;
+  if (!(response instanceof AuthenticatorAttestationResponse)) {
+    throw new Error('无效的 Passkey 注册响应类型');
+  }
+
+  const transports =
+    typeof response.getTransports === 'function' ? response.getTransports() : undefined;
+
+  const finishPayload = {
+    id: credential.id,
+    rawId: arrayBufferToBase64Url(credential.rawId),
+    type: credential.type,
+    response: {
+      attestationObject: arrayBufferToBase64Url(response.attestationObject),
+      clientDataJSON: arrayBufferToBase64Url(response.clientDataJSON),
+      ...(transports ? { transports } : {}),
+    },
+  };
+
+  return apiRequest<PasskeySummary>(
+    `/api/v1/auth/passkeys/register/finish?challenge_id=${encodeURIComponent(begin.challenge_id)}`,
     {
       method: 'POST',
       body: finishPayload,

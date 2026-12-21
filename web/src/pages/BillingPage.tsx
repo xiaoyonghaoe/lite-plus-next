@@ -1,17 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
   useBillingRecords,
+  useBillingRenewalPlan,
   useCreateBillingRecordMutation,
   useDeleteBillingRecordMutation,
   useFxRates,
+  useRefreshFxRatesMutation,
   useServers,
+  useUpdateRenewalSelectionsMutation,
 } from '../api/endpoints';
 import type { BillingRecordItem } from '../api/types';
-import { EmptyState, FeedbackBanner, PageTabs } from '../components/ui/Feedback';
+import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import {
-  calculateRenewalTotals,
   convertMicros,
   daysInMonth,
   formatMicros,
@@ -69,8 +71,10 @@ export function BillingPage() {
   const recordsQuery = useBillingRecords();
   const serversQuery = useServers();
   const fxQuery = useFxRates();
+  const refreshFxMutation = useRefreshFxRatesMutation();
   const createMutation = useCreateBillingRecordMutation();
   const deleteMutation = useDeleteBillingRecordMutation();
+  const updateSelectionsMutation = useUpdateRenewalSelectionsMutation();
 
   const now = useMemo(() => new Date(), []);
   const todayYmd = formatYmd({
@@ -92,9 +96,9 @@ export function BillingPage() {
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [serverFilter, setServerFilter] = useState<string>('all');
 
-  // Renewal calculator state
+  // Renewal calculator state (persisted via /api/v1/billing/renewal-plan)
   const [calcMonth, setCalcMonth] = useState(defaultCalcMonth);
-  const [unselectedSet, setUnselectedSet] = useState<Set<string>>(() => new Set());
+  const renewalPlanQuery = useBillingRenewalPlan(calcMonth, currency);
 
   // Add Record modal
   const [addOpen, setAddOpen] = useState(false);
@@ -385,49 +389,49 @@ export function BillingPage() {
     [filteredListRows, currency, fxRates],
   );
 
-  // Tab 2: Next-Month Renewal Calculator
+  // Tab 2: Next-Month Renewal Calculator (backed by real /api/v1/billing/renewal-plan)
   const calcMonthOptions = useMemo(() => {
+    if (renewalPlanQuery.data?.available_months?.length) {
+      return renewalPlanQuery.data.available_months;
+    }
     const base = now.getFullYear() * 12 + now.getMonth();
-    return Array.from({ length: 12 }, (_, idx) => {
+    return Array.from({ length: 13 }, (_, idx) => {
       const t = base + idx;
       return makeMonthKey(Math.floor(t / 12), (t % 12) + 1);
     });
-  }, [now]);
+  }, [renewalPlanQuery.data, now]);
 
-  const projectedItems = useMemo(
-    () =>
-      projectRenewalsForMonth(
-        servers.map((s) => ({
-          uuid: s.uuid,
-          name: s.name,
-          price_micros: s.billing_price_micros,
-          currency: s.billing_currency || 'USD',
-          cycle_days: s.billing_cycle_days,
-          expired_at: s.billing_expired_at,
-          auto_renewal: s.auto_renewal,
-          traffic_limit_bytes: s.traffic_limit_bytes,
-        })),
-        calcMonth,
-        todayYmd,
-        fxRates,
-      ),
-    [servers, calcMonth, todayYmd, fxRates],
-  );
+  const renewalPlan = renewalPlanQuery.data;
+  const renewalItems = useMemo(() => renewalPlan?.items ?? [], [renewalPlan]);
 
-  const selectedUuids = useMemo(
-    () =>
-      new Set(
-        projectedItems
-          .map((i) => i.server_uuid)
-          .filter((uuid) => !unselectedSet.has(uuid)),
-      ),
-    [projectedItems, unselectedSet],
-  );
+  const handlePersistSelections = async (
+    selections: Array<{ server_uuid: string; selected: boolean }>,
+  ) => {
+    if (selections.length === 0) return;
+    setErrorState(null);
+    try {
+      await updateSelectionsMutation.mutateAsync({
+        target_month: calcMonth,
+        selections,
+      });
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
 
-  const renewalTotals = useMemo(
-    () => calculateRenewalTotals(projectedItems, selectedUuids, currency, fxRates),
-    [projectedItems, selectedUuids, currency, fxRates],
-  );
+  const handleRefreshFx = async () => {
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const snap = await refreshFxMutation.mutateAsync();
+      const cny = snap.rates['CNY'];
+      setNotice(
+        cny ? `汇率已刷新：1 USD = ${cny.toFixed(2)} CNY` : '最新汇率已从 Frankfurter 刷新',
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
 
   const handleAddRecord = async () => {
     const amt = Number(addAmount);
@@ -485,9 +489,18 @@ export function BillingPage() {
                 </button>
               ))}
             </div>
-            <span className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] whitespace-nowrap tabular-nums">
-              1 USD = {usdToCny.toFixed(2)} CNY
-            </span>
+            <button
+              type="button"
+              disabled={refreshFxMutation.isPending}
+              onClick={() => void handleRefreshFx()}
+              title="点击从 Frankfurter 立即刷新最新汇率"
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] whitespace-nowrap tabular-nums disabled:opacity-50"
+            >
+              <span>1 USD = {usdToCny.toFixed(2)} CNY</span>
+              <span className="text-[var(--primary)]">
+                {refreshFxMutation.isPending ? '…' : '↻'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setAddOpen(true)}
@@ -500,7 +513,7 @@ export function BillingPage() {
       />
 
       <FeedbackBanner
-        error={errorState || recordsQuery.error}
+        error={errorState || recordsQuery.error || renewalPlanQuery.error}
         success={notice}
         onDismiss={() => {
           setErrorState(null);
@@ -1049,7 +1062,10 @@ export function BillingPage() {
                                       '确认直接删除该条实付流水？（删除后汇总即时重算）',
                                     )
                                   ) {
-                                    deleteMutation.mutate(r.id);
+                                    deleteMutation.mutate(r.id, {
+                                      onSuccess: () => setNotice('消费记录已删除'),
+                                      onError: (err) => setErrorState(err),
+                                    });
                                   }
                                 }}
                                 className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] hover:text-[var(--error)] text-[11px] transition"
@@ -1124,17 +1140,25 @@ export function BillingPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setUnselectedSet(new Set())}
-                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:border-[var(--primary)]"
+                disabled={updateSelectionsMutation.isPending || renewalItems.length === 0}
+                onClick={() =>
+                  void handlePersistSelections(
+                    renewalItems.map((i) => ({ server_uuid: i.server_uuid, selected: true })),
+                  )
+                }
+                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] disabled:opacity-50"
               >
                 全选续费
               </button>
               <button
                 type="button"
+                disabled={updateSelectionsMutation.isPending || renewalItems.length === 0}
                 onClick={() =>
-                  setUnselectedSet(new Set(projectedItems.map((i) => i.server_uuid)))
+                  void handlePersistSelections(
+                    renewalItems.map((i) => ({ server_uuid: i.server_uuid, selected: false })),
+                  )
                 }
-                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:border-[var(--primary)]"
+                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] disabled:opacity-50"
               >
                 全部跳过
               </button>
@@ -1145,44 +1169,47 @@ export function BillingPage() {
             <div className="p-4 rounded-xl soft-primary-box">
               <div className="text-xs text-[var(--muted-foreground)]">勾选后应付总额</div>
               <div className="mt-1.5 text-2xl font-bold text-[var(--primary)]">
-                {formatMicros(renewalTotals.payableMicros, currency)}
+                {formatMicros(renewalPlan?.payable_total_micros ?? 0, currency)}
               </div>
               <div className="mt-1 text-xs text-[var(--muted-foreground)]">
-                {selectedUuids.size} 台勾选续费
+                {renewalPlan?.selected_count ?? 0} 台勾选续费
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
               <div className="text-xs text-[var(--muted-foreground)]">当月全量续费总额</div>
               <div className="mt-1.5 text-2xl font-bold">
-                {formatMicros(renewalTotals.fullTotalMicros, currency)}
+                {formatMicros(renewalPlan?.full_total_micros ?? 0, currency)}
               </div>
               <div className="mt-1 text-xs text-[var(--muted-foreground)]">
-                共 {projectedItems.length} 台到期
+                共 {renewalPlan?.total_count ?? renewalItems.length} 台到期
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
               <div className="text-xs text-[var(--muted-foreground)]">跳过不续费已节省</div>
               <div className="mt-1.5 text-2xl font-bold text-[var(--success)]">
-                {formatMicros(renewalTotals.savedMicros, currency)}
+                {formatMicros(renewalPlan?.saved_total_micros ?? 0, currency)}
               </div>
               <div className="mt-1 text-xs text-[var(--muted-foreground)]">
-                已取消 {projectedItems.length - selectedUuids.size} 台
+                已取消 {(renewalPlan?.total_count ?? renewalItems.length) - (renewalPlan?.selected_count ?? 0)} 台
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
               <div className="text-xs text-[var(--muted-foreground)]">原币种实付汇总</div>
               <div className="mt-1.5 text-xl font-bold tabular-nums">
-                {Object.entries(renewalTotals.byOriginalCurrency)
+                {Object.entries(renewalPlan?.original_currency_totals ?? {})
+                  .filter(([, amt]) => amt > 0)
                   .map(([cur, amt]) => formatMicros(amt, cur))
                   .join(' + ') || '$0.00'}
               </div>
               <div className="mt-1 text-xs text-[var(--muted-foreground)]">
-                精确微元计算 · 零浮点漂移
+                精确微元计算 · 勾选状态服务端持久化
               </div>
             </div>
           </div>
 
-          {projectedItems.length === 0 ? (
+          {renewalPlanQuery.isLoading ? (
+            <LoadingBar text="正在计算续费计划..." />
+          ) : renewalItems.length === 0 ? (
             <EmptyState
               title={`${calcMonth} 暂无计划续费服务器`}
               description="可切换其他月份查看月末截断顺延结果"
@@ -1203,14 +1230,8 @@ export function BillingPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--card-border)]">
-                    {projectedItems.map((item) => {
-                      const checked = selectedUuids.has(item.server_uuid);
-                      const converted = convertMicros(
-                        item.total_price_micros,
-                        item.currency,
-                        currency,
-                        fxRates,
-                      );
+                    {renewalItems.map((item) => {
+                      const checked = item.selected;
                       return (
                         <tr
                           key={item.server_uuid}
@@ -1222,13 +1243,11 @@ export function BillingPage() {
                             <input
                               type="checkbox"
                               checked={checked}
+                              disabled={updateSelectionsMutation.isPending}
                               onChange={() =>
-                                setUnselectedSet((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(item.server_uuid)) next.delete(item.server_uuid);
-                                  else next.add(item.server_uuid);
-                                  return next;
-                                })
+                                void handlePersistSelections([
+                                  { server_uuid: item.server_uuid, selected: !checked },
+                                ])
                               }
                               className="accent-[var(--primary)]"
                             />
@@ -1242,18 +1261,18 @@ export function BillingPage() {
                             )}
                           </td>
                           <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            {formatMicros(item.total_price_micros, item.currency)}
+                            {formatMicros(item.total_native_micros, item.currency)}
                           </td>
                           <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            {item.due_dates.join(', ')}
+                            {(item.renewal_dates ?? []).join(', ')}
                           </td>
                           <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            {item.price_per_tb_cny !== null
-                              ? `¥${item.price_per_tb_cny.toFixed(2)}/TiB`
+                            {item.price_per_tb_cny_micros != null
+                              ? `¥${(item.price_per_tb_cny_micros / MICROS_PER_UNIT).toFixed(2)}/TiB`
                               : '--'}
                           </td>
                           <td className="py-3 px-4 font-mono font-semibold whitespace-nowrap">
-                            {formatMicros(converted, currency)}
+                            {formatMicros(item.total_display_micros, currency)}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap space-x-1">
                             {checked ? (
@@ -1368,6 +1387,7 @@ export function BillingPage() {
                 <option value="EUR">EUR (€)</option>
                 <option value="GBP">GBP (£)</option>
                 <option value="HKD">HKD</option>
+                <option value="CAD">CAD ($)</option>
               </select>
             </label>
           </div>

@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { registerPasskey } from './auth';
 import { apiRequest } from './client';
 import type { components } from './generated/schema';
 import type {
+  AiToolDefinition,
   BillingRecordItem,
   CertItem,
   CfCredentialItem,
@@ -16,11 +18,14 @@ import type {
   MonitorNodeReading,
   MonitorTargetItem,
   NotifyTelegramConfig,
+  OnlineIpEntry,
   OutboundItem,
   OutboundProbeNodeResult,
   PingProbeResult,
+  ProtectionNodeConfig,
   ProxyUserItem,
   RealityProbeResult,
+  RenewalPlanResponse,
   RouteHitTestResult,
   RouteItem,
   RouteSourceRef,
@@ -30,6 +35,7 @@ import type {
   SshWhitelistEntry,
   StatsOverviewResponse,
   TracerouteProbeResult,
+  VirtualInboundItem,
 } from './types';
 
 export type APITokenSummary = components['schemas']['APITokenSummary'];
@@ -73,7 +79,7 @@ interface BackendDashboardSummary {
     expiring_count: number;
   };
   hourly_today: Array<{ hour: number; upload_bytes: number; download_bytes: number }>;
-  daily_billed_30d: Array<{ biz_date: string; effective_bytes: number }>;
+  daily_billed_30d: Array<{ biz_date: string; net_billed_bytes?: number; effective_bytes?: number }>;
 }
 
 interface BackendCreateServerResult {
@@ -133,6 +139,27 @@ interface BackendGeoDataConfig {
   path_prefix: string;
   mirror_base_url: string;
   refresh_interval_hours: number;
+}
+
+interface BackendGeoCatalogResponse {
+  config: BackendGeoDataConfig;
+  manifest?: {
+    version?: string;
+    content_sha256?: string;
+    strict_parity?: boolean;
+    built_at?: string;
+  } | null;
+}
+
+interface BackendRealityProbeResponse {
+  ok: boolean;
+  rtt_ms: number;
+  tls_version?: string;
+  tls13?: boolean;
+  alpn?: string;
+  cert_sans?: string[];
+  san?: string[];
+  error?: string;
 }
 
 interface BackendProxyUser extends Omit<ProxyUserItem, 'online_ips' | 'subscription_token'> {
@@ -291,7 +318,12 @@ export function useServers() {
   return useQuery({
     queryKey: ['servers'],
     queryFn: async () =>
-      unwrapList(await apiRequest<ServerItem[] | ListWrap<ServerItem>>('/api/v1/servers')),
+      unwrapList(await apiRequest<ServerItem[] | ListWrap<ServerItem>>('/api/v1/servers')).map(
+        (s) => ({
+          ...s,
+          previous_token_expires_at: s.previous_token_expires_at ?? s.token_grace_expires_at ?? null,
+        }),
+      ),
     refetchInterval: 10_000,
     retry: false,
   });
@@ -322,10 +354,13 @@ export function useDashboardSummary() {
           up_gib: Number((pt.upload_bytes / GIB).toFixed(3)),
           down_gib: Number((pt.download_bytes / GIB).toFixed(3)),
         })),
-        daily_billed_30d: (raw.daily_billed_30d ?? []).map((pt) => ({
-          date: pt.biz_date,
-          gib: Number((pt.effective_bytes / GIB).toFixed(3)),
-        })),
+        daily_billed_30d: (raw.daily_billed_30d ?? []).map((pt) => {
+          const bytes = pt.net_billed_bytes ?? pt.effective_bytes ?? 0;
+          return {
+            date: pt.biz_date,
+            gib: Number((bytes / GIB).toFixed(3)),
+          };
+        }),
       };
     },
     refetchInterval: 10_000,
@@ -336,38 +371,58 @@ export function useDashboardSummary() {
 export function useUpsertServerMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (payload: Partial<ServerItem> & { uuid?: string }) => {
-      if (payload.uuid && payload.ssh_whitelist_enabled !== undefined) {
-        await apiRequest<BackendSSHNodeState>(
-          `/api/v1/firewall/ssh/nodes/${encodeURIComponent(payload.uuid)}`,
-          {
-            method: 'PUT',
-            body: {
-              ssh_port: payload.ssh_port,
-              ssh_whitelist_enabled: payload.ssh_whitelist_enabled,
-            },
-          },
-        );
-        return apiRequest<ServerItem>(`/api/v1/servers/${encodeURIComponent(payload.uuid)}`);
-      }
+    mutationFn: async (
+      payload: Partial<ServerItem> & { uuid?: string },
+    ): Promise<ServerItem & { agent_token?: string }> => {
       if (payload.uuid) {
-        return apiRequest<ServerItem>(`/api/v1/servers/${encodeURIComponent(payload.uuid)}`, {
-          method: 'PUT',
-          body: payload,
-        });
+        const { uuid, ssh_whitelist_enabled, ...serverFields } = payload;
+        const hasServerFields = Object.keys(serverFields).some(
+          (k) => serverFields[k as keyof typeof serverFields] !== undefined,
+        );
+        let updated: ServerItem | null = null;
+        if (hasServerFields || ssh_whitelist_enabled === undefined) {
+          updated = await apiRequest<ServerItem>(`/api/v1/servers/${encodeURIComponent(uuid)}`, {
+            method: 'PUT',
+            body: serverFields,
+          });
+        }
+        if (ssh_whitelist_enabled !== undefined) {
+          await apiRequest<BackendSSHNodeState>(
+            `/api/v1/firewall/ssh/nodes/${encodeURIComponent(uuid)}`,
+            {
+              method: 'PUT',
+              body: {
+                ssh_port: payload.ssh_port,
+                ssh_whitelist_enabled,
+              },
+            },
+          );
+          if (!updated) {
+            updated = await apiRequest<ServerItem>(`/api/v1/servers/${encodeURIComponent(uuid)}`);
+          } else {
+            updated = { ...updated, ssh_whitelist_enabled };
+          }
+        }
+        return updated as ServerItem;
       }
       const res = await apiRequest<BackendCreateServerResult | ServerItem>('/api/v1/servers', {
         method: 'POST',
         body: payload,
       });
       if ('server' in res && res.server) {
-        return res.server;
+        return {
+          ...res.server,
+          previous_token_expires_at:
+            res.server.previous_token_expires_at ?? res.server.token_grace_expires_at ?? null,
+          agent_token: res.agent_token,
+        };
       }
       return res as ServerItem;
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['servers'] });
       void qc.invalidateQueries({ queryKey: ['firewall', 'ssh'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
   });
 }
@@ -398,20 +453,24 @@ export function useCalibrateTrafficMutation() {
   });
 }
 
-export function useServerInstallCommand(uuid: string | null) {
+export function useServerInstallCommand(uuid: string | null, rawToken?: string | null) {
   return useQuery({
-    queryKey: ['servers', uuid, 'install'],
+    queryKey: ['servers', uuid, 'install', rawToken ?? ''],
     enabled: Boolean(uuid),
     queryFn: async (): Promise<ServerInstallCommandResponse> => {
+      const qs = rawToken ? `?token=${encodeURIComponent(rawToken)}` : '';
       const res = await apiRequest<BackendInstallCommandsResult>(
-        `/api/v1/servers/${encodeURIComponent(uuid ?? '')}/install-commands`,
+        `/api/v1/servers/${encodeURIComponent(uuid ?? '')}/install-commands${qs}`,
       );
       return {
         server_uuid: res.server_uuid,
-        token_masked: '••••••',
+        agent_token: rawToken ?? undefined,
+        token_masked: rawToken ? `${rawToken.slice(0, 4)}••••` : '未携带明文（可点击轮换生成）',
         previous_token_expires_at: null,
         linux_cmd: res.commands['linux'] ?? '',
         docker_cmd: res.commands['docker'] ?? '',
+        macos_cmd: res.commands['macos'] ?? '',
+        windows_cmd: res.commands['windows'] ?? '',
       };
     },
     retry: false,
@@ -426,19 +485,23 @@ export function useRotateAgentTokenMutation() {
         `/api/v1/servers/${encodeURIComponent(uuid)}/rotate-token`,
         { method: 'POST' },
       );
+      const qs = rot.agent_token ? `?token=${encodeURIComponent(rot.agent_token)}` : '';
       const cmds = await apiRequest<BackendInstallCommandsResult>(
-        `/api/v1/servers/${encodeURIComponent(uuid)}/install-commands`,
+        `/api/v1/servers/${encodeURIComponent(uuid)}/install-commands${qs}`,
       );
       return {
         server_uuid: rot.server_uuid,
+        agent_token: rot.agent_token,
         token_masked: rot.agent_token ? `${rot.agent_token.slice(0, 4)}••••` : '••••••',
         previous_token_expires_at: rot.previous_grace_until ?? null,
         linux_cmd: cmds.commands['linux'] ?? '',
         docker_cmd: cmds.commands['docker'] ?? '',
+        macos_cmd: cmds.commands['macos'] ?? '',
+        windows_cmd: cmds.commands['windows'] ?? '',
       };
     },
-    onSuccess: (_data, uuid) => {
-      void qc.invalidateQueries({ queryKey: ['servers', uuid, 'install'] });
+    onSuccess: (data, uuid) => {
+      qc.setQueryData(['servers', uuid, 'install', data.agent_token ?? ''], data);
       void qc.invalidateQueries({ queryKey: ['servers'] });
     },
   });
@@ -499,16 +562,61 @@ export function useDeleteInboundMutation() {
   });
 }
 
+export function useCreateVirtualInboundMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { inbound_id: string; name: string }) =>
+      apiRequest<VirtualInboundItem>(
+        `/api/v1/inbounds/${encodeURIComponent(payload.inbound_id)}/virtual-inbounds`,
+        {
+          method: 'POST',
+          body: { name: payload.name },
+        },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['inbounds'] }),
+  });
+}
+
+export function useRenameVirtualInboundMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { inbound_id: string; vid: number; name: string }) =>
+      apiRequest<VirtualInboundItem>(
+        `/api/v1/inbounds/${encodeURIComponent(payload.inbound_id)}/virtual-inbounds/${payload.vid}`,
+        {
+          method: 'PATCH',
+          body: { name: payload.name },
+        },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['inbounds'] }),
+  });
+}
+
+export function useDeleteVirtualInboundMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { inbound_id: string; vid: number }) =>
+      apiRequest<{ ok: boolean }>(
+        `/api/v1/inbounds/${encodeURIComponent(payload.inbound_id)}/virtual-inbounds/${payload.vid}`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['inbounds'] }),
+  });
+}
+
 export function useCheckInboundMutation() {
   return useMutation({
-    mutationFn: async (id: string): Promise<{ ok: boolean; rtt_ms: number; detail: string }> => {
+    mutationFn: async (payload: {
+      id: string;
+      node_uuid: string;
+    }): Promise<{ ok: boolean; rtt_ms: number; detail: string }> => {
       const draft = await apiRequest<Partial<OutboundItem>>('/api/v1/outbounds/from-inbound', {
         method: 'POST',
-        body: { inbound_id: id },
+        body: { inbound_id: payload.id },
       });
       const probe = await apiRequest<{ results: OutboundProbeNodeResult[] }>('/api/v1/outbounds/probe', {
         method: 'POST',
-        body: { draft },
+        body: { draft, node_uuids: [payload.node_uuid] },
       });
       const first = probe.results[0];
       if (!first) {
@@ -525,11 +633,26 @@ export function useCheckInboundMutation() {
 
 export function useRealityProbeMutation() {
   return useMutation({
-    mutationFn: (payload: { node_uuid: string; target: string; server_name?: string }) =>
-      apiRequest<RealityProbeResult>('/api/v1/inbounds/reality-probe', {
+    mutationFn: async (payload: {
+      node_uuid: string;
+      target: string;
+      server_name?: string;
+    }): Promise<RealityProbeResult> => {
+      const raw = await apiRequest<BackendRealityProbeResponse>('/api/v1/inbounds/reality-probe', {
         method: 'POST',
         body: payload,
-      }),
+      });
+      const tlsVer = raw.tls_version ?? '';
+      return {
+        ok: raw.ok,
+        rtt_ms: raw.rtt_ms,
+        tls_version: tlsVer,
+        tls13: raw.tls13 ?? tlsVer.includes('1.3'),
+        alpn: raw.alpn ?? '',
+        san: raw.cert_sans ?? raw.san ?? [],
+        error: raw.error,
+      };
+    },
   });
 }
 
@@ -570,6 +693,26 @@ export function useDeleteOutboundMutation() {
         method: 'DELETE',
       }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['outbounds'] }),
+  });
+}
+
+export function useParseOutboundUriMutation() {
+  return useMutation({
+    mutationFn: (uri: string) =>
+      apiRequest<Partial<OutboundItem>>('/api/v1/outbounds/parse-uri', {
+        method: 'POST',
+        body: { uri },
+      }),
+  });
+}
+
+export function useOutboundFromInboundMutation() {
+  return useMutation({
+    mutationFn: (inboundId: string) =>
+      apiRequest<Partial<OutboundItem>>('/api/v1/outbounds/from-inbound', {
+        method: 'POST',
+        body: { inbound_id: inboundId },
+      }),
   });
 }
 
@@ -657,14 +800,19 @@ export function useGeoDataConfig() {
   return useQuery({
     queryKey: ['geodata', 'config'],
     queryFn: async (): Promise<GeoDataSourceConfig> => {
-      const raw = await apiRequest<BackendGeoDataConfig>('/api/v1/geodata/config');
+      const catalog = await apiRequest<BackendGeoCatalogResponse>('/api/v1/geodata/catalog');
+      const raw = catalog.config;
+      const manifest = catalog.manifest;
       return {
         repo: raw.owner_repo,
         branch: raw.branch,
         path_prefix: raw.path_prefix,
         mirror_base_url: raw.mirror_base_url,
         refresh_interval_hours: raw.refresh_interval_hours,
-        strict_parity: true,
+        strict_parity: manifest?.strict_parity ?? true,
+        last_tag: manifest?.version || undefined,
+        last_sha256: manifest?.content_sha256 || undefined,
+        last_checked_at: manifest?.built_at || undefined,
       };
     },
     retry: false,
@@ -810,6 +958,20 @@ export function useRotateUserSubTokenMutation() {
   });
 }
 
+export function useUserOnlineIps(userId: string | null) {
+  return useQuery({
+    queryKey: ['users', userId, 'online-ips'],
+    enabled: Boolean(userId),
+    queryFn: async () =>
+      unwrapList(
+        await apiRequest<OnlineIpEntry[] | ListWrap<OnlineIpEntry>>(
+          `/api/v1/users/${encodeURIComponent(userId ?? '')}/online-ips`,
+        ),
+      ),
+    retry: false,
+  });
+}
+
 export function useClearUserIpsMutation() {
   const qc = useQueryClient();
   return useMutation({
@@ -817,7 +979,10 @@ export function useClearUserIpsMutation() {
       apiRequest<{ ok: boolean }>(`/api/v1/users/${encodeURIComponent(userId)}/clear-ips`, {
         method: 'POST',
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['users'] }),
+    onSuccess: (_d, userId) => {
+      void qc.invalidateQueries({ queryKey: ['users'] });
+      void qc.invalidateQueries({ queryKey: ['users', userId, 'online-ips'] });
+    },
   });
 }
 
@@ -874,6 +1039,21 @@ export function useCreateCertMutation() {
   });
 }
 
+export function useBindRootCertMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { root_cert_id: string; node_uuid: string; share_domain: string }) =>
+      apiRequest<CertItem>(`/api/v1/certs/${encodeURIComponent(payload.root_cert_id)}/bind`, {
+        method: 'POST',
+        body: {
+          node_uuid: payload.node_uuid,
+          share_domain: payload.share_domain,
+        },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['certs'] }),
+  });
+}
+
 export function useRenewCertMutation() {
   const qc = useQueryClient();
   return useMutation({
@@ -903,6 +1083,8 @@ export function useStatsOverview(params: {
   userId?: string;
   nodeUuid?: string;
   domainSearch?: string;
+  from?: string;
+  to?: string;
 }) {
   const nodeQs = new URLSearchParams({ range: params.usageRange });
   if (params.userId) nodeQs.set('user_id', params.userId);
@@ -911,18 +1093,22 @@ export function useStatsOverview(params: {
   if (params.userId) domQs.set('user_id', params.userId);
   if (params.nodeUuid) domQs.set('node_uuid', params.nodeUuid);
   if (params.domainSearch) domQs.set('domain', params.domainSearch);
+  if (params.domainWindow === 'custom') {
+    if (params.from) domQs.set('from', params.from);
+    if (params.to) domQs.set('to', params.to);
+  }
 
   return useQuery({
     queryKey: ['stats', params],
     queryFn: async (): Promise<StatsOverviewResponse> => {
       const [cfg, nodes, domains] = await Promise.all([
-        apiRequest<{ enabled: boolean }>('/api/v1/stats/config'),
+        apiRequest<{ stats_enabled: boolean }>('/api/v1/stats/config'),
         apiRequest<BackendStatsNodeUsage>(`/api/v1/stats/nodes?${nodeQs.toString()}`),
         apiRequest<BackendStatsDomains>(`/api/v1/stats/domains?${domQs.toString()}`),
       ]);
       const series = domains.series ?? [];
       return {
-        stats_enabled: cfg.enabled,
+        stats_enabled: Boolean(cfg.stats_enabled),
         updated_at: new Date().toISOString(),
         node_usage: (nodes.items ?? []).map((item) => ({
           node_uuid: item.node_uuid,
@@ -957,10 +1143,10 @@ export function useStatsOverview(params: {
 export function useToggleStatsMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (enabled: boolean) =>
-      apiRequest<{ enabled: boolean }>('/api/v1/stats/config', {
+    mutationFn: (statsEnabled: boolean) =>
+      apiRequest<{ stats_enabled: boolean }>('/api/v1/stats/config', {
         method: 'PUT',
-        body: { enabled },
+        body: { stats_enabled: statsEnabled },
       }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['stats'] }),
   });
@@ -1140,6 +1326,20 @@ export function useTestTelegramNotifyMutation() {
   });
 }
 
+export function useTelegramPreview(
+  eventType: 'login' | 'node_online_offline' | 'renewal_expiry' | 'return_route',
+) {
+  return useQuery({
+    queryKey: ['notify', 'telegram', 'preview', eventType],
+    queryFn: () =>
+      apiRequest<{ event_type: string; text: string }>('/api/v1/notify/telegram/preview', {
+        method: 'POST',
+        body: { event_type: eventType },
+      }),
+    retry: false,
+  });
+}
+
 // ============================================================================
 // Billing Cost Center
 // ============================================================================
@@ -1174,6 +1374,60 @@ export function useFxRates() {
       };
     },
     retry: false,
+  });
+}
+
+export function useRefreshFxRatesMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (): Promise<FxRateSnapshot> => {
+      const raw = await apiRequest<BackendFxSnapshot>('/api/v1/billing/fx/refresh', {
+        method: 'POST',
+      });
+      const numericRates: Record<string, number> = {};
+      for (const [k, v] of Object.entries(raw.rates ?? {})) {
+        const parsed = typeof v === 'number' ? v : Number(v);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          numericRates[k] = parsed;
+        }
+      }
+      return {
+        base_currency: raw.base_currency,
+        rates: numericRates,
+        freshness: raw.freshness,
+        fetched_at: raw.fetched_at ?? null,
+      };
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['billing', 'fx'] });
+      void qc.invalidateQueries({ queryKey: ['billing', 'renewal-plan'] });
+    },
+  });
+}
+
+export function useBillingRenewalPlan(month: string, currency: 'CNY' | 'USD') {
+  const qs = new URLSearchParams({ month, currency });
+  return useQuery({
+    queryKey: ['billing', 'renewal-plan', month, currency],
+    queryFn: () => apiRequest<RenewalPlanResponse>(`/api/v1/billing/renewal-plan?${qs.toString()}`),
+    retry: false,
+  });
+}
+
+export function useUpdateRenewalSelectionsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      target_month: string;
+      selections: Array<{ server_uuid: string; selected: boolean }>;
+    }) =>
+      apiRequest<{ ok: boolean }>('/api/v1/billing/renewal-plan/selections', {
+        method: 'PUT',
+        body: payload,
+      }),
+    onSuccess: (_d, vars) => {
+      void qc.invalidateQueries({ queryKey: ['billing', 'renewal-plan', vars.target_month] });
+    },
   });
 }
 
@@ -1246,17 +1500,48 @@ export function useUpdateFirewallPolicyMutation() {
 export function useUpsertFirewallRuleMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: Partial<FirewallRuleItem> & { node_uuid: string; id?: string }) =>
-      payload.id
-        ? apiRequest<FirewallRuleItem>(
-            `/api/v1/firewall/nodes/${encodeURIComponent(payload.node_uuid)}/rules/${encodeURIComponent(payload.id)}`,
-            { method: 'PUT', body: payload },
-          )
-        : apiRequest<FirewallRuleItem>(
-            `/api/v1/firewall/nodes/${encodeURIComponent(payload.node_uuid)}/rules`,
-            { method: 'POST', body: payload },
-          ),
+    mutationFn: async (
+      payload: Partial<FirewallRuleItem> & { node_uuid: string; id?: string },
+    ): Promise<FirewallRuleItem[]> => {
+      if (payload.id) {
+        const updated = await apiRequest<FirewallRuleItem>(
+          `/api/v1/firewall/nodes/${encodeURIComponent(payload.node_uuid)}/rules/${encodeURIComponent(payload.id)}`,
+          { method: 'PUT', body: payload },
+        );
+        return [updated];
+      }
+      const created = await apiRequest<ListWrap<FirewallRuleItem> | FirewallRuleItem>(
+        `/api/v1/firewall/nodes/${encodeURIComponent(payload.node_uuid)}/rules`,
+        { method: 'POST', body: payload },
+      );
+      return 'items' in created && Array.isArray(created.items) ? created.items : [created as FirewallRuleItem];
+    },
     onSuccess: (_d, vars) => void qc.invalidateQueries({ queryKey: ['firewall', vars.node_uuid] }),
+  });
+}
+
+export function useProtectionConfig(nodeUuid: string | null) {
+  return useQuery({
+    queryKey: ['protection', nodeUuid],
+    enabled: Boolean(nodeUuid),
+    queryFn: () =>
+      apiRequest<ProtectionNodeConfig>(
+        `/api/v1/protection/nodes/${encodeURIComponent(nodeUuid ?? '')}`,
+      ),
+    retry: false,
+  });
+}
+
+export function useUpdateProtectionConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: ProtectionNodeConfig) =>
+      apiRequest<ProtectionNodeConfig>(
+        `/api/v1/protection/nodes/${encodeURIComponent(payload.node_uuid)}`,
+        { method: 'PUT', body: payload },
+      ),
+    onSuccess: (_d, vars) =>
+      void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid] }),
   });
 }
 
@@ -1343,6 +1628,17 @@ export function useSshTempActionMutation() {
 // ============================================================================
 // AI Control Layer (Tokens & Audit Logs — Milestone 1 + M7.1 MCP)
 // ============================================================================
+export function useAiTools() {
+  return useQuery({
+    queryKey: ['ai', 'tools'],
+    queryFn: async (): Promise<AiToolDefinition[]> => {
+      const res = await apiRequest<{ tools?: AiToolDefinition[] }>('/api/v1/ai/tools');
+      return Array.isArray(res.tools) ? res.tools : [];
+    },
+    retry: false,
+  });
+}
+
 export function useApiTokens() {
   return useQuery({
     queryKey: ['tokens'],
@@ -1437,12 +1733,12 @@ export function useUpsertCfCredentialMutation() {
 export function useVerifyCfCredentialMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (id: string): Promise<{ ok: boolean; status: string }> => {
+    mutationFn: async (id: string): Promise<{ ok: boolean; valid: boolean; status: string; message?: string }> => {
       const res = await apiRequest<{ valid: boolean; status: string; message?: string }>(
         `/api/v1/cf/credentials/${encodeURIComponent(id)}/verify`,
         { method: 'POST' },
       );
-      return { ok: res.valid, status: res.status };
+      return { ok: Boolean(res.valid), valid: Boolean(res.valid), status: res.status, message: res.message };
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['cf', 'credentials'] }),
   });
@@ -1517,6 +1813,29 @@ export function usePasskeys() {
       return res.items ?? [];
     },
     retry: false,
+  });
+}
+
+export function useRegisterPasskeyMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => registerPasskey(name),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['auth', 'passkeys'] });
+      void qc.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+  });
+}
+
+export function useRenamePasskeyMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { id: string; name: string }) =>
+      apiRequest<{ ok: boolean }>(`/api/v1/auth/passkeys/${encodeURIComponent(payload.id)}`, {
+        method: 'PATCH',
+        body: { name: payload.name },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['auth', 'passkeys'] }),
   });
 }
 

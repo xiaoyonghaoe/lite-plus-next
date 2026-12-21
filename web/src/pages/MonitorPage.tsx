@@ -207,6 +207,30 @@ export function MonitorPage() {
     }
   };
 
+  const handleToggleCnReachability = async (target: MonitorTargetItem, serverUuid: string) => {
+    setErrorState(null);
+    const curCn = target.cn_reachability_nodes ?? [];
+    const exists = curCn.includes(serverUuid);
+    const nextCn = exists ? curCn.filter((u) => u !== serverUuid) : [...curCn, serverUuid];
+    const nextNodes = target.bound_node_uuids.includes(serverUuid)
+      ? target.bound_node_uuids
+      : [...target.bound_node_uuids, serverUuid];
+    try {
+      await bindMutation.mutateAsync({
+        target_id: target.id,
+        node_uuids: nextNodes,
+        cn_reachability_nodes: nextCn,
+      });
+      setNotice(
+        exists
+          ? `已取消「${target.name}」的大陆可达性联合判定`
+          : `已开启「${target.name}」的大陆可达性联合判定`,
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
   const handleBatchServer = async (serverUuid: string, selectAll: boolean) => {
     setErrorState(null);
     try {
@@ -217,12 +241,16 @@ export function MonitorPage() {
             return bindMutation.mutateAsync({
               target_id: t.id,
               node_uuids: [...t.bound_node_uuids, serverUuid],
+              cn_reachability_nodes: t.cn_reachability_nodes ?? [],
             });
           }
           if (!selectAll && has) {
             return bindMutation.mutateAsync({
               target_id: t.id,
               node_uuids: t.bound_node_uuids.filter((u) => u !== serverUuid),
+              cn_reachability_nodes: (t.cn_reachability_nodes ?? []).filter(
+                (u) => u !== serverUuid,
+              ),
             });
           }
           return Promise.resolve();
@@ -240,6 +268,7 @@ export function MonitorPage() {
       await bindMutation.mutateAsync({
         target_id: target.id,
         node_uuids: selectAll ? servers.map((s) => s.uuid) : [],
+        cn_reachability_nodes: selectAll ? (target.cn_reachability_nodes ?? []) : [],
       });
     } catch (err) {
       setErrorState(err);
@@ -441,6 +470,22 @@ export function MonitorPage() {
                             <span className="font-mono text-[10px] opacity-95">{metricBadge}</span>
                           )}
                         </button>
+                        {bound && kind === 'return_route' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleCnReachability(t, srv.uuid)}
+                            title="切换大陆可达性联合判定"
+                            className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] ${
+                              (t.cn_reachability_nodes ?? []).includes(srv.uuid)
+                                ? 'font-semibold text-[var(--success)]'
+                                : 'opacity-65 hover:opacity-100'
+                            }`}
+                          >
+                            {(t.cn_reachability_nodes ?? []).includes(srv.uuid)
+                              ? '大陆可达✓'
+                              : '大陆可达'}
+                          </button>
+                        )}
                         {bound && srv.online && (
                           <button
                             type="button"
@@ -517,7 +562,10 @@ export function MonitorPage() {
                     type="button"
                     onClick={() => {
                       if (window.confirm(`确认移除监控目标「${t.name}」？`)) {
-                        deleteMutation.mutate(t.id);
+                        deleteMutation.mutate(t.id, {
+                          onSuccess: () => setNotice(`监控目标「${t.name}」已移除`),
+                          onError: (err) => setErrorState(err),
+                        });
                       }
                     }}
                     className="text-[var(--error)] hover:underline"
@@ -561,6 +609,22 @@ export function MonitorPage() {
                           <span className="font-mono text-[10px] opacity-95">{metricBadge}</span>
                         )}
                       </button>
+                      {bound && kind === 'return_route' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleCnReachability(t, srv.uuid)}
+                          title="切换大陆可达性联合判定"
+                          className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] ${
+                            (t.cn_reachability_nodes ?? []).includes(srv.uuid)
+                              ? 'font-semibold text-[var(--success)]'
+                              : 'opacity-65 hover:opacity-100'
+                          }`}
+                        >
+                          {(t.cn_reachability_nodes ?? []).includes(srv.uuid)
+                            ? '大陆可达✓'
+                            : '大陆可达'}
+                        </button>
+                      )}
                       {bound && srv.online && (
                         <button
                           type="button"
@@ -698,6 +762,32 @@ export function MonitorPage() {
               onChange={(e) => setDraft({ ...draft, interval_sec: Number(e.target.value) })}
               className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[var(--muted-foreground)]">IP 协议栈 (ip_version)</span>
+            <select
+              value={draft.ip_version}
+              onChange={(e) =>
+                setDraft({ ...draft, ip_version: Number(e.target.value) === 6 ? 6 : 4 })
+              }
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+            >
+              <option value={4}>IPv4</option>
+              <option value={6}>IPv6</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[var(--muted-foreground)]">运营商标签 (isp)</span>
+            <select
+              value={draft.isp}
+              onChange={(e) => setDraft({ ...draft, isp: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+            >
+              <option value="telecom">中国电信 (telecom)</option>
+              <option value="unicom">中国联通 (unicom)</option>
+              <option value="mobile">中国移动 (mobile)</option>
+              <option value="other">其他 / BGP (other)</option>
+            </select>
           </label>
           {draft.kind === 'return_route' && (
             <label className="space-y-1 sm:col-span-2">

@@ -1,10 +1,57 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useInstallStatus, useMe } from './api/auth';
+import { LoadingBar } from './components/ui/Feedback';
 import { AppShell } from './layouts/AppShell';
-import { ALL_NAV_ITEMS } from './layouts/nav';
 import { InstallPage } from './pages/InstallPage';
 import { LoginPage } from './pages/LoginPage';
-import { PlaceholderView } from './pages/PlaceholderView';
+
+// Route-level code splitting for all 15 management SPA views
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
+);
+const ServersPage = lazy(() =>
+  import('./pages/ServersPage').then((m) => ({ default: m.ServersPage })),
+);
+const InboundsPage = lazy(() =>
+  import('./pages/InboundsPage').then((m) => ({ default: m.InboundsPage })),
+);
+const OutboundsPage = lazy(() =>
+  import('./pages/OutboundsPage').then((m) => ({ default: m.OutboundsPage })),
+);
+const RoutesPage = lazy(() =>
+  import('./pages/RoutesPage').then((m) => ({ default: m.RoutesPage })),
+);
+const UsersPage = lazy(() =>
+  import('./pages/UsersPage').then((m) => ({ default: m.UsersPage })),
+);
+const DecoyPage = lazy(() =>
+  import('./pages/DecoyPage').then((m) => ({ default: m.DecoyPage })),
+);
+const StatsPage = lazy(() =>
+  import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })),
+);
+const MonitorPage = lazy(() =>
+  import('./pages/MonitorPage').then((m) => ({ default: m.MonitorPage })),
+);
+const NotifyPage = lazy(() =>
+  import('./pages/NotifyPage').then((m) => ({ default: m.NotifyPage })),
+);
+const BillingPage = lazy(() =>
+  import('./pages/BillingPage').then((m) => ({ default: m.BillingPage })),
+);
+const FirewallPage = lazy(() =>
+  import('./pages/FirewallPage').then((m) => ({ default: m.FirewallPage })),
+);
+const AiControlPage = lazy(() =>
+  import('./pages/AiControlPage').then((m) => ({ default: m.AiControlPage })),
+);
+const SettingsCfPage = lazy(() =>
+  import('./pages/SettingsCfPage').then((m) => ({ default: m.SettingsCfPage })),
+);
+const CfEdgePreviewPage = lazy(() =>
+  import('./pages/CfEdgePreviewPage').then((m) => ({ default: m.CfEdgePreviewPage })),
+);
 
 function RootGate() {
   const installQuery = useInstallStatus();
@@ -40,12 +87,26 @@ function RootGate() {
 
   return (
     <AppShell me={me}>
-      <Routes>
-        {ALL_NAV_ITEMS.map((item) => (
-          <Route key={item.key} path={item.path} element={<PlaceholderView item={item} />} />
-        ))}
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
-      </Routes>
+      <Suspense fallback={<LoadingBar text="正在加载视图..." />}>
+        <Routes>
+          <Route path="/dashboard" element={<DashboardPage />} />
+          <Route path="/servers" element={<ServersPage />} />
+          <Route path="/inbounds" element={<InboundsPage />} />
+          <Route path="/outbounds" element={<OutboundsPage />} />
+          <Route path="/routes" element={<RoutesPage />} />
+          <Route path="/users" element={<UsersPage />} />
+          <Route path="/decoy" element={<DecoyPage />} />
+          <Route path="/stats" element={<StatsPage />} />
+          <Route path="/monitor" element={<MonitorPage />} />
+          <Route path="/notify" element={<NotifyPage />} />
+          <Route path="/billing" element={<BillingPage />} />
+          <Route path="/firewall" element={<FirewallPage />} />
+          <Route path="/ai" element={<AiControlPage />} />
+          <Route path="/settings-cf" element={<SettingsCfPage />} />
+          <Route path="/cf-edge" element={<CfEdgePreviewPage />} />
+          <Route path="*" element={<Navigate to="/dashboard" replace />} />
+        </Routes>
+      </Suspense>
     </AppShell>
   );
 }

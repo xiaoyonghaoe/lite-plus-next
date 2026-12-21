@@ -1,0 +1,779 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	agentrt "github.com/lite-plus/lite-plus-next/agent/internal/runtime"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
+)
+
+const (
+	FlushByteThreshold = 64 * 1024 // 64 KiB atomic flush threshold
+	FlushInterval      = 2 * time.Second
+	MaxDomainKeys      = 2048
+	TopDomainsLimit    = 30
+)
+
+var (
+	ErrUserDenied         = errors.New("proxy user revoked/denied")
+	ErrUserExpired        = errors.New("proxy user expired")
+	ErrUserQuotaExceeded  = errors.New("proxy user quota exceeded")
+	ErrDeviceLimitReached = errors.New("proxy user concurrent device IP limit reached")
+)
+
+// ConnMeta identifies the authenticated user, inbound/virtual inbound, and destination domain for a proxied connection.
+type ConnMeta struct {
+	UserID           string
+	InboundID        string
+	VirtualInboundID string
+	ClientIP         string
+	TargetDomain     string
+}
+
+type usageKey struct {
+	userID           string
+	inboundID        string
+	virtualInboundID string
+}
+
+type domainKey struct {
+	userID           string
+	inboundID        string
+	virtualInboundID string
+	rootDomain       string
+}
+
+type byteCounter struct {
+	up   int64
+	down int64
+}
+
+type userPolicy struct {
+	userID       string
+	quotaBytes   int64
+	usedBytes    int64
+	rateLimitBPS int64
+	deviceLimit  int
+	expiresAt    int64
+	limiter      *tokenBucket
+}
+
+// tokenBucket implements a thread-safe byte token bucket (rate = rate_limit_bps / 8 B/s).
+type tokenBucket struct {
+	mu       sync.Mutex
+	rateBps  float64 // bytes per second
+	burst    float64
+	tokens   float64
+	lastTime time.Time
+}
+
+func newTokenBucket(rateBitsPerSec int64) *tokenBucket {
+	if rateBitsPerSec <= 0 {
+		return nil
+	}
+	bytesPerSec := float64(rateBitsPerSec) / 8.0
+	if bytesPerSec < 1024 {
+		bytesPerSec = 1024
+	}
+	burst := bytesPerSec
+	if burst < 32*1024 {
+		burst = 32 * 1024
+	}
+	return &tokenBucket{
+		rateBps:  bytesPerSec,
+		burst:    burst,
+		tokens:   burst,
+		lastTime: time.Now(),
+	}
+}
+
+func (tb *tokenBucket) Wait(ctx context.Context, n int) error {
+	if tb == nil || n <= 0 {
+		return nil
+	}
+	for {
+		tb.mu.Lock()
+		now := time.Now()
+		elapsed := now.Sub(tb.lastTime).Seconds()
+		if elapsed > 0 {
+			tb.tokens += elapsed * tb.rateBps
+			if tb.tokens > tb.burst {
+				tb.tokens = tb.burst
+			}
+			tb.lastTime = now
+		}
+		need := float64(n)
+		if tb.tokens >= need || need > tb.burst && tb.tokens >= tb.burst {
+			consume := need
+			if consume > tb.tokens {
+				consume = tb.tokens
+			}
+			tb.tokens -= consume
+			tb.mu.Unlock()
+			return nil
+		}
+		deficit := need - tb.tokens
+		if deficit > tb.burst {
+			deficit = tb.burst
+		}
+		waitDur := time.Duration(deficit / tb.rateBps * float64(time.Second))
+		if waitDur < time.Millisecond {
+			waitDur = time.Millisecond
+		}
+		tb.mu.Unlock()
+
+		timer := time.NewTimer(waitDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+type activeConnEntry struct {
+	conn   *InterceptedConn
+	userID string
+	ip     string
+}
+
+// Interceptor is the unified single-layer proxy traffic interceptor:
+// - zero reflect+unsafe, zero double loopback SOCKS5 bridging
+// - per-user quota, token-bucket rate limit (rate_limit_bps / 8 B/s), concurrent public IP limit
+// - 1s expiry kicker & immediate revoke kick
+// - persistent deny lists (denied.json / expired.json / quota-denied.json)
+// - atomic byte accounting flushed every 64 KiB / 2s / conn close
+// - eTLD+1 root domain normalization (2048-key cap, Top-30 report) & (inbound_id, virtual_inbound_id) ledger
+type Interceptor struct {
+	layout  *agentrt.Layout
+	statsOn atomic.Bool
+	nowFn   func() time.Time
+
+	mu          sync.RWMutex
+	policies    map[string]*userPolicy
+	denied      map[string]int64 // userID -> unix timestamp
+	expired     map[string]int64
+	quotaDenied map[string]int64
+
+	// Concurrent active connections & public IP tracking per user.
+	activeConns map[*InterceptedConn]activeConnEntry
+	userIPRefs  map[string]map[string]int   // userID -> ip -> active conn count
+	userIPSeen  map[string]map[string]int64 // userID -> ip -> last seen unix ts
+
+	// Buffered deltas awaiting next 15s metrics.usage flush.
+	statsMu      sync.Mutex
+	windowFrom   int64
+	usageDeltas  map[usageKey]*byteCounter
+	domainDeltas map[domainKey]*byteCounter
+}
+
+// NewInterceptor initializes the unified single-layer Interceptor and loads persistent deny lists.
+func NewInterceptor(layout *agentrt.Layout) *Interceptor {
+	now := time.Now().UTC()
+	in := &Interceptor{
+		layout:       layout,
+		nowFn:        func() time.Time { return time.Now().UTC() },
+		policies:     make(map[string]*userPolicy),
+		denied:       make(map[string]int64),
+		expired:      make(map[string]int64),
+		quotaDenied:  make(map[string]int64),
+		activeConns:  make(map[*InterceptedConn]activeConnEntry),
+		userIPRefs:   make(map[string]map[string]int),
+		userIPSeen:   make(map[string]map[string]int64),
+		windowFrom:   now.Unix(),
+		usageDeltas:  make(map[usageKey]*byteCounter),
+		domainDeltas: make(map[domainKey]*byteCounter),
+	}
+	in.statsOn.Store(true)
+	in.loadDenyLists()
+	return in
+}
+
+// SetStatsEnabled toggles domain/traffic stats collection (lock-free fast path when disabled).
+func (in *Interceptor) SetStatsEnabled(enabled bool) {
+	in.statsOn.Store(enabled)
+}
+
+// StatsEnabled reports whether multi-dimensional traffic/domain stats are enabled.
+func (in *Interceptor) StatsEnabled() bool {
+	return in.statsOn.Load()
+}
+
+// ApplyCredentials updates user policies directly from explicit plaintext credentials in proxy.config.apply.
+func (in *Interceptor) ApplyCredentials(inbounds []wsproto.ProxyInboundSpec) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+
+	now := in.nowFn().Unix()
+	seen := make(map[string]struct{})
+	for _, inb := range inbounds {
+		for _, cred := range inb.Credentials {
+			if cred.UserID == "" {
+				continue
+			}
+			seen[cred.UserID] = struct{}{}
+			p := in.policies[cred.UserID]
+			if p == nil {
+				p = &userPolicy{userID: cred.UserID}
+				in.policies[cred.UserID] = p
+			}
+			p.quotaBytes = cred.QuotaBytes
+			p.usedBytes = cred.UsedBytes
+			p.deviceLimit = cred.DeviceLimit
+			p.expiresAt = cred.ExpiresAt
+			if p.rateLimitBPS != cred.RateLimitBPS {
+				p.rateLimitBPS = cred.RateLimitBPS
+				p.limiter = newTokenBucket(cred.RateLimitBPS)
+			}
+
+			// Re-evaluate persistent deny sets against fresh Panel snapshot.
+			delete(in.denied, cred.UserID)
+			if cred.ExpiresAt > 0 && cred.ExpiresAt <= now {
+				in.expired[cred.UserID] = now
+			} else {
+				delete(in.expired, cred.UserID)
+			}
+			if cred.QuotaBytes > 0 && cred.UsedBytes >= cred.QuotaBytes {
+				in.quotaDenied[cred.UserID] = now
+			} else {
+				delete(in.quotaDenied, cred.UserID)
+			}
+		}
+	}
+	in.persistDenyListsLocked()
+}
+
+// RevokeUser immediately denies a user, persists denied.json, and kicks all active connections.
+func (in *Interceptor) RevokeUser(userID string) int {
+	in.mu.Lock()
+	in.denied[userID] = in.nowFn().Unix()
+	in.persistDenyListsLocked()
+	toClose := in.collectUserConnsLocked(userID)
+	in.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+	return len(toClose)
+}
+
+// SyncQuota applies a proxy.user.sync_quota update from Panel and kicks if exhausted or expired.
+func (in *Interceptor) SyncQuota(q wsproto.ProxyUserSyncQuotaPayload) int {
+	in.mu.Lock()
+	p := in.policies[q.UserID]
+	if p == nil {
+		p = &userPolicy{userID: q.UserID}
+		in.policies[q.UserID] = p
+	}
+	p.quotaBytes = q.QuotaBytes
+	p.usedBytes = q.UsedBytes
+	p.deviceLimit = q.DeviceLimit
+	p.expiresAt = q.ExpiresAt
+	if p.rateLimitBPS != q.RateLimitBPS {
+		p.rateLimitBPS = q.RateLimitBPS
+		p.limiter = newTokenBucket(q.RateLimitBPS)
+	}
+
+	now := in.nowFn().Unix()
+	shouldKick := false
+	if q.Exhausted || (q.QuotaBytes > 0 && q.UsedBytes >= q.QuotaBytes) {
+		in.quotaDenied[q.UserID] = now
+		shouldKick = true
+	} else {
+		delete(in.quotaDenied, q.UserID)
+	}
+	if q.ExpiresAt > 0 && q.ExpiresAt <= now {
+		in.expired[q.UserID] = now
+		shouldKick = true
+	} else {
+		delete(in.expired, q.UserID)
+	}
+	in.persistDenyListsLocked()
+
+	var toClose []*InterceptedConn
+	if shouldKick {
+		toClose = in.collectUserConnsLocked(q.UserID)
+	}
+	in.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+	return len(toClose)
+}
+
+// ClearUserIPs clears tracked online IPs for a user and terminates existing connections.
+func (in *Interceptor) ClearUserIPs(userID string) int {
+	in.mu.Lock()
+	delete(in.userIPSeen, userID)
+	delete(in.userIPRefs, userID)
+	toClose := in.collectUserConnsLocked(userID)
+	in.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+	return len(toClose)
+}
+
+// StartExpiryLoop kicks expired users every 1 second (Spec Section 2.7.C).
+func (in *Interceptor) StartExpiryLoop(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Second)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				in.KickExpiredNow()
+			}
+		}
+	}()
+}
+
+// KickExpiredNow checks all users for expiry, persists expired.json, and closes active connections.
+func (in *Interceptor) KickExpiredNow() int {
+	now := in.nowFn().Unix()
+	var toClose []*InterceptedConn
+
+	in.mu.Lock()
+	changed := false
+	for uid, p := range in.policies {
+		if p.expiresAt > 0 && p.expiresAt <= now {
+			if _, already := in.expired[uid]; !already {
+				in.expired[uid] = now
+				changed = true
+			}
+			toClose = append(toClose, in.collectUserConnsLocked(uid)...)
+		}
+	}
+	if changed {
+		in.persistDenyListsLocked()
+	}
+	in.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+	return len(toClose)
+}
+
+// InterceptConn validates access (deny lists, expiry, quota, concurrent public IP device_limit)
+// and wraps conn with single-layer rate limiting + atomic byte accounting.
+func (in *Interceptor) InterceptConn(raw net.Conn, meta ConnMeta) (*InterceptedConn, error) {
+	pubIP := filterPublicIP(meta.ClientIP)
+	if pubIP == "" && raw != nil && raw.RemoteAddr() != nil {
+		host, _, err := net.SplitHostPort(raw.RemoteAddr().String())
+		if err == nil {
+			pubIP = filterPublicIP(host)
+		}
+	}
+
+	now := in.nowFn().Unix()
+	in.mu.Lock()
+	if _, denied := in.denied[meta.UserID]; denied {
+		in.mu.Unlock()
+		return nil, ErrUserDenied
+	}
+	if _, exp := in.expired[meta.UserID]; exp {
+		in.mu.Unlock()
+		return nil, ErrUserExpired
+	}
+	if _, qd := in.quotaDenied[meta.UserID]; qd {
+		in.mu.Unlock()
+		return nil, ErrUserQuotaExceeded
+	}
+
+	p := in.policies[meta.UserID]
+	var limiter *tokenBucket
+	if p != nil {
+		if p.expiresAt > 0 && p.expiresAt <= now {
+			in.expired[meta.UserID] = now
+			in.persistDenyListsLocked()
+			in.mu.Unlock()
+			return nil, ErrUserExpired
+		}
+		if p.quotaBytes > 0 && p.usedBytes >= p.quotaBytes {
+			in.quotaDenied[meta.UserID] = now
+			in.persistDenyListsLocked()
+			in.mu.Unlock()
+			return nil, ErrUserQuotaExceeded
+		}
+		if p.deviceLimit > 0 && pubIP != "" {
+			refs := in.userIPRefs[meta.UserID]
+			if refs != nil {
+				if _, alreadyActive := refs[pubIP]; !alreadyActive && len(refs) >= p.deviceLimit {
+					in.mu.Unlock()
+					return nil, ErrDeviceLimitReached
+				}
+			}
+		}
+		limiter = p.limiter
+	}
+
+	rootDomain := ""
+	if in.statsOn.Load() && meta.TargetDomain != "" {
+		rootDomain = NormalizeRootDomain(meta.TargetDomain)
+	}
+
+	ic := &InterceptedConn{
+		Conn:       raw,
+		in:         in,
+		meta:       meta,
+		pubIP:      pubIP,
+		rootDomain: rootDomain,
+		limiter:    limiter,
+		lastFlush:  atomic.Int64{},
+	}
+	ic.lastFlush.Store(now)
+
+	in.activeConns[ic] = activeConnEntry{conn: ic, userID: meta.UserID, ip: pubIP}
+	if pubIP != "" {
+		if in.userIPRefs[meta.UserID] == nil {
+			in.userIPRefs[meta.UserID] = make(map[string]int)
+		}
+		in.userIPRefs[meta.UserID][pubIP]++
+		if in.userIPSeen[meta.UserID] == nil {
+			in.userIPSeen[meta.UserID] = make(map[string]int64)
+		}
+		in.userIPSeen[meta.UserID][pubIP] = now
+	}
+	in.mu.Unlock()
+
+	return ic, nil
+}
+
+// FlushUsageBatch drains accumulated deltas, computes Top-30 root domains, and returns
+// a UsageMetricsPayload with a unique batch_id ready for metrics.usage reporting.
+func (in *Interceptor) FlushUsageBatch() wsproto.UsageMetricsPayload {
+	// First flush any pending bytes on currently open connections.
+	in.mu.RLock()
+	openConns := make([]*InterceptedConn, 0, len(in.activeConns))
+	for c := range in.activeConns {
+		openConns = append(openConns, c)
+	}
+	in.mu.RUnlock()
+	for _, c := range openConns {
+		c.Flush()
+	}
+
+	now := in.nowFn().Unix()
+	in.statsMu.Lock()
+	winFrom := in.windowFrom
+	in.windowFrom = now
+	uDeltas := in.usageDeltas
+	dDeltas := in.domainDeltas
+	in.usageDeltas = make(map[usageKey]*byteCounter)
+	in.domainDeltas = make(map[domainKey]*byteCounter)
+	in.statsMu.Unlock()
+
+	records := make([]wsproto.UsageDeltaRecord, 0, len(uDeltas))
+	for k, v := range uDeltas {
+		if v.up == 0 && v.down == 0 {
+			continue
+		}
+		records = append(records, wsproto.UsageDeltaRecord{
+			UserID:           k.userID,
+			InboundID:        k.inboundID,
+			VirtualInboundID: k.virtualInboundID,
+			UploadBytes:      v.up,
+			DownloadBytes:    v.down,
+		})
+	}
+
+	domains := make([]wsproto.DomainUsageEntry, 0, len(dDeltas))
+	for k, v := range dDeltas {
+		if v.up == 0 && v.down == 0 {
+			continue
+		}
+		domains = append(domains, wsproto.DomainUsageEntry{
+			UserID:           k.userID,
+			InboundID:        k.inboundID,
+			VirtualInboundID: k.virtualInboundID,
+			RootDomain:       k.rootDomain,
+			UploadBytes:      v.up,
+			DownloadBytes:    v.down,
+		})
+	}
+	sort.Slice(domains, func(i, j int) bool {
+		ti := domains[i].UploadBytes + domains[i].DownloadBytes
+		tj := domains[j].UploadBytes + domains[j].DownloadBytes
+		if ti != tj {
+			return ti > tj
+		}
+		return domains[i].RootDomain < domains[j].RootDomain
+	})
+	if len(domains) > TopDomainsLimit {
+		domains = domains[:TopDomainsLimit]
+	}
+
+	// Collect active public IPs (refresh timestamps for currently connected IPs).
+	in.mu.Lock()
+	var onlineIPs []wsproto.UserOnlineIP
+	for uid, refs := range in.userIPRefs {
+		for ip, count := range refs {
+			if count > 0 {
+				if in.userIPSeen[uid] == nil {
+					in.userIPSeen[uid] = make(map[string]int64)
+				}
+				in.userIPSeen[uid][ip] = now
+			}
+		}
+	}
+	for uid, seenMap := range in.userIPSeen {
+		for ip, ts := range seenMap {
+			if now-ts > 45 {
+				delete(seenMap, ip)
+				continue
+			}
+			onlineIPs = append(onlineIPs, wsproto.UserOnlineIP{
+				UserID: uid,
+				IP:     ip,
+				SeenAt: ts,
+			})
+		}
+		if len(seenMap) == 0 {
+			delete(in.userIPSeen, uid)
+		}
+	}
+	in.mu.Unlock()
+
+	return wsproto.UsageMetricsPayload{
+		BatchID:    uuid.NewString(),
+		WindowFrom: winFrom,
+		WindowTo:   now,
+		Records:    records,
+		TopDomains: domains,
+		OnlineIPs:  onlineIPs,
+	}
+}
+
+// recordFlush adds flushed up/down bytes into the delta ledger and enforces live quota.
+func (in *Interceptor) recordFlush(meta ConnMeta, rootDomain string, up, down int64) (quotaExceeded bool) {
+	if up <= 0 && down <= 0 {
+		return false
+	}
+
+	// Always account user quota & usage delta.
+	in.statsMu.Lock()
+	uk := usageKey{
+		userID:           meta.UserID,
+		inboundID:        meta.InboundID,
+		virtualInboundID: meta.VirtualInboundID,
+	}
+	uc := in.usageDeltas[uk]
+	if uc == nil {
+		uc = &byteCounter{}
+		in.usageDeltas[uk] = uc
+	}
+	uc.up += up
+	uc.down += down
+
+	if in.statsOn.Load() && rootDomain != "" {
+		dk := domainKey{
+			userID:           meta.UserID,
+			inboundID:        meta.InboundID,
+			virtualInboundID: meta.VirtualInboundID,
+			rootDomain:       rootDomain,
+		}
+		if dc, ok := in.domainDeltas[dk]; ok {
+			dc.up += up
+			dc.down += down
+		} else if len(in.domainDeltas) < MaxDomainKeys {
+			in.domainDeltas[dk] = &byteCounter{up: up, down: down}
+		}
+	}
+	in.statsMu.Unlock()
+
+	// Update live quota counter and kick if newly exceeded.
+	in.mu.Lock()
+	p := in.policies[meta.UserID]
+	var toClose []*InterceptedConn
+	if p != nil {
+		p.usedBytes += up + down
+		if p.quotaBytes > 0 && p.usedBytes >= p.quotaBytes {
+			quotaExceeded = true
+			if _, already := in.quotaDenied[meta.UserID]; !already {
+				in.quotaDenied[meta.UserID] = in.nowFn().Unix()
+				in.persistDenyListsLocked()
+			}
+			toClose = in.collectUserConnsLocked(meta.UserID)
+		}
+	}
+	in.mu.Unlock()
+
+	for _, c := range toClose {
+		go func(conn *InterceptedConn) { _ = conn.Close() }(c)
+	}
+	return quotaExceeded
+}
+
+func (in *Interceptor) releaseConn(c *InterceptedConn) {
+	in.mu.Lock()
+	entry, ok := in.activeConns[c]
+	if ok {
+		delete(in.activeConns, c)
+		if entry.ip != "" {
+			if refs := in.userIPRefs[entry.userID]; refs != nil {
+				refs[entry.ip]--
+				if refs[entry.ip] <= 0 {
+					delete(refs, entry.ip)
+				}
+				if len(refs) == 0 {
+					delete(in.userIPRefs, entry.userID)
+				}
+			}
+		}
+	}
+	in.mu.Unlock()
+}
+
+func (in *Interceptor) collectUserConnsLocked(userID string) []*InterceptedConn {
+	var out []*InterceptedConn
+	for c, e := range in.activeConns {
+		if e.userID == userID {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (in *Interceptor) loadDenyLists() {
+	if in.layout == nil {
+		return
+	}
+	loadMapFile(in.layout.DeniedPath(), in.denied)
+	loadMapFile(in.layout.ExpiredPath(), in.expired)
+	loadMapFile(in.layout.QuotaDeniedPath(), in.quotaDenied)
+}
+
+func (in *Interceptor) persistDenyListsLocked() {
+	if in.layout == nil {
+		return
+	}
+	_ = saveMapFile(in.layout.DeniedPath(), in.denied)
+	_ = saveMapFile(in.layout.ExpiredPath(), in.expired)
+	_ = saveMapFile(in.layout.QuotaDeniedPath(), in.quotaDenied)
+}
+
+func loadMapFile(path string, dst map[string]int64) {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	_ = json.Unmarshal(raw, &dst)
+}
+
+func saveMapFile(path string, src map[string]int64) error {
+	data, err := json.MarshalIndent(src, "", "  ")
+	if err != nil {
+		return err
+	}
+	return agentrt.AtomicWriteFile(path, data, 0o600)
+}
+
+// filterPublicIP returns the canonical IP string if ip is a non-loopback, non-unspecified,
+// non-link-local, non-multicast address; otherwise returns "".
+func filterPublicIP(raw string) string {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+		return ""
+	}
+	return addr.String()
+}
+
+// InterceptedConn wraps a net.Conn with single-layer token-bucket rate limiting
+// and atomic byte accounting flushed every 64 KiB, every 2 seconds, or on Close().
+type InterceptedConn struct {
+	net.Conn
+	in         *Interceptor
+	meta       ConnMeta
+	pubIP      string
+	rootDomain string
+	limiter    *tokenBucket
+
+	upPending   atomic.Int64
+	downPending atomic.Int64
+	lastFlush   atomic.Int64
+	closed      atomic.Bool
+}
+
+func (c *InterceptedConn) Read(p []byte) (int, error) {
+	if c.Conn == nil {
+		return 0, fmt.Errorf("nil underlying conn")
+	}
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		if c.limiter != nil {
+			_ = c.limiter.Wait(context.Background(), n)
+		}
+		c.upPending.Add(int64(n))
+		c.maybeFlush()
+	}
+	return n, err
+}
+
+func (c *InterceptedConn) Write(p []byte) (int, error) {
+	if c.Conn == nil {
+		return 0, fmt.Errorf("nil underlying conn")
+	}
+	if c.limiter != nil && len(p) > 0 {
+		if err := c.limiter.Wait(context.Background(), len(p)); err != nil {
+			return 0, err
+		}
+	}
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.downPending.Add(int64(n))
+		c.maybeFlush()
+	}
+	return n, err
+}
+
+// Flush atomically transfers pending upload/download counters into the Interceptor ledger.
+func (c *InterceptedConn) Flush() {
+	up := c.upPending.Swap(0)
+	down := c.downPending.Swap(0)
+	c.lastFlush.Store(c.in.nowFn().Unix())
+	if up > 0 || down > 0 {
+		c.in.recordFlush(c.meta, c.rootDomain, up, down)
+	}
+}
+
+func (c *InterceptedConn) maybeFlush() {
+	total := c.upPending.Load() + c.downPending.Load()
+	now := c.in.nowFn().Unix()
+	last := c.lastFlush.Load()
+	if total >= FlushByteThreshold || (now-last) >= int64(FlushInterval.Seconds()) {
+		c.Flush()
+	}
+}
+
+func (c *InterceptedConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		c.Flush()
+		c.in.releaseConn(c)
+		if c.Conn != nil {
+			return c.Conn.Close()
+		}
+	}
+	return nil
+}

@@ -1,0 +1,36 @@
+# Git & VCS
+.git
+.gitignore
+
+# Go build artifacts & test outputs
+bin/
+*.exe
+*.out
+coverage.*
+
+# Local runtime data, SQLite DBs & secrets
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.key
+*.pem
+master.key
+
+# Node / Frontend build caches (rebuilt cleanly in web-builder stage)
+web/node_modules/
+web/dist/
+web/.vite/
+cf-pages/
+
+# Docs & editor files
+docs/
+README.md
+.DS_Store
+.idea/
+.vscode/
+*.swp

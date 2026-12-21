@@ -1,0 +1,24 @@
+services:
+  lite-panel:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lite-plus-next-panel:local
+    container_name: lite-plus-next-panel
+    restart: unless-stopped
+    ports:
+      - "28888:8080"
+    environment:
+      LITE_LISTEN_ADDR: "0.0.0.0:8080"
+      LITE_DATA_DIR: "/data"
+      LITE_STATIC_WEB_DIR: "/app/web"
+      LITE_RP_ID: "${LITE_RP_ID:-localhost}"
+      LITE_RP_ORIGINS: "${LITE_RP_ORIGINS:-http://localhost:28888,http://127.0.0.1:28888,http://localhost:8080}"
+      LITE_COOKIE_SECURE: "${LITE_COOKIE_SECURE:-false}"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - lite_plus_next_data:/data
+
+volumes:
+  lite_plus_next_data:
+    name: lite_plus_next_data

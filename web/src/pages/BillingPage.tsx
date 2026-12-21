@@ -24,6 +24,19 @@ import {
 type BillTab = 'preview' | 'calc';
 type CalMode = 'month' | 'day';
 
+interface LedgerDisplayRow {
+  id: string;
+  date: string;
+  serverUuid: string | null;
+  serverName: string;
+  type: BillingRecordItem['type'];
+  category: string;
+  note: string;
+  amountMicros: number;
+  currency: string;
+  status: 'paid' | 'upcoming';
+}
+
 const RECORD_TYPE_LABEL: Record<BillingRecordItem['type'], string> = {
   renewal: '周期续费',
   ip_change: '更换 IP',
@@ -31,8 +44,25 @@ const RECORD_TYPE_LABEL: Record<BillingRecordItem['type'], string> = {
   one_time: '一次性 / 其他',
 };
 
+const TYPE_BUCKET_META: ReadonlyArray<{
+  key: BillingRecordItem['type'];
+  label: string;
+  color: string;
+}> = [
+  { key: 'renewal', label: '续费', color: 'var(--primary)' },
+  { key: 'ip_change', label: '换 IP', color: '#f59e0b' },
+  { key: 'traffic_reset', label: '流量重置', color: '#10b981' },
+  { key: 'one_time', label: '一次性', color: '#8b5cf6' },
+];
+
 function makeMonthKey(year: number, month1To12: number): string {
   return `${year}-${String(month1To12).padStart(2, '0')}`;
+}
+
+function formatMoneyCompact(amountMicros: number, currency: DisplayCurrency): string {
+  const sym = currency === 'CNY' ? '¥' : '$';
+  const val = amountMicros / MICROS_PER_UNIT;
+  return val >= 100 ? `${sym}${Math.round(val)}` : `${sym}${val.toFixed(1)}`;
 }
 
 export function BillingPage() {
@@ -48,6 +78,7 @@ export function BillingPage() {
     month: now.getMonth() + 1,
     day: now.getDate(),
   });
+  const currentYm = makeMonthKey(now.getFullYear(), now.getMonth() + 1);
   const nextMonthTotal = now.getFullYear() * 12 + now.getMonth() + 1;
   const defaultCalcMonth = makeMonthKey(Math.floor(nextMonthTotal / 12), (nextMonthTotal % 12) + 1);
 
@@ -85,97 +116,276 @@ export function BillingPage() {
   );
   const usdToCny = fxRates['CNY'] ?? 7.25;
 
-  // Scope records for Tab 1
-  const scopePrefix = useMemo(() => {
-    if (calMode === 'day' && selectedDay) return selectedDay;
-    if (calMode === 'day') return makeMonthKey(calYear, calMonth);
-    if (selectedMonth !== null) return makeMonthKey(calYear, selectedMonth);
-    return `${calYear}-`;
-  }, [calMode, calYear, calMonth, selectedMonth, selectedDay]);
+  // Build upcoming renewal ledger items for `calYear` from real server expiry/cycle data
+  const upcomingYearRows = useMemo<LedgerDisplayRow[]>(() => {
+    const candidates = servers.map((s) => ({
+      uuid: s.uuid,
+      name: s.name,
+      price_micros: s.billing_price_micros,
+      currency: s.billing_currency || 'USD',
+      cycle_days: s.billing_cycle_days,
+      expired_at: s.billing_expired_at,
+      auto_renewal: s.auto_renewal,
+      traffic_limit_bytes: s.traffic_limit_bytes,
+    }));
+    const rows: LedgerDisplayRow[] = [];
+    for (let m = 1; m <= 12; m += 1) {
+      const ym = makeMonthKey(calYear, m);
+      if (ym < currentYm) continue;
+      const projected = projectRenewalsForMonth(candidates, ym, todayYmd, fxRates);
+      for (const item of projected) {
+        for (const dueDate of item.due_dates) {
+          if (dueDate < todayYmd) continue;
+          rows.push({
+            id: `up-${item.server_uuid}-${dueDate}`,
+            date: dueDate,
+            serverUuid: item.server_uuid,
+            serverName: item.server_name,
+            type: 'renewal',
+            category: '计划续费',
+            note: item.auto_renewal ? '自动续费计划' : '到期需手动确认',
+            amountMicros: item.unit_price_micros,
+            currency: item.currency,
+            status: 'upcoming',
+          });
+        }
+      }
+    }
+    return rows;
+  }, [servers, calYear, currentYm, todayYmd, fxRates]);
 
-  const scopedRecords = useMemo(() => {
-    return records.filter((r) => {
-      if (!r.paid_date.startsWith(scopePrefix)) return false;
-      if (typeFilter !== 'all' && r.type !== typeFilter) return false;
-      if (serverFilter !== 'all' && r.server_uuid !== serverFilter) return false;
-      return true;
-    });
-  }, [records, scopePrefix, typeFilter, serverFilter]);
-
-  const totalDisplayMicros = useMemo(
+  const paidRows = useMemo<LedgerDisplayRow[]>(
     () =>
-      scopedRecords.reduce(
-        (acc, r) => acc + convertMicros(r.amount_micros, r.currency, currency, fxRates),
-        0,
-      ),
-    [scopedRecords, currency, fxRates],
+      records.map((r) => ({
+        id: r.id,
+        date: r.paid_date,
+        serverUuid: r.server_uuid,
+        serverName: r.server_name || '通用费用',
+        type: r.type,
+        category: RECORD_TYPE_LABEL[r.type],
+        note: r.note,
+        amountMicros: r.amount_micros,
+        currency: r.currency,
+        status: 'paid',
+      })),
+    [records],
   );
 
-  const byTypeBreakdown = useMemo(() => {
-    const map: Record<BillingRecordItem['type'], number> = {
+  const combinedLedger = useMemo<LedgerDisplayRow[]>(
+    () => [...paidRows, ...upcomingYearRows],
+    [paidRows, upcomingYearRows],
+  );
+
+  // Calendar KPI scope prefix (Year in Month mode, Month in Day mode)
+  const activeMonthKey = makeMonthKey(calYear, calMonth);
+  const kpiScopePrefix = calMode === 'month' ? `${calYear}-` : `${activeMonthKey}-`;
+
+  const kpiPaidRows = useMemo(
+    () => paidRows.filter((r) => r.date.startsWith(kpiScopePrefix)),
+    [paidRows, kpiScopePrefix],
+  );
+  const kpiUpcomingRows = useMemo(
+    () => upcomingYearRows.filter((r) => r.date.startsWith(kpiScopePrefix)),
+    [upcomingYearRows, kpiScopePrefix],
+  );
+
+  const kpiPaidDisplayMicros = useMemo(
+    () =>
+      kpiPaidRows.reduce(
+        (sum, r) => sum + convertMicros(r.amountMicros, r.currency, currency, fxRates),
+        0,
+      ),
+    [kpiPaidRows, currency, fxRates],
+  );
+
+  const kpiPaidUsdMicros = useMemo(
+    () =>
+      kpiPaidRows.reduce(
+        (sum, r) => sum + convertMicros(r.amountMicros, r.currency, 'USD', fxRates),
+        0,
+      ),
+    [kpiPaidRows, fxRates],
+  );
+
+  const kpiUpcomingDisplayMicros = useMemo(
+    () =>
+      kpiUpcomingRows.reduce(
+        (sum, r) => sum + convertMicros(r.amountMicros, r.currency, currency, fxRates),
+        0,
+      ),
+    [kpiUpcomingRows, currency, fxRates],
+  );
+
+  const kpiExtraCount = useMemo(
+    () => kpiPaidRows.filter((r) => r.type !== 'renewal').length,
+    [kpiPaidRows],
+  );
+
+  const activePaidMonthsCount = useMemo(
+    () => new Set(kpiPaidRows.map((r) => r.date.slice(0, 7))).size,
+    [kpiPaidRows],
+  );
+
+  const dayCountInCal = daysInMonth(calYear, calMonth);
+  const avgDisplayMicros =
+    calMode === 'month'
+      ? activePaidMonthsCount > 0
+        ? Math.round(kpiPaidDisplayMicros / activePaidMonthsCount)
+        : 0
+      : Math.round(kpiPaidDisplayMicros / Math.max(1, dayCountInCal));
+
+  // Breakdown (Expense Type + Top 4 Servers) for KPI scope
+  const typeBreakdown = useMemo(() => {
+    const totals: Record<BillingRecordItem['type'], number> = {
       renewal: 0,
       ip_change: 0,
       traffic_reset: 0,
       one_time: 0,
     };
-    for (const r of scopedRecords) {
-      map[r.type] += convertMicros(r.amount_micros, r.currency, currency, fxRates);
+    for (const r of kpiPaidRows) {
+      totals[r.type] += convertMicros(r.amountMicros, r.currency, currency, fxRates);
     }
-    return map;
-  }, [scopedRecords, currency, fxRates]);
+    return TYPE_BUCKET_META.map((meta) => ({
+      ...meta,
+      micros: totals[meta.key],
+    })).filter((b) => b.micros > 0);
+  }, [kpiPaidRows, currency, fxRates]);
 
-  const serverRanking = useMemo(() => {
+  const topServersBreakdown = useMemo(() => {
     const map = new Map<string, number>();
-    for (const r of scopedRecords) {
-      const label = r.server_name || '通用 / 未关联节点';
-      const amt = convertMicros(r.amount_micros, r.currency, currency, fxRates);
-      map.set(label, (map.get(label) ?? 0) + amt);
+    for (const r of kpiPaidRows) {
+      const amt = convertMicros(r.amountMicros, r.currency, currency, fxRates);
+      map.set(r.serverName, (map.get(r.serverName) ?? 0) + amt);
     }
-    return [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
-  }, [scopedRecords, currency, fxRates]);
+    return [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+  }, [kpiPaidRows, currency, fxRates]);
+
+  const maxServerSpend = topServersBreakdown[0]?.[1] ?? 1;
 
   // Month-view 12-month totals for `calYear`
   const monthlyTotals = useMemo(() => {
     return Array.from({ length: 12 }, (_, idx) => {
       const m = idx + 1;
       const key = makeMonthKey(calYear, m);
-      const list = records.filter((r) => r.paid_date.startsWith(key));
-      const micros = list.reduce(
-        (s, r) => s + convertMicros(r.amount_micros, r.currency, currency, fxRates),
+      const prefix = `${key}-`;
+      const mPaid = paidRows.filter((r) => r.date.startsWith(prefix));
+      const mUp = upcomingYearRows.filter((r) => r.date.startsWith(prefix));
+      const micros = mPaid.reduce(
+        (s, r) => s + convertMicros(r.amountMicros, r.currency, currency, fxRates),
         0,
       );
-      return { month: m, key, count: list.length, micros };
+      return { month: m, key, paidCount: mPaid.length, upCount: mUp.length, micros };
     });
-  }, [records, calYear, currency, fxRates]);
+  }, [paidRows, upcomingYearRows, calYear, currency, fxRates]);
 
   const maxMonthlyMicros = Math.max(1, ...monthlyTotals.map((m) => m.micros));
 
   // Day-view data for `calYear-calMonth`
-  const activeMonthKey = makeMonthKey(calYear, calMonth);
-  const dayCountInCal = daysInMonth(calYear, calMonth);
   const firstMonOffset = (new Date(Date.UTC(calYear, calMonth - 1, 1)).getUTCDay() + 6) % 7;
 
   const dayTotals = useMemo(() => {
     const map = new Map<string, { paidMicros: number; paidCount: number; dueCount: number }>();
-    for (const r of records) {
-      if (!r.paid_date.startsWith(activeMonthKey)) continue;
-      const cur = map.get(r.paid_date) ?? { paidMicros: 0, paidCount: 0, dueCount: 0 };
-      cur.paidMicros += convertMicros(r.amount_micros, r.currency, currency, fxRates);
+    for (const r of paidRows) {
+      if (!r.date.startsWith(`${activeMonthKey}-`)) continue;
+      const cur = map.get(r.date) ?? { paidMicros: 0, paidCount: 0, dueCount: 0 };
+      cur.paidMicros += convertMicros(r.amountMicros, r.currency, currency, fxRates);
       cur.paidCount += 1;
-      map.set(r.paid_date, cur);
+      map.set(r.date, cur);
     }
-    for (const s of servers) {
-      if (!s.billing_expired_at) continue;
-      const d = s.billing_expired_at.slice(0, 10);
-      if (!d.startsWith(activeMonthKey)) continue;
-      const cur = map.get(d) ?? { paidMicros: 0, paidCount: 0, dueCount: 0 };
+    for (const r of upcomingYearRows) {
+      if (!r.date.startsWith(`${activeMonthKey}-`)) continue;
+      const cur = map.get(r.date) ?? { paidMicros: 0, paidCount: 0, dueCount: 0 };
       cur.dueCount += 1;
-      map.set(d, cur);
+      map.set(r.date, cur);
     }
     return map;
-  }, [records, servers, activeMonthKey, currency, fxRates]);
+  }, [paidRows, upcomingYearRows, activeMonthKey, currency, fxRates]);
 
-  // Tab 2: Next-Month Renewal Calculator (integer micros + end-of-month clamping)
+  // Bottom list scope & filtering
+  const listScopeInfo = useMemo(() => {
+    if (calMode === 'month') {
+      if (selectedMonth !== null) {
+        return {
+          exactDate: false,
+          prefix: `${makeMonthKey(calYear, selectedMonth)}-`,
+          label: `${calYear}年${selectedMonth}月`,
+          showReset: true,
+          resetLabel: '查看全年',
+          showDrill: true,
+        };
+      }
+      return {
+        exactDate: false,
+        prefix: `${calYear}-`,
+        label: `${calYear}全年`,
+        showReset: false,
+        resetLabel: '查看全年',
+        showDrill: false,
+      };
+    }
+    if (selectedDay) {
+      return {
+        exactDate: true,
+        prefix: selectedDay,
+        label: selectedDay,
+        showReset: true,
+        resetLabel: '查看整月',
+        showDrill: false,
+      };
+    }
+    return {
+      exactDate: false,
+      prefix: `${activeMonthKey}-`,
+      label: `${calYear}年${calMonth}月`,
+      showReset: false,
+      resetLabel: '查看整月',
+      showDrill: false,
+    };
+  }, [calMode, calYear, calMonth, activeMonthKey, selectedMonth, selectedDay]);
+
+  const filteredListRows = useMemo(() => {
+    return combinedLedger
+      .filter((r) => {
+        const matchesDate = listScopeInfo.exactDate
+          ? r.date === listScopeInfo.prefix
+          : r.date.startsWith(listScopeInfo.prefix);
+        if (!matchesDate) return false;
+        if (typeFilter === 'upcoming') {
+          if (r.status !== 'upcoming') return false;
+        } else if (typeFilter === 'renewal') {
+          if (r.type !== 'renewal' || r.status !== 'paid') return false;
+        } else if (typeFilter !== 'all') {
+          if (r.type !== typeFilter) return false;
+        }
+        if (serverFilter !== 'all' && r.serverUuid !== serverFilter) return false;
+        return true;
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [combinedLedger, listScopeInfo, typeFilter, serverFilter]);
+
+  const filteredPaidDisplayMicros = useMemo(
+    () =>
+      filteredListRows
+        .filter((r) => r.status === 'paid')
+        .reduce((s, r) => s + convertMicros(r.amountMicros, r.currency, currency, fxRates), 0),
+    [filteredListRows, currency, fxRates],
+  );
+  const filteredPaidUsdMicros = useMemo(
+    () =>
+      filteredListRows
+        .filter((r) => r.status === 'paid')
+        .reduce((s, r) => s + convertMicros(r.amountMicros, r.currency, 'USD', fxRates), 0),
+    [filteredListRows, fxRates],
+  );
+  const filteredUpcomingDisplayMicros = useMemo(
+    () =>
+      filteredListRows
+        .filter((r) => r.status === 'upcoming')
+        .reduce((s, r) => s + convertMicros(r.amountMicros, r.currency, currency, fxRates), 0),
+    [filteredListRows, currency, fxRates],
+  );
+
+  // Tab 2: Next-Month Renewal Calculator
   const calcMonthOptions = useMemo(() => {
     const base = now.getFullYear() * 12 + now.getMonth();
     return Array.from({ length: 12 }, (_, idx) => {
@@ -275,13 +485,13 @@ export function BillingPage() {
                 </button>
               ))}
             </div>
-            <span className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] tabular-nums">
+            <span className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] whitespace-nowrap tabular-nums">
               1 USD = {usdToCny.toFixed(2)} CNY
             </span>
             <button
               type="button"
               onClick={() => setAddOpen(true)}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition whitespace-nowrap"
             >
               + 新增消费记录
             </button>
@@ -301,88 +511,156 @@ export function BillingPage() {
       {/* TAB 1: Expense Preview */}
       {tab === 'preview' && (
         <div className="space-y-3.5">
-          {/* Top Row: Left 5-col Unified Summary Card | Right 7-col Month/Day Calendar */}
+          {/* Top Row: Left 5-col Unified Summary Card | Right 7-col Interactive Calendar */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-stretch">
             <div className="md:col-span-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] p-4 flex flex-col justify-between gap-3.5">
+              {/* Hero Spend Header */}
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="text-[var(--muted-foreground)]">{scopePrefix.replace(/-$/, '年')} 实付消费总额</div>
+                  <div className="text-xs text-[var(--muted-foreground)]">
+                    {calMode === 'month'
+                      ? `${calYear}年 实付消费总额`
+                      : `${calYear}年${calMonth}月 实付消费`}
+                  </div>
                   <div className="mt-1 text-3xl font-bold tracking-tight tabular-nums text-[var(--primary)] leading-none">
-                    {formatMicros(totalDisplayMicros, currency)}
+                    {formatMicros(kpiPaidDisplayMicros, currency)}
                   </div>
                 </div>
-                <Pill variant="muted">{scopedRecords.length} 笔实付</Pill>
+                <span className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--card-border)] text-[11px] text-[var(--muted-foreground)] tabular-nums whitespace-nowrap">
+                  原币种 {formatMicros(kpiPaidUsdMicros, 'USD')}
+                </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[var(--content)] border border-[var(--card-border)] tabular-nums">
-                <div>
+              {/* 3-Column Compact Metric Strip */}
+              <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[var(--content)] border border-[var(--card-border)]">
+                <div className="px-1">
                   <div className="text-[11px] text-[var(--muted-foreground)]">周期入账</div>
-                  <div className="mt-0.5 text-sm font-bold">{scopedRecords.length} 笔</div>
+                  <div className="mt-0.5 text-sm font-bold tabular-nums">{kpiPaidRows.length} 笔</div>
+                  <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)] truncate">
+                    续费 {kpiPaidRows.length - kpiExtraCount} · 附加 {kpiExtraCount}
+                  </div>
                 </div>
                 <div className="px-2 border-x border-[var(--card-border)]">
-                  <div className="text-[11px] text-[var(--muted-foreground)]">周期续费</div>
-                  <div className="mt-0.5 text-sm font-bold">
-                    {formatMicros(byTypeBreakdown.renewal, currency)}
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    {calMode === 'month' ? '月均消费' : '当月日均'}
+                  </div>
+                  <div className="mt-0.5 text-sm font-bold tabular-nums">
+                    {formatMicros(avgDisplayMicros, currency)}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)] truncate">
+                    {calMode === 'month'
+                      ? activePaidMonthsCount > 0
+                        ? `${activePaidMonthsCount} 个消费月`
+                        : '暂无消费'
+                      : `按 ${dayCountInCal} 天折算`}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">附加费用</div>
-                  <div className="mt-0.5 text-sm font-bold text-[var(--warning)]">
-                    {formatMicros(
-                      byTypeBreakdown.ip_change +
-                        byTypeBreakdown.traffic_reset +
-                        byTypeBreakdown.one_time,
-                      currency,
-                    )}
+                <div className="px-1">
+                  <div className="text-[11px] text-[var(--muted-foreground)]">周期待续</div>
+                  <div
+                    className={`mt-0.5 text-sm font-bold tabular-nums ${
+                      kpiUpcomingDisplayMicros > 0
+                        ? 'text-[var(--warning)]'
+                        : 'text-[var(--muted-foreground)]'
+                    }`}
+                  >
+                    {formatMicros(kpiUpcomingDisplayMicros, currency)}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)] truncate">
+                    {kpiUpcomingRows.length > 0 ? `${kpiUpcomingRows.length} 笔待续费` : '无待续条目'}
                   </div>
                 </div>
               </div>
 
-              {/* Type Breakdown + Server Ranking */}
+              {/* Dynamic Expense Breakdown (By Type + Top Servers) */}
               <div className="space-y-3 pt-1 border-t border-[var(--card-border)]">
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-[var(--muted-foreground)]">
-                    费用类型构成
+                {kpiPaidRows.length === 0 ? (
+                  <div className="py-6 text-center text-[11px] text-[var(--muted-foreground)]">
+                    当前周期暂无实付消费构成数据
                   </div>
-                  {(['renewal', 'ip_change', 'traffic_reset', 'one_time'] as const).map((t) => {
-                    const amt = byTypeBreakdown[t];
-                    const pct = totalDisplayMicros > 0 ? Math.round((amt / totalDisplayMicros) * 100) : 0;
-                    return (
-                      <div key={t} className="space-y-0.5">
-                        <div className="flex justify-between text-[11px] tabular-nums">
-                          <span>{RECORD_TYPE_LABEL[t]}</span>
-                          <span>
-                            {formatMicros(amt, currency)} ({pct}%)
-                          </span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-[var(--content)] overflow-hidden">
-                          <div className="h-full bg-[var(--primary)]" style={{ width: `${pct}%` }} />
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-medium text-[var(--muted-foreground)]">费用类型构成</span>
+                        <div className="flex flex-wrap items-center gap-2.5 text-[10px] text-[var(--muted-foreground)] tabular-nums">
+                          {typeBreakdown.map((b) => (
+                            <span key={b.key} className="inline-flex items-center gap-1">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full"
+                                style={{ background: b.color }}
+                              />
+                              {b.label}{' '}
+                              {kpiPaidDisplayMicros > 0
+                                ? Math.round((b.micros / kpiPaidDisplayMicros) * 100)
+                                : 0}
+                              %
+                            </span>
+                          ))}
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-
-                {serverRanking.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-semibold text-[var(--muted-foreground)]">
-                      服务器支出排行
+                      <div className="h-2 rounded-full bg-[var(--content)] overflow-hidden flex gap-0.5">
+                        {typeBreakdown.map((b) => (
+                          <div
+                            key={b.key}
+                            style={{
+                              width: `${Math.max(
+                                4,
+                                kpiPaidDisplayMicros > 0
+                                  ? (b.micros / kpiPaidDisplayMicros) * 100
+                                  : 0,
+                              )}%`,
+                              background: b.color,
+                            }}
+                            title={`${b.label}: ${formatMicros(b.micros, currency)}`}
+                          />
+                        ))}
+                      </div>
                     </div>
-                    {serverRanking.map(([name, amt]) => (
-                      <div key={name} className="flex justify-between text-[11px] tabular-nums">
-                        <span className="truncate">{name}</span>
-                        <span className="font-mono font-semibold">{formatMicros(amt, currency)}</span>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                        <span className="font-medium">服务器支出排行</span>
+                        <span className="text-[10px]">按实付折算</span>
                       </div>
-                    ))}
-                  </div>
+                      <div className="space-y-1.5">
+                        {topServersBreakdown.map(([srvName, amt]) => {
+                          const sharePct =
+                            kpiPaidDisplayMicros > 0
+                              ? Math.round((amt / kpiPaidDisplayMicros) * 100)
+                              : 0;
+                          const relPct = Math.max(8, Math.round((amt / maxServerSpend) * 100));
+                          return (
+                            <div key={srvName} className="space-y-0.5">
+                              <div className="flex items-center justify-between text-[11px] gap-2">
+                                <span className="truncate">{srvName}</span>
+                                <span className="tabular-nums font-medium shrink-0">
+                                  {formatMicros(amt, currency)}{' '}
+                                  <span className="text-[10px] font-normal text-[var(--muted-foreground)]">
+                                    ({sharePct}%)
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-[var(--content)] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[var(--primary)]/75"
+                                  style={{ width: `${relPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
                 )}
               </div>
             </div>
 
-            {/* Right 7 Cols: Month / Day Switchable Calendar */}
+            {/* Right 7 Cols: Soft Light-Gray Interactive Calendar (Month / Day Switchable) */}
             <div className="md:col-span-7 rounded-xl bg-[var(--card)] border border-[var(--card-border)] p-4 flex flex-col justify-between">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -396,12 +674,13 @@ export function BillingPage() {
                         setSelectedDay(null);
                       }
                     }}
-                    className="w-7 h-7 rounded-lg border border-[var(--border)] flex items-center justify-center"
+                    className="w-7 h-7 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] flex items-center justify-center text-sm"
+                    title="上一周期"
                   >
                     ‹
                   </button>
                   <span className="font-semibold tabular-nums min-w-[84px] text-center">
-                    {calMode === 'month' ? `${calYear}年` : `${calYear}年${String(calMonth).padStart(2, '0')}月`}
+                    {calMode === 'month' ? `${calYear}年` : `${calYear}年${calMonth}月`}
                   </span>
                   <button
                     type="button"
@@ -416,7 +695,8 @@ export function BillingPage() {
                         setSelectedDay(null);
                       }
                     }}
-                    className="w-7 h-7 rounded-lg border border-[var(--border)] flex items-center justify-center"
+                    className="w-7 h-7 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] flex items-center justify-center text-sm"
+                    title="下一周期"
                   >
                     ›
                   </button>
@@ -428,7 +708,7 @@ export function BillingPage() {
                       setSelectedMonth(null);
                       setSelectedDay(null);
                     }}
-                    className="ml-1 px-2 py-1 rounded-md border border-[var(--border)] text-[11px]"
+                    className="ml-1 px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                   >
                     回到当前
                   </button>
@@ -444,18 +724,23 @@ export function BillingPage() {
                     className={`px-2.5 py-1 rounded-md ${
                       calMode === 'month'
                         ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                        : 'text-[var(--muted-foreground)]'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                     }`}
                   >
                     月视图
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCalMode('day')}
+                    onClick={() => {
+                      if (selectedMonth !== null) {
+                        setCalMonth(selectedMonth);
+                      }
+                      setCalMode('day');
+                    }}
                     className={`px-2.5 py-1 rounded-md ${
                       calMode === 'day'
                         ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                        : 'text-[var(--muted-foreground)]'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                     }`}
                   >
                     日视图
@@ -467,78 +752,127 @@ export function BillingPage() {
                 {calMode === 'month' ? (
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                     {monthlyTotals.map((m) => {
-                      const active = selectedMonth === m.month;
-                      const pct = Math.round((m.micros / maxMonthlyMicros) * 100);
+                      const isSelected = selectedMonth === m.month;
+                      const isCurrent = m.key === currentYm;
+                      const barW =
+                        m.micros > 0
+                          ? Math.max(12, Math.round((m.micros / maxMonthlyMicros) * 100))
+                          : 0;
                       return (
                         <button
                           key={m.key}
                           type="button"
-                          onClick={() => setSelectedMonth(active ? null : m.month)}
+                          onClick={() => setSelectedMonth(isSelected ? null : m.month)}
                           onDoubleClick={() => {
                             setCalMonth(m.month);
+                            setSelectedMonth(m.month);
                             setCalMode('day');
                             setSelectedDay(null);
                           }}
-                          className={`p-2.5 rounded-xl border text-left transition space-y-1.5 ${
-                            active
-                              ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
-                              : 'border-[var(--card-border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                          className={`text-left p-2.5 rounded-xl border transition flex flex-col justify-between min-h-[76px] ${
+                            isSelected
+                              ? 'border-[var(--primary)] bg-[var(--primary-soft)] ring-1 ring-[var(--primary)]/25'
+                              : 'border-transparent bg-[var(--content)]/75 hover:bg-[var(--content)] hover:border-[var(--border)]'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold">{m.month}月</span>
-                            <span className="text-[10px] text-[var(--muted-foreground)]">{m.count}笔</span>
+                          <div className="flex items-center justify-between gap-1">
+                            <span
+                              className={`text-xs font-semibold ${
+                                isSelected ? 'text-[var(--primary)]' : ''
+                              }`}
+                            >
+                              {m.month}月
+                            </span>
+                            {isCurrent && (
+                              <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] leading-none">
+                                本月
+                              </span>
+                            )}
                           </div>
-                          <div className="font-mono font-bold tabular-nums text-[12px]">
-                            {formatMicros(m.micros, currency)}
-                          </div>
-                          <div className="h-1 rounded-full bg-[var(--border)] overflow-hidden">
-                            <div className="h-full bg-[var(--success)]" style={{ width: `${pct}%` }} />
+                          <div className="mt-1.5">
+                            <div
+                              className={`text-xs tabular-nums ${
+                                m.micros > 0
+                                  ? 'font-bold'
+                                  : 'text-[var(--muted-foreground)] font-normal'
+                              }`}
+                            >
+                              {m.micros > 0 ? formatMicros(m.micros, currency) : '—'}
+                            </div>
+                            <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--muted-foreground)]">
+                              <span>{m.paidCount > 0 ? `${m.paidCount} 笔` : '无消费'}</span>
+                              <span className="inline-flex items-center gap-1">
+                                {m.upCount > 0 && (
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full bg-[var(--warning)]"
+                                    title={`待续费 ${m.upCount} 笔`}
+                                  />
+                                )}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 h-1 rounded-full bg-[var(--border)]/80 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  isSelected ? 'bg-[var(--primary)]' : 'bg-[var(--success)]'
+                                }`}
+                                style={{ width: `${barW}%` }}
+                              />
+                            </div>
                           </div>
                         </button>
                       );
                     })}
                   </div>
                 ) : (
-                  <div className="space-y-1">
-                    <div className="grid grid-cols-7 gap-1 text-center text-[10px] text-[var(--muted-foreground)]">
+                  <div>
+                    <div className="grid grid-cols-7 text-center text-[11px] text-[var(--muted-foreground)] pb-1.5">
                       {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
-                        <div key={w}>{w}</div>
+                        <span key={w}>{w}</span>
                       ))}
                     </div>
                     <div className="grid grid-cols-7 gap-1">
                       {Array.from({ length: firstMonOffset }).map((_, i) => (
-                        <div key={`b-${i}`} className="h-12" />
+                        <div key={`b-${i}`} className="min-h-[54px]" />
                       ))}
                       {Array.from({ length: dayCountInCal }).map((_, i) => {
                         const d = i + 1;
                         const ymd = `${activeMonthKey}-${String(d).padStart(2, '0')}`;
                         const info = dayTotals.get(ymd);
-                        const active = selectedDay === ymd;
+                        const isSel = selectedDay === ymd;
+                        const isToday = ymd === todayYmd;
+                        const hasAny = Boolean(info && (info.paidCount > 0 || info.dueCount > 0));
                         return (
                           <button
                             key={ymd}
                             type="button"
-                            onClick={() => setSelectedDay(active ? null : ymd)}
-                            className={`h-12 p-1 rounded-lg border text-left flex flex-col justify-between transition ${
-                              active
+                            onClick={() => setSelectedDay(isSel ? null : ymd)}
+                            className={`min-h-[54px] p-1 rounded-lg border transition flex flex-col items-center justify-start gap-0.5 ${
+                              isSel
                                 ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
-                                : 'border-[var(--card-border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                                : 'border-transparent hover:border-[var(--border)] hover:bg-[var(--content)]'
                             }`}
                           >
-                            <span className="text-[10px] tabular-nums">{d}</span>
-                            <div className="flex flex-wrap gap-0.5">
-                              {info && info.paidCount > 0 && (
-                                <span className="px-1 rounded text-[9px] pill-success">
-                                  {formatMicros(info.paidMicros, currency)}
-                                </span>
-                              )}
-                              {info && info.dueCount > 0 && (
-                                <span className="px-1 rounded text-[9px] pill-warning">
-                                  {info.dueCount}待续
-                                </span>
-                              )}
-                            </div>
+                            <span
+                              className={`w-6 h-6 rounded-full flex items-center justify-center text-xs tabular-nums ${
+                                isToday
+                                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold'
+                                  : hasAny
+                                    ? 'font-semibold'
+                                    : 'text-[var(--foreground)]'
+                              }`}
+                            >
+                              {d}
+                            </span>
+                            {info && info.paidCount > 0 && (
+                              <span className="text-[9px] px-1 rounded bg-[var(--success)]/12 text-[var(--success)] font-medium tabular-nums leading-tight">
+                                {formatMoneyCompact(info.paidMicros, currency)}
+                              </span>
+                            )}
+                            {info && info.dueCount > 0 && (
+                              <span className="text-[9px] px-1 rounded bg-[var(--warning)]/12 text-[var(--warning)] font-medium leading-tight">
+                                待续{info.dueCount > 1 ? info.dueCount : ''}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -560,48 +894,64 @@ export function BillingPage() {
                 </div>
                 <span>
                   {calMode === 'month'
-                    ? '单击月份筛选列表 · 双击进入该月日视图'
-                    : '单击日期筛选当日流水 · 再次点击恢复整月'}
+                    ? '点月份筛选明细 · 双击进入该月日视图'
+                    : '点日期筛选当日明细 · 再点恢复整月'}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Bottom Full-Width Records Table (Direct Delete, NO Red-Ink) */}
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
+          {/* Bottom Full-Width Row: Synchronized Historical Expense List */}
+          <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden flex flex-col">
             <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold">消费明细列表（实付账本 · 误录直接删除重算）</span>
-                <Pill variant="primary">{scopePrefix}</Pill>
-                {(selectedMonth !== null || selectedDay !== null) && (
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="text-xs font-semibold">消费明细列表</span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] pill-primary">
+                  {listScopeInfo.label}
+                </span>
+                {listScopeInfo.showReset && (
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedMonth(null);
                       setSelectedDay(null);
                     }}
-                    className="px-2 py-0.5 rounded border border-[var(--border)] text-[11px]"
+                    className="px-2 py-0.5 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                   >
-                    查看全年
+                    {listScopeInfo.resetLabel}
+                  </button>
+                )}
+                {listScopeInfo.showDrill && selectedMonth !== null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCalMonth(selectedMonth);
+                      setCalMode('day');
+                      setSelectedDay(null);
+                    }}
+                    className="px-2 py-0.5 rounded-md border border-[var(--primary)]/40 text-[var(--primary)] text-[11px] hover:bg-[var(--primary-soft)]"
+                  >
+                    切到该月日视图 →
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <select
                   value={typeFilter}
                   onChange={(e) => setTypeFilter(e.target.value)}
-                  className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                  className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)]"
                 >
                   <option value="all">全部类型</option>
                   <option value="renewal">周期续费</option>
                   <option value="ip_change">更换 IP</option>
                   <option value="traffic_reset">流量重置</option>
                   <option value="one_time">一次性 / 其他</option>
+                  <option value="upcoming">待续费</option>
                 </select>
                 <select
                   value={serverFilter}
                   onChange={(e) => setServerFilter(e.target.value)}
-                  className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)]"
+                  className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)]"
                 >
                   <option value="all">全部服务器</option>
                   {servers.map((s) => (
@@ -612,60 +962,129 @@ export function BillingPage() {
                 </select>
               </div>
             </div>
-            {scopedRecords.length === 0 ? (
-              <div className="p-8 text-center text-[var(--muted-foreground)]">当前筛选范围内暂无消费流水</div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[660px] tabular-nums">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-2.5 px-4 font-medium">付款日期</th>
-                      <th className="py-2.5 px-3 font-medium">服务器</th>
-                      <th className="py-2.5 px-3 font-medium">类型与备注</th>
-                      <th className="py-2.5 px-3 font-medium text-right">原币种金额</th>
-                      <th className="py-2.5 px-3 font-medium text-right">折算金额 ({currency})</th>
-                      <th className="py-2.5 px-4 font-medium text-right">操作</th>
+
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto scrollbar-thin">
+              <table className="w-full text-xs text-left border-collapse min-w-[660px]">
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th className="py-2.5 px-3.5 font-medium">消费日期</th>
+                    <th className="py-2.5 px-3 font-medium">服务器</th>
+                    <th className="py-2.5 px-3 font-medium">类型与备注</th>
+                    <th className="py-2.5 px-3 font-medium text-right">原币种</th>
+                    <th className="py-2.5 px-3 font-medium text-right">折算金额</th>
+                    <th className="py-2.5 px-3 font-medium text-right">状态</th>
+                    <th className="py-2.5 px-3.5 font-medium text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--card-border)]">
+                  {filteredListRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={7}
+                        className="py-10 text-center text-[var(--muted-foreground)]"
+                      >
+                        当前筛选范围内暂无消费记录 · 可点右上角「+ 新增消费记录」录入或点击日历查看其他日期
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--card-border)]">
-                    {scopedRecords.map((r) => (
-                      <tr key={r.id} className="hover:bg-[var(--content)]">
-                        <td className="py-2.5 px-4 font-mono">{r.paid_date}</td>
-                        <td className="py-2.5 px-3 font-medium">{r.server_name || '通用费用'}</td>
-                        <td className="py-2.5 px-3">
-                          <Pill variant={r.type === 'renewal' ? 'success' : 'warning'} className="mr-1.5">
-                            {RECORD_TYPE_LABEL[r.type]}
-                          </Pill>
-                          <span className="text-[var(--muted-foreground)]">{r.note}</span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono">
-                          {formatMicros(r.amount_micros, r.currency)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-semibold">
-                          {formatMicros(
-                            convertMicros(r.amount_micros, r.currency, currency, fxRates),
-                            currency,
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (window.confirm('确认直接删除该条实付流水？（删除后汇总即时重算）')) {
-                                deleteMutation.mutate(r.id);
-                              }
-                            }}
-                            className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                  ) : (
+                    filteredListRows.map((r) => {
+                      const isUp = r.status === 'upcoming';
+                      const typePillClass = r.type === 'renewal' ? 'pill-muted' : 'pill-primary';
+                      const converted = convertMicros(
+                        r.amountMicros,
+                        r.currency,
+                        currency,
+                        fxRates,
+                      );
+                      return (
+                        <tr key={r.id} className="hover:bg-[var(--content)]/60 transition">
+                          <td className="py-2.5 px-3.5 font-mono tabular-nums whitespace-nowrap text-[var(--muted-foreground)]">
+                            {r.date}
+                          </td>
+                          <td className="py-2.5 px-3 font-medium whitespace-nowrap">
+                            {r.serverName}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] ${typePillClass}`}>
+                                {r.category}
+                              </span>
+                              {r.note && (
+                                <span className="text-[11px] text-[var(--muted-foreground)]">
+                                  {r.note}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap text-[var(--muted-foreground)]">
+                            {formatMicros(r.amountMicros, r.currency)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-3 text-right tabular-nums font-semibold whitespace-nowrap ${
+                              isUp ? 'text-[var(--warning)]' : ''
+                            }`}
                           >
-                            删除
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                            {formatMicros(converted, currency)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {isUp ? (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] pill-warning">
+                                待续费
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] pill-success">
+                                ✓ 已入账
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                            {isUp ? (
+                              <span className="text-[11px] text-[var(--muted-foreground)]">—</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      '确认直接删除该条实付流水？（删除后汇总即时重算）',
+                                    )
+                                  ) {
+                                    deleteMutation.mutate(r.id);
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] hover:text-[var(--error)] text-[11px] transition"
+                                title="退款或误录时直接删除该记账"
+                              >
+                                删除
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--content)]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--muted-foreground)]">
+                共 <strong className="text-[var(--foreground)]">{filteredListRows.length}</strong>{' '}
+                条记录
+                {filteredUpcomingDisplayMicros > 0
+                  ? ` · 含待续费 ${formatMicros(filteredUpcomingDisplayMicros, currency)}`
+                  : ''}
+              </span>
+              <span className="font-semibold tabular-nums">
+                筛选实付小计：
+                <span className="text-[var(--primary)]">
+                  {formatMicros(filteredPaidDisplayMicros, currency)}
+                </span>{' '}
+                <span className="text-[11px] font-normal text-[var(--muted-foreground)]">
+                  ({formatMicros(filteredPaidUsdMicros, 'USD')})
+                </span>
+              </span>
+            </div>
           </div>
         </div>
       )}
@@ -673,7 +1092,7 @@ export function BillingPage() {
       {/* TAB 2: Next-Month Renewal Calculator */}
       {tab === 'calc' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[var(--muted-foreground)]">目标续费月：</span>
               {calcMonthOptions.slice(0, 3).map((m, idx) => (
@@ -724,58 +1143,63 @@ export function BillingPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 tabular-nums">
             <div className="p-4 rounded-xl soft-primary-box">
-              <div className="text-[var(--muted-foreground)]">勾选后应付总额</div>
+              <div className="text-xs text-[var(--muted-foreground)]">勾选后应付总额</div>
               <div className="mt-1.5 text-2xl font-bold text-[var(--primary)]">
                 {formatMicros(renewalTotals.payableMicros, currency)}
               </div>
-              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
                 {selectedUuids.size} 台勾选续费
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="text-[var(--muted-foreground)]">当月全量续费总额</div>
+              <div className="text-xs text-[var(--muted-foreground)]">当月全量续费总额</div>
               <div className="mt-1.5 text-2xl font-bold">
                 {formatMicros(renewalTotals.fullTotalMicros, currency)}
               </div>
-              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
                 共 {projectedItems.length} 台到期
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="text-[var(--muted-foreground)]">跳过不续费已节省</div>
+              <div className="text-xs text-[var(--muted-foreground)]">跳过不续费已节省</div>
               <div className="mt-1.5 text-2xl font-bold text-[var(--success)]">
                 {formatMicros(renewalTotals.savedMicros, currency)}
               </div>
-              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
                 已取消 {projectedItems.length - selectedUuids.size} 台
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="text-[var(--muted-foreground)]">原币种实付汇总（整数微元）</div>
-              <div className="mt-1.5 text-lg font-bold font-mono">
+              <div className="text-xs text-[var(--muted-foreground)]">原币种实付汇总</div>
+              <div className="mt-1.5 text-xl font-bold tabular-nums">
                 {Object.entries(renewalTotals.byOriginalCurrency)
                   .map(([cur, amt]) => formatMicros(amt, cur))
-                  .join(' + ') || '0.00'}
+                  .join(' + ') || '$0.00'}
               </div>
-              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">月末截断算法 · 零浮点漂移</div>
+              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
+                精确微元计算 · 零浮点漂移
+              </div>
             </div>
           </div>
 
           {projectedItems.length === 0 ? (
-            <EmptyState title={`${calcMonth} 暂无计划续费服务器`} description="可切换其他月份查看月末截断顺延结果" />
+            <EmptyState
+              title={`${calcMonth} 暂无计划续费服务器`}
+              description="可切换其他月份查看月末截断顺延结果"
+            />
           ) : (
             <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left border-collapse min-w-[740px] tabular-nums">
                   <thead>
                     <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-3 px-4 w-12">续费</th>
+                      <th className="py-3 px-4 w-10">续费</th>
                       <th className="py-3 px-4 font-medium">服务器</th>
                       <th className="py-3 px-4 font-medium">周期原价</th>
-                      <th className="py-3 px-4 font-medium">到期 / 顺延日 (月末截断)</th>
+                      <th className="py-3 px-4 font-medium">到期 / 顺延日</th>
                       <th className="py-3 px-4 font-medium">每 T 流量单价 (CNY)</th>
-                      <th className="py-3 px-4 font-medium">折算实付 ({currency})</th>
-                      <th className="py-3 px-4 font-medium">标识</th>
+                      <th className="py-3 px-4 font-medium">折算实付</th>
+                      <th className="py-3 px-4 font-medium">续费决策</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--card-border)]">
@@ -788,7 +1212,12 @@ export function BillingPage() {
                         fxRates,
                       );
                       return (
-                        <tr key={item.server_uuid} className="hover:bg-[var(--content)]">
+                        <tr
+                          key={item.server_uuid}
+                          className={`hover:bg-[var(--content)] transition ${
+                            checked ? '' : 'opacity-60'
+                          }`}
+                        >
                           <td className="py-3 px-4">
                             <input
                               type="checkbox"
@@ -804,7 +1233,7 @@ export function BillingPage() {
                               className="accent-[var(--primary)]"
                             />
                           </td>
-                          <td className="py-3 px-4 font-semibold">
+                          <td className="py-3 px-4 font-semibold whitespace-nowrap">
                             {item.server_name}
                             {item.renewal_count > 1 && (
                               <Pill variant="primary" className="ml-1.5">
@@ -812,19 +1241,28 @@ export function BillingPage() {
                               </Pill>
                             )}
                           </td>
-                          <td className="py-3 px-4 font-mono">
+                          <td className="py-3 px-4 font-mono whitespace-nowrap">
                             {formatMicros(item.total_price_micros, item.currency)}
                           </td>
-                          <td className="py-3 px-4 font-mono">{item.due_dates.join(', ')}</td>
-                          <td className="py-3 px-4 font-mono">
-                            {item.price_per_tb_cny !== null ? `¥${item.price_per_tb_cny.toFixed(2)}/TiB` : '--'}
+                          <td className="py-3 px-4 font-mono whitespace-nowrap">
+                            {item.due_dates.join(', ')}
                           </td>
-                          <td className="py-3 px-4 font-mono font-semibold">
+                          <td className="py-3 px-4 font-mono whitespace-nowrap">
+                            {item.price_per_tb_cny !== null
+                              ? `¥${item.price_per_tb_cny.toFixed(2)}/TiB`
+                              : '--'}
+                          </td>
+                          <td className="py-3 px-4 font-mono font-semibold whitespace-nowrap">
                             {formatMicros(converted, currency)}
                           </td>
-                          <td className="py-3 px-4 space-x-1">
-                            {item.auto_renewal && <Pill variant="primary">自动续费</Pill>}
-                            {item.projected && <Pill variant="muted">顺延推算</Pill>}
+                          <td className="py-3 px-4 whitespace-nowrap space-x-1">
+                            {checked ? (
+                              <Pill variant="success">续费</Pill>
+                            ) : (
+                              <Pill variant="muted">跳过</Pill>
+                            )}
+                            {item.auto_renewal && <Pill variant="primary">自动续</Pill>}
+                            {item.projected && <Pill variant="muted">顺延</Pill>}
                             {item.overdue && <Pill variant="error">已逾期</Pill>}
                           </td>
                         </tr>

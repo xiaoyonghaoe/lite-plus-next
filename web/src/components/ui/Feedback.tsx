@@ -44,6 +44,7 @@ export function KpiCard({
   badge,
   badgeVariant = 'muted',
   accent,
+  valueClassName,
 }: {
   label: string;
   value: ReactNode;
@@ -51,6 +52,7 @@ export function KpiCard({
   badge?: string;
   badgeVariant?: PillVariant;
   accent?: 'primary' | 'success' | 'warning' | 'error';
+  valueClassName?: string;
 }) {
   const accentColor =
     accent === 'primary'
@@ -64,13 +66,19 @@ export function KpiCard({
             : 'text-[var(--foreground)]';
 
   return (
-    <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-2">
+    <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-[var(--muted-foreground)]">{label}</span>
         {badge && <Pill variant={badgeVariant}>{badge}</Pill>}
       </div>
-      <div className={`text-xl font-bold tracking-tight tabular-nums ${accentColor}`}>{value}</div>
-      {sub && <div className="text-[11px] text-[var(--muted-foreground)] truncate">{sub}</div>}
+      <div
+        className={`mt-1 ${
+          valueClassName ?? 'text-xl font-bold tracking-tight'
+        } tabular-nums ${accentColor}`}
+      >
+        {value}
+      </div>
+      {sub && <div className="mt-1 text-[11px] text-[var(--muted-foreground)] truncate">{sub}</div>}
     </div>
   );
 }
@@ -119,8 +127,8 @@ export function PageTabs<T extends string>({
   right?: ReactNode;
 }) {
   return (
-    <div className="border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-      <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs">
+    <div className="border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+      <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap -mb-px">
         {tabs.map((tab) => {
           const isActive = tab.key === active;
           return (
@@ -144,7 +152,7 @@ export function PageTabs<T extends string>({
           );
         })}
       </div>
-      {right && <div className="pb-1.5 flex items-center gap-2">{right}</div>}
+      {right && <div className="pb-2 flex flex-wrap items-center gap-2">{right}</div>}
     </div>
   );
 }

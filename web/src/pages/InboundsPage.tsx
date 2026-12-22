@@ -639,25 +639,6 @@ export function InboundsPage() {
     setModalOpen(true);
   };
 
-  const handleReorder = (inbId: string, direction: -1 | 1) => {
-    const filteredIdx = filtered.findIndex((item) => item.id === inbId);
-    const neighbor = filtered[filteredIdx + direction];
-    if (filteredIdx < 0 || !neighbor) return;
-    const nextIds = sortedInbounds.map((item) => item.id);
-    const idxA = nextIds.indexOf(inbId);
-    const idxB = nextIds.indexOf(neighbor.id);
-    if (idxA < 0 || idxB < 0) return;
-    const tmp = nextIds[idxA];
-    const other = nextIds[idxB];
-    if (!tmp || !other) return;
-    nextIds[idxA] = other;
-    nextIds[idxB] = tmp;
-    setErrorState(null);
-    reorderMutation.mutate(nextIds, {
-      onError: (err) => setErrorState(err),
-    });
-  };
-
   const handleDropReorder = (sourceId: string, targetId: string) => {
     setDragInboundId(null);
     setDragOverId(null);
@@ -677,17 +658,10 @@ export function InboundsPage() {
 
   const handleResync = async (inb: InboundItem) => {
     setErrorState(null);
-    setNotice(null);
     try {
       const updated = await resyncMutation.mutateAsync(inb.id);
-      if (updated.sync_status === 'synced') {
-        setNotice(`入站「${inb.name}」已在节点重新执行并生效 ✓`);
-      } else if (updated.sync_status === 'failed') {
+      if (updated.sync_status === 'failed') {
         setErrorState(new Error(`入站「${inb.name}」节点执行失败：${updated.sync_detail || '请检查节点日志'}`));
-      } else if (updated.sync_status === 'offline') {
-        setNotice(`节点当前离线，上线后将自动同步入站「${inb.name}」`);
-      } else {
-        setNotice(`已向节点触发入站「${inb.name}」同步`);
       }
     } catch (err) {
       setErrorState(err);
@@ -1188,7 +1162,7 @@ export function InboundsPage() {
         <div>
           <h2 className="text-sm font-semibold">入站管理 · 虚拟入站 · 防火墙联动</h2>
           <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
-            双内核（sing-box + Xray）· 同节点端口防撞车 · 点击虚拟入站标签可直接就地改名不断网
+            双内核（sing-box + Xray）· 同节点端口防撞车 · 按住行首手柄拖拽排序
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1293,7 +1267,7 @@ export function InboundsPage() {
             <table className="w-full text-xs text-left border-collapse min-w-[960px]">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th className="py-3 px-3 font-medium w-16 text-center" title="拖拽行或点击微调排序">
+                  <th className="py-3 px-2 font-medium w-12 text-center" title="按住手柄拖拽排序">
                     排序
                   </th>
                   <th className="py-3 px-3 font-medium w-36">入站名称</th>
@@ -1308,7 +1282,7 @@ export function InboundsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--card-border)]">
-                {filtered.map((inb, rowIdx) => {
+                {filtered.map((inb) => {
                   const secVariant =
                     inb.security === 'reality'
                       ? 'primary'
@@ -1386,69 +1360,25 @@ export function InboundsPage() {
                         isDragOver ? 'ring-2 ring-inset ring-[var(--primary)] bg-[var(--primary-soft)]' : ''
                       }`}
                     >
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="inline-flex items-center justify-center gap-1 text-[var(--muted-foreground)]">
-                          <span
-                            className="cursor-grab active:cursor-grabbing p-1 rounded hover:bg-[var(--card)] hover:text-[var(--foreground)] transition"
-                            title="按住拖拽排序"
-                          >
-                            <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
-                              <circle cx="5.5" cy="3.5" r="1.2" />
-                              <circle cx="10.5" cy="3.5" r="1.2" />
-                              <circle cx="5.5" cy="8" r="1.2" />
-                              <circle cx="10.5" cy="8" r="1.2" />
-                              <circle cx="5.5" cy="12.5" r="1.2" />
-                              <circle cx="10.5" cy="12.5" r="1.2" />
-                            </svg>
-                          </span>
-                          <div className="flex flex-col leading-none opacity-45 group-hover:opacity-100 transition">
-                            <button
-                              type="button"
-                              disabled={rowIdx === 0 || reorderMutation.isPending}
-                              onClick={() => handleReorder(inb.id, -1)}
-                              title="上移"
-                              aria-label={`上移 ${inb.name}`}
-                              className="p-0.5 hover:text-[var(--primary)] disabled:opacity-25 disabled:cursor-not-allowed"
-                            >
-                              <svg className="w-2.5 h-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M2.5 7.5 6 4l3.5 3.5" />
-                              </svg>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={rowIdx === filtered.length - 1 || reorderMutation.isPending}
-                              onClick={() => handleReorder(inb.id, 1)}
-                              title="下移"
-                              aria-label={`下移 ${inb.name}`}
-                              className="p-0.5 hover:text-[var(--primary)] disabled:opacity-25 disabled:cursor-not-allowed"
-                            >
-                              <svg className="w-2.5 h-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M2.5 4.5 6 8l3.5-3.5" />
-                              </svg>
-                            </button>
-                          </div>
-                        </div>
+                      <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                        <span
+                          className="inline-flex items-center justify-center cursor-grab active:cursor-grabbing p-1 rounded text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition"
+                          title="按住拖拽排序"
+                        >
+                          <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
+                            <circle cx="5.5" cy="3.5" r="1.2" />
+                            <circle cx="10.5" cy="3.5" r="1.2" />
+                            <circle cx="5.5" cy="8" r="1.2" />
+                            <circle cx="10.5" cy="8" r="1.2" />
+                            <circle cx="5.5" cy="12.5" r="1.2" />
+                            <circle cx="10.5" cy="12.5" r="1.2" />
+                          </svg>
+                        </span>
                       </td>
                       <td className="py-3 px-3 max-w-[144px]">
                         <div className="font-medium truncate" title={inb.name}>
                           {inb.name}
                         </div>
-                        {inb.virtual_inbounds.length > 0 && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {inb.virtual_inbounds.map((v) => (
-                              <button
-                                key={v.id}
-                                type="button"
-                                onClick={() => openEdit(inb, v.id)}
-                                title={`虚拟入站固定编号 #${v.id}（点击就地改名不断网）`}
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded pill-primary text-[10px] hover:opacity-85 transition"
-                              >
-                                <span className="font-mono opacity-75">#{v.id}</span>
-                                <span className="truncate max-w-[80px]">{v.name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap font-medium">
                         {inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid}
@@ -1544,39 +1474,80 @@ export function InboundsPage() {
                           ariaLabel={`切换入站 ${inb.name}`}
                         />
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleSelfCheck(inb)}
-                          className="px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
-                        >
-                          自检
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(inb)}
-                          className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
-                              )
-                            ) {
-                              deleteMutation.mutate(inb.id, {
-                                onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
-                                onError: (err) => setErrorState(err),
-                              });
-                            }
-                          }}
-                          className="px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
-                        >
-                          删除
-                        </button>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleSelfCheck(inb)}
+                            title="连通性自检"
+                            aria-label={`自检 ${inb.name}`}
+                            className="p-1.5 rounded-md text-[var(--muted-foreground)] hover:text-[var(--primary)] hover:bg-[var(--card)] transition"
+                          >
+                            <svg
+                              className="w-4 h-4"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(inb)}
+                            title="编辑"
+                            aria-label={`编辑 ${inb.name}`}
+                            className="p-1.5 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition"
+                          >
+                            <svg
+                              className="w-4 h-4"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                              <path d="m15 5 4 4" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
+                                )
+                              ) {
+                                deleteMutation.mutate(inb.id, {
+                                  onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
+                                  onError: (err) => setErrorState(err),
+                                });
+                              }
+                            }}
+                            title="删除"
+                            aria-label={`删除 ${inb.name}`}
+                            className="p-1.5 rounded-md text-[var(--error)] hover:bg-red-500/10 transition"
+                          >
+                            <svg
+                              className="w-4 h-4"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="M3 6h18" />
+                              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                            </svg>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

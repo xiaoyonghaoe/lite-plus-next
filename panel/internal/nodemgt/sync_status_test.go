@@ -36,6 +36,19 @@ func TestInboundNodeSyncStatus_SyncedFailedOffline(t *testing.T) {
 		t.Fatalf("expected synced status with rev=101, got status=%q detail=%q", inb.SyncStatus, inb.SyncDetail)
 	}
 
+	// 1b. Reordering inbounds only affects display/subscription order, never node runtime config,
+	// so sync_status must remain "synced" (not regress to "pending").
+	if err := svc.ReorderInbounds(ctx, []string{inb.ID}); err != nil {
+		t.Fatalf("ReorderInbounds: %v", err)
+	}
+	afterReorder, err := svc.GetInbound(ctx, inb.ID)
+	if err != nil {
+		t.Fatalf("GetInbound after reorder: %v", err)
+	}
+	if afterReorder.SyncStatus != "synced" {
+		t.Fatalf("expected sync_status to remain synced after ReorderInbounds, got %q (%q)", afterReorder.SyncStatus, afterReorder.SyncDetail)
+	}
+
 	// 2. Agent returns execution error + RolledBack -> sync_status="failed" with rollback detail
 	hub.rpcHandler = func(nodeUUID, frameType string, _ any) (wsproto.Frame, error) {
 		return wsproto.NewFrame(frameType, "req", 1, wsproto.GenericAckResponse{

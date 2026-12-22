@@ -627,11 +627,11 @@ func (s *Service) ReorderInbounds(ctx context.Context, orderedIDs []string) erro
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	nowStr := db.FormatUTC(s.now())
+	// Only sort_index changes; do not bump updated_at because node runtime config is unaffected.
 	for idx, id := range orderedIDs {
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE inbounds SET sort_index = ?, updated_at = ? WHERE id = ?
-		`, idx+1, nowStr, strings.TrimSpace(id)); err != nil {
+			UPDATE inbounds SET sort_index = ? WHERE id = ?
+		`, idx+1, strings.TrimSpace(id)); err != nil {
 			return fmt.Errorf("reorder inbound %s: %w", id, err)
 		}
 	}

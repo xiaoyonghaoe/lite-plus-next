@@ -800,3 +800,219 @@ export function EditableCombobox({
     </PopoverPrimitive.Root>
   );
 }
+
+export interface SearchableSelectProps {
+  value: string;
+  onChange: (next: string) => void;
+  options: readonly ComboboxOption[];
+  placeholder?: string;
+  searchPlaceholder?: string;
+  emptyText?: string;
+  disabled?: boolean;
+  className?: string;
+  ariaLabel?: string;
+}
+
+/**
+ * Single-select dropdown with an inline search filter in the popover.
+ */
+export function SearchableSelect({
+  value,
+  onChange,
+  options,
+  placeholder = '请选择...',
+  searchPlaceholder = '输入关键词筛选...',
+  emptyText = '无匹配项',
+  disabled = false,
+  className,
+  ariaLabel,
+}: SearchableSelectProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [highlightIdx, setHighlightIdx] = useState(0);
+  const [anchorWidth, setAnchorWidth] = useState<number | undefined>(undefined);
+
+  const anchorRef = useRef<HTMLButtonElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedOpt = useMemo(
+    () => options.find((o) => o.value === value) ?? null,
+    [options, value],
+  );
+
+  const filteredOptions = useMemo(
+    () => options.filter((o) => matchesOption(o, query)),
+    [options, query],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const el = anchorRef.current;
+    if (!el) return;
+    const syncWidth = () => setAnchorWidth(el.offsetWidth);
+    syncWidth();
+    const raf = requestAnimationFrame(() => searchRef.current?.focus());
+    if (typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(raf);
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [open]);
+
+  useEffect(() => {
+    setHighlightIdx(0);
+  }, [query, open]);
+
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>('[data-highlighted="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [highlightIdx, open]);
+
+  const handleSelect = (opt: ComboboxOption) => {
+    onChange(opt.value);
+    setQuery('');
+    setOpen(false);
+  };
+
+  return (
+    <PopoverPrimitive.Root
+      open={open && !disabled}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery('');
+      }}
+      modal={false}
+    >
+      <PopoverPrimitive.Trigger asChild>
+        <button
+          ref={anchorRef}
+          type="button"
+          disabled={disabled}
+          aria-label={ariaLabel}
+          className={cn(
+            'flex h-8 w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors hover:border-foreground/30 focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70',
+            className,
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            {selectedOpt ? (
+              <>
+                <span className="font-mono font-medium truncate">{selectedOpt.label}</span>
+                {selectedOpt.description && (
+                  <span className="truncate text-muted-foreground">· {selectedOpt.description}</span>
+                )}
+              </>
+            ) : (
+              <span className="text-muted-foreground">{placeholder}</span>
+            )}
+          </span>
+          <ChevronDown
+            className={cn(
+              'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+              open && !disabled && 'rotate-180',
+            )}
+          />
+        </button>
+      </PopoverPrimitive.Trigger>
+
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          align="start"
+          sideOffset={4}
+          style={anchorWidth ? { width: Math.max(anchorWidth, 280) } : { minWidth: 280 }}
+          className={POPOVER_CONTENT_CLASS}
+        >
+          <div className="border-b border-border p-1.5">
+            <input
+              ref={searchRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlightIdx((p) => (filteredOptions.length > 0 ? (p + 1) % filteredOptions.length : 0));
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlightIdx((p) =>
+                    filteredOptions.length > 0 ? (p - 1 + filteredOptions.length) % filteredOptions.length : 0,
+                  );
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const target = filteredOptions[highlightIdx];
+                  if (target) handleSelect(target);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setOpen(false);
+                }
+              }}
+              placeholder={searchPlaceholder}
+              className="h-7 w-full rounded border border-input bg-card px-2 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:ring-1 focus:ring-ring"
+            />
+          </div>
+          <div
+            ref={listRef}
+            role="listbox"
+            onWheel={(e) => e.stopPropagation()}
+            className="max-h-64 overflow-y-auto p-1 scrollbar-thin"
+          >
+            {filteredOptions.length === 0 ? (
+              <div className="px-2.5 py-4 text-center text-[11px] text-muted-foreground">
+                {emptyText}
+              </div>
+            ) : (
+              filteredOptions.map((opt, idx) => {
+                const highlighted = idx === highlightIdx;
+                const isSelected = opt.value === value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    data-highlighted={highlighted ? 'true' : undefined}
+                    onMouseEnter={() => setHighlightIdx(idx)}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleSelect(opt)}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors',
+                      highlighted
+                        ? 'bg-accent text-accent-foreground'
+                        : isSelected
+                          ? 'bg-primary/5 text-foreground'
+                          : 'text-foreground hover:bg-accent/70',
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-mono font-medium">{opt.label}</span>
+                        {opt.badge && (
+                          <span className="shrink-0 rounded border border-border bg-muted/70 px-1 py-0 text-[10px] text-muted-foreground">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </div>
+                      {opt.description && (
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {opt.description}
+                        </div>
+                      )}
+                    </div>
+                    <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                      {isSelected && <Check className="h-3.5 w-3.5 text-primary" />}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
+}

@@ -670,7 +670,7 @@ func writeSuccinctDomainMatcher(w *bytes.Buffer, domains, suffixes []string) err
 
 	leaves, labelBitmap, labels := buildSuccinctTrie(keys)
 
-	w.WriteByte(1) // matcher version 1
+	w.WriteByte(0) // official sagernet/sing succinctSet version 0
 	writeUint64Slice(w, leaves)
 	writeUint64Slice(w, labelBitmap)
 	writeUvarint(w, uint64(len(labels)))
@@ -729,7 +729,7 @@ func readSuccinctDomainMatcher(r *bytes.Reader) (domains []string, suffixes []st
 	if err != nil {
 		return nil, nil, err
 	}
-	if ver != 1 {
+	if ver != 0 && ver != 1 {
 		return nil, nil, fmt.Errorf("unsupported domain matcher version %d", ver)
 	}
 	leaves, err := readUint64Slice(r)
@@ -814,6 +814,12 @@ func readSuccinctDomainMatcher(r *bytes.Reader) (domains []string, suffixes []st
 		}
 	}
 
+	// Legacy v1 encoders emit both bare apex ("example.com") and prefix (".example.com\r")
+	// for a domain_suffix rule; deduplicate so suffixes aren't also listed as exact domains.
+	for s := range suffixSet {
+		delete(domainSet, s)
+	}
+
 	domains = make([]string, 0, len(domainSet))
 	for d := range domainSet {
 		domains = append(domains, d)
@@ -831,19 +837,11 @@ func addDecodedDomainKey(revKey []byte, domainSet, suffixSet map[string]struct{}
 		return
 	}
 	last := revKey[n-1]
-	if last == srsDomainPrefixLabel || last == 0x01 {
+	if last == srsDomainPrefixLabel || last == srsDomainRootLabel || last == 0x01 {
 		base := reverseBytes(string(revKey[:n-1]))
 		base = strings.ToLower(strings.Trim(base, "."))
 		if base != "" {
 			suffixSet[base] = struct{}{}
-		}
-		return
-	}
-	if last == srsDomainRootLabel {
-		base := reverseBytes(string(revKey[:n-1]))
-		base = strings.ToLower(strings.TrimSuffix(base, "."))
-		if base != "" {
-			domainSet[base] = struct{}{}
 		}
 		return
 	}

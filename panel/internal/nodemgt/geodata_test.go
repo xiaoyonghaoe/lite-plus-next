@@ -224,3 +224,26 @@ func TestReorderRoutes(t *testing.T) {
 		t.Fatalf("unexpected reordered routes: %+v", list)
 	}
 }
+
+func TestParseRealOfficialSRSv2Netbird(t *testing.T) {
+	// Exact official sing-box v2 .srs binary bytes for geosite:netbird (netbird.cloud, netbird.io)
+	rawHex := "5352530278da62646062606460606060726060606460db1a1a1a1a1a2299925f9a99af9793925ca4979992545492999a9457c2959ac7f59f01100000ffffec040cf2"
+	raw, err := hex.DecodeString(rawHex)
+	if err != nil {
+		t.Fatalf("decode hex: %v", err)
+	}
+	m, err := ParseSRS(raw)
+	if err != nil {
+		t.Fatalf("ParseSRS real v2 netbird.srs failed: %v", err)
+	}
+	items := m.ExportRuleItems()
+	if len(items) != 2 {
+		t.Fatalf("expected 2 domain_suffix items, got %+v", items)
+	}
+	if items[0].Type != "domain" || items[0].Value != "netbird.cloud" || items[1].Type != "domain" || items[1].Value != "netbird.io" {
+		t.Fatalf("unexpected decoded netbird items: %+v", items)
+	}
+	if !m.MatchDomain("app.netbird.io") || !m.MatchDomain("netbird.cloud") || m.MatchDomain("example.com") {
+		t.Fatalf("unexpected domain match behavior on real v2 .srs")
+	}
+}

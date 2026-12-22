@@ -31,7 +31,7 @@ import {
 } from '../api/endpoints';
 import type { GeoDataSourceConfig, RouteHitTestResult, RouteItem, RouteSourceRef } from '../api/types';
 import { Button } from '@/components/ui/button';
-import { EditableCombobox, MultiCombobox, type ComboboxOption } from '@/components/ui/combobox';
+import { MultiCombobox, SearchableSelect, type ComboboxOption } from '@/components/ui/combobox';
 import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
@@ -99,16 +99,6 @@ const DEFAULT_GEO: GeoDataSourceConfig = {
   strict_parity: true,
 };
 
-const PORT_PRESET_OPTIONS: readonly ComboboxOption[] = [
-  { value: '', label: '不限端口（全部端口）', description: '留空表示匹配所有目标端口' },
-  { value: '80,443', label: '80,443', description: 'Web HTTP / HTTPS' },
-  { value: '443', label: '443', description: '仅 HTTPS / QUIC' },
-  { value: '80', label: '80', description: '仅 HTTP' },
-  { value: '53', label: '53', description: 'DNS 查询' },
-  { value: '22', label: '22', description: 'SSH 远程登录' },
-  { value: '80,443,8080,8443', label: '80,443,8080,8443', description: '常用 Web 端口组合' },
-];
-
 const COMMON_IP_PRESETS: readonly ComboboxOption[] = [
   { value: '10.0.0.0/8', label: '10.0.0.0/8', description: '私有网段 A 类' },
   { value: '172.16.0.0/12', label: '172.16.0.0/12', description: '私有网段 B 类' },
@@ -171,7 +161,6 @@ export function RoutesPage() {
   const [draft, setDraft] = useState<RouteDraft>(EMPTY_ROUTE);
 
   const [geoDraft, setGeoDraft] = useState<GeoDataSourceConfig | null>(null);
-  const [catalogSearch, setCatalogSearch] = useState('');
   const [selectedRuleToken, setSelectedRuleToken] = useState<string>('');
   const [ruleContentSearch, setRuleContentSearch] = useState('');
   const [ruleContentPage, setRuleContentPage] = useState(0);
@@ -620,16 +609,17 @@ export function RoutesPage() {
     return filtered.length > 0 ? filtered : inbounds;
   }, [inbounds, testNode, servers]);
 
-  const filteredGeoCatalog = useMemo(() => {
-    const q = catalogSearch.trim().toLowerCase();
-    if (!q) return fullGeoCatalog;
-    return fullGeoCatalog.filter(
-      (g) =>
-        g.code.toLowerCase().includes(q) ||
-        g.label.toLowerCase().includes(q) ||
-        g.category.toLowerCase().includes(q),
-    );
-  }, [catalogSearch, fullGeoCatalog]);
+  const geoCatalogOptions = useMemo<ComboboxOption[]>(
+    () =>
+      fullGeoCatalog.map((item) => ({
+        value: `${item.kind}:${item.code}`,
+        label: `${item.kind}:${item.code}`,
+        description: item.label,
+        badge: item.kind === 'geosite' ? 'GeoSite' : 'GeoIP',
+        keywords: `${item.kind} ${item.code} ${item.label} ${item.category}`,
+      })),
+    [fullGeoCatalog],
+  );
 
   const geositeCount = useMemo(
     () => fullGeoCatalog.filter((g) => g.kind === 'geosite').length,
@@ -645,8 +635,8 @@ export function RoutesPage() {
       const found = fullGeoCatalog.find((g) => `${g.kind}:${g.code}` === selectedRuleToken);
       if (found) return found;
     }
-    return filteredGeoCatalog[0] ?? fullGeoCatalog[0] ?? null;
-  }, [selectedRuleToken, fullGeoCatalog, filteredGeoCatalog]);
+    return fullGeoCatalog[0] ?? null;
+  }, [selectedRuleToken, fullGeoCatalog]);
 
   const ruleContentQuery = useGeoRuleContent(
     tab === 'geodata' ? (activeGeoEntry?.kind ?? null) : null,
@@ -1193,49 +1183,24 @@ export function RoutesPage() {
           </div>
 
           <Card className="p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold tracking-tight">规则集内容浏览器</h3>
                 <p className="text-muted-foreground mt-0.5">
-                  来自当前 <code className="font-mono">manifest.json</code> · {geositeCount} 个 Geosite + {geoipCount} 个 GeoIP 规则集，点击下方标签查看具体规则条目
+                  来自当前 <code className="font-mono">manifest.json</code> · 共 {geositeCount} 个 Geosite + {geoipCount} 个 GeoIP 规则集，通过下方下拉框选择查看具体条目
                 </p>
               </div>
-              <div className="relative w-56">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                  placeholder="筛选规则集名（如 openai / cn / private）..."
-                  className="pl-8"
+              <div className="w-full sm:w-80">
+                <SearchableSelect
+                  value={activeGeoEntry ? `${activeGeoEntry.kind}:${activeGeoEntry.code}` : ''}
+                  onChange={handleSelectGeoRule}
+                  options={geoCatalogOptions}
+                  ariaLabel="选择要查看的 GeoData 规则集"
+                  placeholder="选择规则集查看内容..."
+                  searchPlaceholder="搜索规则名或说明（如 netbird / openai / cn）..."
+                  emptyText="未找到匹配的规则集"
                 />
               </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {filteredGeoCatalog.map((item) => {
-                const token = `${item.kind}:${item.code}`;
-                const isActive =
-                  activeGeoEntry !== null &&
-                  activeGeoEntry.kind === item.kind &&
-                  activeGeoEntry.code === item.code;
-                return (
-                  <button
-                    key={token}
-                    type="button"
-                    onClick={() => handleSelectGeoRule(token)}
-                    className={`px-2.5 py-1.5 rounded-lg border transition text-left flex items-center gap-2 ${
-                      isActive
-                        ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
-                        : 'border-border bg-muted/40 hover:border-foreground/40 hover:bg-accent'
-                    }`}
-                  >
-                    <Pill variant={item.kind === 'geosite' ? 'primary' : 'warning'}>{token}</Pill>
-                    <span className={isActive ? 'text-foreground font-medium' : 'text-muted-foreground'}>
-                      {item.label}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
 
             {activeGeoEntry && (
@@ -1969,19 +1934,15 @@ export function RoutesPage() {
 
             {/* Port + Network side by side */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
-              <div className="space-y-1.5">
-                <span className="block text-muted-foreground">目标端口</span>
-                <EditableCombobox
+              <label className="space-y-1.5">
+                <span className="block text-muted-foreground">目标端口（可选）</span>
+                <Input
                   value={draft.ports}
-                  onChange={(val) => setDraft({ ...draft, ports: val })}
-                  options={PORT_PRESET_OPTIONS}
-                  mono
-                  ariaLabel="选择或输入目标端口"
-                  placeholder="留空不限，或选择/输入如 80,443,8000-8080"
-                  emptyText="按回车保留当前自定义端口"
-                  footerHint="可下拉选择常用端口，或直接输入自定义端口与区间（如 80,443,8000-8080）"
+                  onChange={(e) => setDraft({ ...draft, ports: e.target.value })}
+                  placeholder="留空不限，如 80,443 或 8000-8080"
+                  className="font-mono"
                 />
-              </div>
+              </label>
 
               <div className="space-y-1.5">
                 <span className="block text-muted-foreground">传输网络</span>

@@ -1381,16 +1381,16 @@ export function InboundsPage() {
                         )}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-2">
                           <span className="font-medium">
                             {inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] text-[10px] font-mono text-[var(--muted-foreground)]">
                             {PROTO_DISPLAY[inb.protocol]} · {inb.core}
                           </span>
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-[var(--muted-foreground)] mt-1">
-                          {bindAddr}
+                          <span className="text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]">
+                            {bindAddr}
+                          </span>
                         </div>
                       </td>
                       <td className="py-3 px-4">

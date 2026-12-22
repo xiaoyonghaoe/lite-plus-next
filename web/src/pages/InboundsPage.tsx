@@ -2456,26 +2456,30 @@ export function InboundsPage() {
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {servers
-                      .filter((s) => s.uuid !== draft.node_uuid)
-                      .map((s) => {
-                        const active = draft.firewall_allow_nodes.includes(s.uuid);
-                        return (
-                          <button
-                            key={s.uuid}
-                            type="button"
-                            onClick={() => handleToggleAllowNode(s.uuid)}
-                            className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
-                              active
+                    {servers.map((s) => {
+                      const isSelf = s.uuid === draft.node_uuid;
+                      const active = !isSelf && draft.firewall_allow_nodes.includes(s.uuid);
+                      return (
+                        <button
+                          key={s.uuid}
+                          type="button"
+                          disabled={isSelf}
+                          title={isSelf ? '当前入站所属节点，不可选作中转白名单' : undefined}
+                          onClick={() => {
+                            if (!isSelf) handleToggleAllowNode(s.uuid);
+                          }}
+                          className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
+                            isSelf
+                              ? 'border-border bg-muted/60 text-muted-foreground opacity-60 cursor-not-allowed'
+                              : active
                                 ? 'pill-primary font-medium'
                                 : 'border-border bg-card text-foreground hover:bg-accent'
-                            }`}
-                          >
-                            {active ? '✓ ' : '+ '}
-                            {s.name}
-                          </button>
-                        );
-                      })}
+                          }`}
+                        >
+                          {isSelf ? `${s.name} (当前节点)` : `${active ? '✓ ' : '+ '}${s.name}`}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}

@@ -749,16 +749,18 @@ export function RoutesPage() {
             />
           ) : (
             <Card className="overflow-hidden">
-              <Table className="min-w-[820px]">
+              <Table className="min-w-[1040px]">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="px-3 w-24" title="按住手柄拖拽调整优先级">
                       优先级
                     </TableHead>
-                    <TableHead className="px-4 w-16">状态</TableHead>
-                    <TableHead className="px-4">规则备注 &amp; 适用节点 / 虚拟入站</TableHead>
-                    <TableHead className="px-4">匹配条件（AND 组合）</TableHead>
-                    <TableHead className="px-4">目标出站 / 故障备用</TableHead>
+                    <TableHead className="px-3 w-40">规则备注</TableHead>
+                    <TableHead className="px-3">适用节点</TableHead>
+                    <TableHead className="px-3">源入站 / 虚拟入站</TableHead>
+                    <TableHead className="px-3">匹配条件（AND）</TableHead>
+                    <TableHead className="px-3">目标出站</TableHead>
+                    <TableHead className="px-3 w-16 text-center">启用</TableHead>
                     <TableHead className="px-4 text-right">操作</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -766,6 +768,9 @@ export function RoutesPage() {
                   {filteredRoutes.map((r) => {
                     const isDragging = dragRouteId === r.id;
                     const isDragOver = dragOverRouteId === r.id && dragRouteId !== r.id;
+                    const nodeNames = r.node_uuids
+                      .map((uid) => serverNameMap.get(uid) || uid)
+                      .filter(Boolean);
                     return (
                     <TableRow
                       key={r.id}
@@ -809,22 +814,27 @@ export function RoutesPage() {
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-3 px-4">
-                        <Switch
-                          checked={r.enabled}
-                          onChange={(next) =>
-                            upsertRouteMutation.mutate(
-                              { ...r, enabled: next },
-                              { onError: (err) => setErrorState(err) },
-                            )
-                          }
-                          ariaLabel={`切换路由 ${r.name}`}
-                        />
+                      <TableCell className="py-3 px-3 max-w-[180px]">
+                        <div className="font-medium text-foreground truncate" title={r.name}>
+                          {r.name}
+                        </div>
                       </TableCell>
-                      <TableCell className="py-3 px-4">
-                        <div className="font-medium text-foreground">{r.name}</div>
+                      <TableCell className="py-3 px-3">
+                        {nodeNames.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {nodeNames.map((n) => (
+                              <Pill key={n} variant="muted">
+                                {n}
+                              </Pill>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">全部节点</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="py-3 px-3">
                         {r.sources.length > 0 ? (
-                          <div className="mt-1 flex flex-wrap gap-1">
+                          <div className="flex flex-wrap gap-1">
                             {r.sources.map((src, i) => {
                               const resolved = resolveSourceLabels(src);
                               return (
@@ -839,14 +849,10 @@ export function RoutesPage() {
                             })}
                           </div>
                         ) : (
-                          <div className="mt-0.5 text-[11px] text-muted-foreground">
-                            全部入站 · 节点：
-                            {r.node_uuids.map((uid) => serverNameMap.get(uid) || uid).join(', ') ||
-                              '全部'}
-                          </div>
+                          <span className="text-muted-foreground">全部入站</span>
                         )}
                       </TableCell>
-                      <TableCell className="py-3 px-4">
+                      <TableCell className="py-3 px-3">
                         <div className="flex flex-wrap gap-1">
                           {r.domains.length > 0 && (
                             <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono">
@@ -879,28 +885,42 @@ export function RoutesPage() {
                             !r.network &&
                             r.protocols.length === 0 && (
                               <span className="text-muted-foreground">
-                                匹配所选入站全部流量
+                                全部流量
                               </span>
                             )}
                         </div>
                       </TableCell>
-                      <TableCell className="py-3 px-4">
-                        <Pill
-                          variant={
-                            r.target_outbound_tag === 'block'
-                              ? 'error'
-                              : r.target_outbound_tag === 'direct'
-                                ? 'success'
-                                : 'primary'
+                      <TableCell className="py-3 px-3 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Pill
+                            variant={
+                              r.target_outbound_tag === 'block'
+                                ? 'error'
+                                : r.target_outbound_tag === 'direct'
+                                  ? 'success'
+                                  : 'primary'
+                            }
+                          >
+                            {r.target_outbound_tag}
+                          </Pill>
+                          {r.failover_policy === 'failover' && r.backup_outbound_tag && (
+                            <span title={`故障备用出站：${r.backup_outbound_tag}`}>
+                              <Pill variant="muted">备: {r.backup_outbound_tag}</Pill>
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-3 px-3 text-center whitespace-nowrap">
+                        <Switch
+                          checked={r.enabled}
+                          onChange={(next) =>
+                            upsertRouteMutation.mutate(
+                              { ...r, enabled: next },
+                              { onError: (err) => setErrorState(err) },
+                            )
                           }
-                        >
-                          {r.target_outbound_tag}
-                        </Pill>
-                        {r.failover_policy === 'failover' && r.backup_outbound_tag && (
-                          <div className="text-[11px] text-muted-foreground mt-0.5">
-                            备用：{r.backup_outbound_tag}
-                          </div>
-                        )}
+                          ariaLabel={`切换路由 ${r.name}`}
+                        />
                       </TableCell>
                       <TableCell className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1">

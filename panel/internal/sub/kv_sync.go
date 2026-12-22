@@ -179,6 +179,16 @@ func (s *Service) SyncUserToKV(ctx context.Context, userID string, force bool) (
 			}
 			stale := now.Sub(last.pushedAt) >= s.kvUsageMaxStale
 			if delta < s.kvUsageThreshold && !stale {
+				// Push back next check so 1s ticker never busy-loops recompiling for 60m.
+				s.kvMu.Lock()
+				if cur, ok := s.kvPending[userID]; ok && cur.usageOnly {
+					nextCheck := last.pushedAt.Add(s.kvUsageMaxStale)
+					if minWait := now.Add(s.kvSweepInterval); nextCheck.After(minWait) {
+						nextCheck = minWait
+					}
+					cur.debounceAt = nextCheck
+				}
+				s.kvMu.Unlock()
 				return false, nil
 			}
 		}
@@ -218,7 +228,7 @@ func (s *Service) SweepPendingKVSync(ctx context.Context) (int, error) {
 	s.kvMu.Lock()
 	ready := make([]string, 0, len(s.kvPending))
 	for uid, st := range s.kvPending {
-		if st.usageOnly || !now.Before(st.debounceAt) {
+		if !now.Before(st.debounceAt) {
 			ready = append(ready, uid)
 		}
 	}

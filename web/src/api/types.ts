@@ -382,6 +382,7 @@ export interface StatsOverviewResponse {
   }>;
   domain_granularity: '5m' | '30m' | '1d';
   time_buckets: Array<{
+    bucket_start?: string;
     label: string;
     upload_bytes: number;
     download_bytes: number;

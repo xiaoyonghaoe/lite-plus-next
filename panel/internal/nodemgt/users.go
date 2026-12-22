@@ -42,12 +42,13 @@ type UserCredentialSummary struct {
 
 // UserSubscriptionSummary represents a user's subscription link entry.
 type UserSubscriptionSummary struct {
-	ID        string `json:"id"`
-	UserID    string `json:"user_id"`
-	Token     string `json:"token,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	CreatedAt string `json:"created_at"`
-	RotatedAt string `json:"rotated_at"`
+	ID              string `json:"id"`
+	UserID          string `json:"user_id"`
+	Token           string `json:"token,omitempty"`
+	SubscriptionURL string `json:"subscription_url,omitempty"`
+	Enabled         bool   `json:"enabled"`
+	CreatedAt       string `json:"created_at"`
+	RotatedAt       string `json:"rotated_at"`
 }
 
 // UserExtraLink represents an external single node URI or remote subscription attached to a user.
@@ -969,6 +970,23 @@ func (s *Service) RotateUserSubscription(ctx context.Context, userID string) (*U
 		return nil, err
 	}
 	sub := refreshed.Subscriptions[0]
+	subPath := "s"
+	subBase := ""
+	if s.cfSvc != nil {
+		if ecfg, eerr := s.cfSvc.GetEdgeConfig(ctx); eerr == nil && ecfg != nil {
+			subBase = strings.TrimRight(strings.TrimSpace(ecfg.SubBaseURL), "/")
+			if sp := strings.Trim(strings.TrimSpace(ecfg.SubPath), "/"); sp != "" {
+				subPath = sp
+			}
+		}
+	}
+	if sub.Token != "" {
+		if subBase != "" {
+			sub.SubscriptionURL = fmt.Sprintf("%s/%s/%s", subBase, subPath, sub.Token)
+		} else {
+			sub.SubscriptionURL = fmt.Sprintf("/%s/%s", subPath, sub.Token)
+		}
+	}
 	return &sub, nil
 }
 
@@ -1056,14 +1074,15 @@ func (s *Service) TopupUser(ctx context.Context, userID string, extraBytes int64
 	return updated, nil
 }
 
-// ResetUserUsage resets used_bytes to 0 and immediately pushes proxy.user.sync_quota.
+// ResetUserUsage resets used_bytes to 0, records usage_reset_at cutoff, and immediately pushes proxy.user.sync_quota.
 func (s *Service) ResetUserUsage(ctx context.Context, userID string) (*ProxyUser, error) {
 	if _, err := s.GetUser(ctx, userID); err != nil {
 		return nil, err
 	}
+	nowStr := db.FormatUTC(s.now())
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE proxy_users SET used_bytes = 0, updated_at = ? WHERE id = ?
-	`, db.FormatUTC(s.now()), userID)
+		UPDATE proxy_users SET used_bytes = 0, usage_reset_at = ?, updated_at = ? WHERE id = ?
+	`, nowStr, nowStr, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1113,9 +1132,10 @@ func (s *Service) CheckMonthlyResets(ctx context.Context) (int, error) {
 			_, _ = s.db.ExecContext(ctx, `UPDATE proxy_users SET traffic_reset_cycle_key = ? WHERE id = ?`, expectedKey, it.id)
 			continue
 		}
+		nowStr := db.FormatUTC(now)
 		if _, err := s.db.ExecContext(ctx, `
-			UPDATE proxy_users SET used_bytes = 0, traffic_reset_cycle_key = ?, updated_at = ? WHERE id = ?
-		`, expectedKey, db.FormatUTC(now), it.id); err != nil {
+			UPDATE proxy_users SET used_bytes = 0, usage_reset_at = ?, traffic_reset_cycle_key = ?, updated_at = ? WHERE id = ?
+		`, nowStr, expectedKey, nowStr, it.id); err != nil {
 			continue
 		}
 		if u, err := s.GetUser(ctx, it.id); err == nil {
@@ -1145,9 +1165,10 @@ func (s *Service) checkInlineMonthlyReset(ctx context.Context, userID string) {
 		_, _ = s.db.ExecContext(ctx, `UPDATE proxy_users SET traffic_reset_cycle_key = ? WHERE id = ?`, expected, userID)
 		return
 	}
+	nowStr := db.FormatUTC(now)
 	_, _ = s.db.ExecContext(ctx, `
-		UPDATE proxy_users SET used_bytes = 0, traffic_reset_cycle_key = ?, updated_at = ? WHERE id = ?
-	`, expected, db.FormatUTC(now), userID)
+		UPDATE proxy_users SET used_bytes = 0, usage_reset_at = ?, traffic_reset_cycle_key = ?, updated_at = ? WHERE id = ?
+	`, nowStr, expected, nowStr, userID)
 	if u, err := s.GetUser(ctx, userID); err == nil {
 		s.pushUserSyncQuota(ctx, u, "")
 	}
@@ -1177,14 +1198,14 @@ func (s *Service) ListOnlineIPs(ctx context.Context, userID string) ([]OnlineIPR
 	return out, rows.Err()
 }
 
-// KickUser broadcasts proxy.user.revoke to all granted online nodes to immediately disconnect active sessions
-// without disabling the user account.
+// KickUser broadcasts a disconnect-only proxy.user.revoke (DisconnectOnly=true) to all granted online nodes
+// to immediately drop active sessions WITHOUT blacklisting the active user in Agent denied.json.
 func (s *Service) KickUser(ctx context.Context, userID string) (int, error) {
 	if _, err := s.GetUser(ctx, userID); err != nil {
 		return 0, err
 	}
 	nodes := s.findUserGrantedNodes(ctx, userID)
-	s.broadcastUserRevoke(ctx, nodes, userID, "admin_force_kick")
+	s.broadcastUserRevokeWithMode(ctx, nodes, userID, "admin_force_kick", true)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM user_online_ips WHERE user_id = ?`, userID)
 	return len(nodes), nil
 }
@@ -1238,6 +1259,10 @@ func (s *Service) findUserGrantedNodes(ctx context.Context, userID string) []str
 }
 
 func (s *Service) broadcastUserRevoke(ctx context.Context, nodes []string, userID, reason string) {
+	s.broadcastUserRevokeWithMode(ctx, nodes, userID, reason, false)
+}
+
+func (s *Service) broadcastUserRevokeWithMode(ctx context.Context, nodes []string, userID, reason string, disconnectOnly bool) {
 	if s.hub == nil {
 		return
 	}
@@ -1247,8 +1272,9 @@ func (s *Service) broadcastUserRevoke(ctx context.Context, nodes []string, userI
 		}
 		reqID, _ := crypto.NewUUIDv4()
 		if frame, err := wsproto.NewFrame(wsproto.TypeProxyUserRevoke, reqID, 0, wsproto.ProxyUserRevokePayload{
-			UserID: userID,
-			Reason: reason,
+			UserID:         userID,
+			Reason:         reason,
+			DisconnectOnly: disconnectOnly,
 		}); err == nil {
 			_ = s.hub.SendFrame(nid, frame)
 		}

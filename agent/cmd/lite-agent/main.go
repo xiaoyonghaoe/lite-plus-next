@@ -228,10 +228,18 @@ func (a *AgentRuntime) registerHandlers() {
 		if err := f.DecodePayload(&p); err != nil {
 			return nil, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid proxy.user.revoke payload")
 		}
-		kicked := a.Proxy.Interceptor().RevokeUser(p.UserID)
+		var kicked int
+		var detail string
+		if p.DisconnectOnly || p.Reason == "admin_force_kick" {
+			kicked = a.Proxy.Interceptor().KickUser(p.UserID)
+			detail = fmt.Sprintf("kicked %s (disconnect_only=true, closed=%d)", p.UserID, kicked)
+		} else {
+			kicked = a.Proxy.Interceptor().RevokeUser(p.UserID)
+			detail = fmt.Sprintf("revoked %s (kicked=%d)", p.UserID, kicked)
+		}
 		rep, err := wsproto.NewReply(f.Type, f.RequestID, 0, wsproto.GenericAckResponse{
 			OK:     true,
-			Detail: fmt.Sprintf("revoked %s (kicked=%d)", p.UserID, kicked),
+			Detail: detail,
 		})
 		return &rep, err
 	})

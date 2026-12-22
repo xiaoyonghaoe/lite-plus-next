@@ -29,7 +29,7 @@ export function StatsPage() {
   const serversQuery = useServers();
   const toggleStatsMutation = useToggleStatsMutation();
 
-  const now = useMemo(() => new Date(), []);
+  const [now, setNow] = useState(() => new Date());
   const defaultEnd = useMemo(() => formatLocalDateTimeInput(now), [now]);
   const defaultStart = useMemo(
     () => formatLocalDateTimeInput(new Date(now.getTime() - 2 * 3600 * 1000)),
@@ -204,7 +204,10 @@ export function StatsPage() {
             </select>
             <button
               type="button"
-              onClick={() => void statsQuery.refetch()}
+              onClick={() => {
+                setNow(new Date());
+                void statsQuery.refetch();
+              }}
               className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] inline-flex items-center gap-1.5"
             >
               <span>↻</span>
@@ -607,9 +610,9 @@ export function StatsPage() {
                   <th className="sticky left-12 z-20 bg-[var(--content)] py-2.5 px-3 text-left border-b border-r border-[var(--border)] min-w-[165px]">
                     主域名
                   </th>
-                  {buckets.map((b) => (
+                  {buckets.map((b, idx) => (
                     <th
-                      key={b.label}
+                      key={b.bucket_start ?? `${b.label}-${idx}`}
                       className="bg-[var(--content)] py-2.5 px-3 text-right border-b border-[var(--border)] min-w-[78px]"
                     >
                       {b.label}

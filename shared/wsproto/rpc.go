@@ -263,8 +263,9 @@ type ProxyCertCSRResponse struct {
 }
 
 type ProxyUserRevokePayload struct {
-	UserID string `json:"user_id"`
-	Reason string `json:"reason,omitempty"`
+	UserID         string `json:"user_id"`
+	Reason         string `json:"reason,omitempty"`
+	DisconnectOnly bool   `json:"disconnect_only,omitempty"`
 }
 
 type ProxyUserSyncQuotaPayload struct {

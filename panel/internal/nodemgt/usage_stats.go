@@ -547,6 +547,17 @@ func (s *Service) QueryDomainStats(ctx context.Context, window, nodeUUID, userID
 		toTime = now
 	}
 
+	// Floor fromTime to exact bucket start so active boundary buckets are never clipped.
+	switch gran {
+	case "5m":
+		fromTime = fromTime.UTC().Truncate(5 * time.Minute)
+	case "30m":
+		fromTime = fromTime.UTC().Truncate(30 * time.Minute)
+	case "1d":
+		cst := fromTime.In(beijingLoc)
+		fromTime = time.Date(cst.Year(), cst.Month(), cst.Day(), 0, 0, 0, 0, beijingLoc).UTC()
+	}
+
 	where := []string{"granularity = ?", "bucket_start >= ?", "bucket_start <= ?"}
 	args := []any{gran, db.FormatUTC(fromTime), db.FormatUTC(toTime)}
 	if strings.TrimSpace(nodeUUID) != "" {

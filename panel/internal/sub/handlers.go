@@ -106,6 +106,11 @@ func (s *Service) ServeSubscription(w http.ResponseWriter, r *http.Request, rawT
 }
 
 func (s *Service) handleDirectSubscription(w http.ResponseWriter, r *http.Request) {
+	livePath := s.resolveLiveSubPath(r)
+	if livePath != "" && livePath != "s" {
+		http.NotFound(w, r)
+		return
+	}
 	s.ServeSubscription(w, r, r.PathValue("token"))
 }
 

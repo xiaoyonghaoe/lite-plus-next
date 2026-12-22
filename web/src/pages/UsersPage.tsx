@@ -113,6 +113,7 @@ export function UsersPage() {
   const [grantModalError, setGrantModalError] = useState<unknown>(null);
 
   const [ipUser, setIpUser] = useState<ProxyUserItem | null>(null);
+  const [ipModalError, setIpModalError] = useState<unknown>(null);
   const [subPreviewUser, setSubPreviewUser] = useState<ProxyUserItem | null>(null);
   const [subCopiedKey, setSubCopiedKey] = useState<string | null>(null);
   const [subModalNotice, setSubModalNotice] = useState<string | null>(null);
@@ -403,12 +404,15 @@ export function UsersPage() {
     setErrorState(null);
     try {
       const res = await rotateSubMutation.mutateAsync(u.id);
-      setNotice(`已轮换「${u.username}」的订阅 Token：${res.subscription_url}`);
+      const nextUrl =
+        res.subscription_url ||
+        buildSubUrl({ ...u, subscription_token: res.subscription_token });
+      setNotice(`已轮换「${u.username}」的订阅 Token：${nextUrl}`);
       if (subPreviewUser?.id === u.id) {
         setSubPreviewUser({
           ...u,
           subscription_token: res.subscription_token,
-          subscription_url: res.subscription_url,
+          subscription_url: nextUrl,
         });
       }
     } catch (err) {
@@ -1433,7 +1437,10 @@ export function UsersPage() {
         size="sm"
         title={`在线公网 IP · ${ipUser?.username ?? ''}`}
         subtitle="45 秒活跃窗口 · 超出同时在线 IP 上限时自动拒绝新连接"
-        onClose={() => setIpUser(null)}
+        onClose={() => {
+          setIpUser(null);
+          setIpModalError(null);
+        }}
         footer={
           <div className="w-full flex items-center justify-between gap-2">
             <button
@@ -1441,12 +1448,14 @@ export function UsersPage() {
               disabled={!ipUser || clearIpsMutation.isPending}
               onClick={() => {
                 if (!ipUser) return;
+                setIpModalError(null);
                 clearIpsMutation.mutate(ipUser.id, {
                   onSuccess: () => {
                     setNotice(`已清除用户「${ipUser.username}」的在线 IP 记录并踢线`);
+                    setIpModalError(null);
                     setIpUser(null);
                   },
-                  onError: (err) => setErrorState(err),
+                  onError: (err) => setIpModalError(err),
                 });
               }}
               className="px-3 py-1.5 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium disabled:opacity-50"
@@ -1455,7 +1464,10 @@ export function UsersPage() {
             </button>
             <button
               type="button"
-              onClick={() => setIpUser(null)}
+              onClick={() => {
+                setIpUser(null);
+                setIpModalError(null);
+              }}
               className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
             >
               关闭
@@ -1463,6 +1475,11 @@ export function UsersPage() {
           </div>
         }
       >
+        {ipModalError ? (
+          <div className="mb-3">
+            <FeedbackBanner error={ipModalError} onDismiss={() => setIpModalError(null)} />
+          </div>
+        ) : null}
         {onlineIpsQuery.isLoading ? (
           <LoadingBar text="正在查询活跃在线 IP..." />
         ) : onlineIpsQuery.error ? (

@@ -141,10 +141,10 @@ func (s *Service) LookupByRawToken(ctx context.Context, rawToken string) (*UserS
 func (s *Service) LoadUserSubContext(ctx context.Context, userID, subID, rawToken string) (*UserSubContext, error) {
 	var username, status string
 	var quotaBytes, usedBytes int64
-	var expAt sql.NullString
+	var expAt, usageResetAt sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT username, status, quota_bytes, used_bytes, expires_at FROM proxy_users WHERE id = ?
-	`, userID).Scan(&username, &status, &quotaBytes, &usedBytes, &expAt)
+		SELECT username, status, quota_bytes, used_bytes, expires_at, usage_reset_at FROM proxy_users WHERE id = ?
+	`, userID).Scan(&username, &status, &quotaBytes, &usedBytes, &expAt, &usageResetAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -172,16 +172,31 @@ func (s *Service) LoadUserSubContext(ctx context.Context, userID, subID, rawToke
 		}
 	}
 
-	// Compute real upload / download split from quota_ledgers; reconcile with used_bytes if needed.
-	var ledgerUp, ledgerDown sql.NullInt64
-	_ = s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(upload_bytes), 0), COALESCE(SUM(download_bytes), 0)
-		FROM quota_ledgers WHERE user_id = ?
-	`, userID).Scan(&ledgerUp, &ledgerDown)
-	upBytes := ledgerUp.Int64
-	downBytes := ledgerDown.Int64
-	if upBytes+downBytes == 0 && usedBytes > 0 {
-		downBytes = usedBytes
+	// Compute real upload / download split from quota_ledgers after usage_reset_at;
+	// after a reset (usage_reset_at set and used_bytes == 0), immediately report upload=0, download=0.
+	var upBytes, downBytes int64
+	resetCutoff := ""
+	if usageResetAt.Valid {
+		resetCutoff = strings.TrimSpace(usageResetAt.String)
+	}
+	if resetCutoff == "" || usedBytes > 0 {
+		var ledgerUp, ledgerDown sql.NullInt64
+		if resetCutoff != "" {
+			_ = s.db.QueryRowContext(ctx, `
+				SELECT COALESCE(SUM(upload_bytes), 0), COALESCE(SUM(download_bytes), 0)
+				FROM quota_ledgers WHERE user_id = ? AND created_at > ?
+			`, userID, resetCutoff).Scan(&ledgerUp, &ledgerDown)
+		} else {
+			_ = s.db.QueryRowContext(ctx, `
+				SELECT COALESCE(SUM(upload_bytes), 0), COALESCE(SUM(download_bytes), 0)
+				FROM quota_ledgers WHERE user_id = ?
+			`, userID).Scan(&ledgerUp, &ledgerDown)
+		}
+		upBytes = ledgerUp.Int64
+		downBytes = ledgerDown.Int64
+		if upBytes+downBytes == 0 && usedBytes > 0 {
+			downBytes = usedBytes
+		}
 	}
 
 	// Load edge config for sub_base_url & sub_path.
@@ -603,22 +618,34 @@ func parseExtraURI(raw, remarkOverride, prefix string) (SubNode, bool) {
 			port = 443
 		}
 		q := u.Query()
+		tr := strings.ToLower(defaultStr(q.Get("type"), "tcp"))
 		n := SubNode{
 			Name:             name,
 			Protocol:         proto,
 			Server:           u.Hostname(),
 			Port:             port,
-			Transport:        defaultStr(q.Get("type"), "tcp"),
+			Transport:        tr,
 			Security:         q.Get("security"),
 			Flow:             q.Get("flow"),
 			SNI:              q.Get("sni"),
+			ALPN:             q.Get("alpn"),
 			Fingerprint:      q.Get("fp"),
 			RealityPublicKey: q.Get("pbk"),
 			RealityShortID:   q.Get("sid"),
-			WSPath:           q.Get("path"),
-			WSHost:           q.Get("host"),
+			SpiderX:          q.Get("spx"),
+			GRPCService:      q.Get("serviceName"),
+			ObfsType:         q.Get("obfs"),
+			ObfsPassword:     q.Get("obfs-password"),
+			CongestionCtrl:   q.Get("congestion_control"),
 			AnyTLSKeepalive:  q.Get("keepalive"),
 			RawURI:           s,
+		}
+		if tr == "httpupgrade" || tr == "xhttp" || tr == "splithttp" {
+			n.HTTPPath = q.Get("path")
+			n.HTTPHost = q.Get("host")
+		} else {
+			n.WSPath = q.Get("path")
+			n.WSHost = q.Get("host")
 		}
 		if n.Security == "" && (scheme == "https" || proto == "trojan" || proto == "hysteria2" || proto == "tuic" || proto == "anytls") {
 			n.Security = "tls"

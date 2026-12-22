@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { registerPasskey } from './auth';
 import { apiRequest, apiRequestText } from './client';
+import { formatStatsBucketLabel } from '../lib/statsFormat';
 import type { components } from './generated/schema';
 import type {
   AiToolDefinition,
@@ -1078,7 +1079,7 @@ export function useRotateUserSubTokenMutation() {
       const token = res.subscription_token ?? res.token ?? '';
       return {
         subscription_token: token,
-        subscription_url: res.subscription_url ?? `/s/${token}`,
+        subscription_url: res.subscription_url,
       };
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['users'] }),
@@ -1287,7 +1288,8 @@ export function useStatsOverview(params: {
         })),
         domain_granularity: domains.granularity,
         time_buckets: series.map((pt) => ({
-          label: pt.bucket_start.slice(11, 16) || pt.bucket_start,
+          bucket_start: pt.bucket_start,
+          label: formatStatsBucketLabel(pt.bucket_start, domains.granularity),
           upload_bytes: pt.upload_bytes,
           download_bytes: pt.download_bytes,
         })),

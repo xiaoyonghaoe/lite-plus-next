@@ -157,9 +157,10 @@ type upstreamCacheEntry struct {
 }
 
 type flightCall struct {
-	done chan struct{}
-	body []byte
-	err  error
+	done      chan struct{}
+	body      []byte
+	usedStale bool
+	err       error
 }
 
 // UpstreamFetcher fetches remote extra-link subscriptions with full 25-range SSRF defense,
@@ -219,7 +220,7 @@ func (f *UpstreamFetcher) Fetch(ctx context.Context, rawURL string) ([]byte, boo
 		f.mu.Unlock()
 		select {
 		case <-call.done:
-			return append([]byte(nil), call.body...), false, call.err
+			return append([]byte(nil), call.body...), call.usedStale, call.err
 		case <-ctx.Done():
 			return nil, false, ctx.Err()
 		}
@@ -262,6 +263,7 @@ func (f *UpstreamFetcher) Fetch(ctx context.Context, rawURL string) ([]byte, boo
 	}
 	f.cache[rawURL] = ent
 	call.body = staleOut
+	call.usedStale = usedStale
 	call.err = err
 	close(call.done)
 	f.mu.Unlock()

@@ -344,6 +344,19 @@ func (in *Interceptor) RevokeUser(userID string) int {
 	return len(toClose)
 }
 
+// KickUser disconnects all currently active connections for an enabled user WITHOUT
+// blacklisting the user in denied.json, allowing immediate clean reconnect.
+func (in *Interceptor) KickUser(userID string) int {
+	in.mu.Lock()
+	toClose := in.collectUserConnsLocked(userID)
+	in.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+	return len(toClose)
+}
+
 // SyncQuota applies a proxy.user.sync_quota update from Panel and kicks if exhausted or expired.
 func (in *Interceptor) SyncQuota(q wsproto.ProxyUserSyncQuotaPayload) int {
 	in.mu.Lock()

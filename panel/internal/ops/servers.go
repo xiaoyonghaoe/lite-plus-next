@@ -1718,3 +1718,66 @@ func extractStringSlice(v any) []string {
 	}
 	return out
 }
+
+// DetectServerRegions resolves ISO country codes for all servers with known IPv4/IPv6 using GeoData Country.mmdb + fallback.
+// It updates `servers.region` while strictly preserving any manual `region_override`.
+func (s *Service) DetectServerRegions(ctx context.Context) (int, map[string]string, error) {
+	s.mu.RLock()
+	lookupFn := s.geoIPLookup
+	s.mu.RUnlock()
+	if lookupFn == nil {
+		return 0, map[string]string{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT uuid, ipv4, ipv6, region FROM servers`)
+	if err != nil {
+		return 0, nil, err
+	}
+	type srvRow struct {
+		uuid, ip4, ip6, region string
+	}
+	var list []srvRow
+	for rows.Next() {
+		var r srvRow
+		if err := rows.Scan(&r.uuid, &r.ip4, &r.ip6, &r.region); err == nil {
+			list = append(list, r)
+		}
+	}
+	_ = rows.Close()
+
+	results := make(map[string]string, len(list))
+	updated := 0
+	nowStr := db.FormatUTC(s.now().UTC())
+	for _, r := range list {
+		ip := strings.TrimSpace(r.ip4)
+		if ip == "" {
+			ip = strings.TrimSpace(r.ip6)
+		}
+		if ip == "" {
+			continue
+		}
+		iso := lookupFn(ctx, ip)
+		if len(iso) != 2 {
+			continue
+		}
+		results[r.uuid] = iso
+		if !strings.EqualFold(r.region, iso) {
+			if _, err := s.db.ExecContext(ctx, `UPDATE servers SET region = ?, updated_at = ? WHERE uuid = ?`, iso, nowStr, r.uuid); err == nil {
+				updated++
+			}
+		}
+	}
+	return updated, results, nil
+}
+
+func (s *Service) handleDetectServerRegions(w http.ResponseWriter, r *http.Request) {
+	updated, results, err := s.DetectServerRegions(r.Context())
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "ops.servers.detect_regions", "server", "all", "ok", map[string]any{"updated": updated})
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{
+		"updated": updated,
+		"results": results,
+	})
+}

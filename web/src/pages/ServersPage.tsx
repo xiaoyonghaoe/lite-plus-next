@@ -1,4 +1,4 @@
-import { Check, Copy, Pencil, Plus, RefreshCw, Search, Terminal, Trash2 } from 'lucide-react';
+import { Check, Copy, Globe, Pencil, Plus, RefreshCw, Search, Terminal, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { confirmAction } from '@/components/ui/confirm-dialog';
@@ -18,6 +18,7 @@ import { SegmentedTabs, UnderlineTabs } from '@/components/ui/tabs';
 import {
   useCalibrateTrafficMutation,
   useDeleteServerMutation,
+  useDetectServerRegionsMutation,
   useFxRates,
   useResetTrafficCalibrationMutation,
   useRotateAgentTokenMutation,
@@ -84,6 +85,41 @@ const TRAFFIC_LIMIT_TYPE_OPTIONS: readonly SelectOption[] = [
   { value: 'up', label: '仅计上行 (Up)' },
   { value: 'down', label: '仅计下行 (Down)' },
   { value: 'min', label: '单向取小 (Min)' },
+];
+
+const REGION_COUNTRY_OPTIONS: readonly SelectOption[] = [
+  { value: '', label: '自动识别（按公网 IP / GeoData）' },
+  { value: 'HK', label: '🇭🇰 中国香港 (HK)' },
+  { value: 'TW', label: '🇹🇼 中国台湾 (TW)' },
+  { value: 'JP', label: '🇯🇵 日本 (JP)' },
+  { value: 'SG', label: '🇸🇬 新加坡 (SG)' },
+  { value: 'KR', label: '🇰🇷 韩国 (KR)' },
+  { value: 'US', label: '🇺🇸 美国 (US)' },
+  { value: 'CA', label: '🇨🇦 加拿大 (CA)' },
+  { value: 'GB', label: '🇬🇧 英国 (GB)' },
+  { value: 'DE', label: '🇩🇪 德国 (DE)' },
+  { value: 'NL', label: '🇳🇱 荷兰 (NL)' },
+  { value: 'FR', label: '🇫🇷 法国 (FR)' },
+  { value: 'LU', label: '🇱🇺 卢森堡 (LU)' },
+  { value: 'CH', label: '🇨🇭 瑞士 (CH)' },
+  { value: 'SE', label: '🇸🇪 瑞典 (SE)' },
+  { value: 'FI', label: '🇫🇮 芬兰 (FI)' },
+  { value: 'IT', label: '🇮🇹 意大利 (IT)' },
+  { value: 'ES', label: '🇪🇸 西班牙 (ES)' },
+  { value: 'PL', label: '🇵🇱 波兰 (PL)' },
+  { value: 'IE', label: '🇮🇪 爱尔兰 (IE)' },
+  { value: 'AU', label: '🇦🇺 澳大利亚 (AU)' },
+  { value: 'MY', label: '🇲🇾 马来西亚 (MY)' },
+  { value: 'TH', label: '🇹🇭 泰国 (TH)' },
+  { value: 'VN', label: '🇻🇳 越南 (VN)' },
+  { value: 'PH', label: '🇵🇭 菲律宾 (PH)' },
+  { value: 'IN', label: '🇮🇳 印度 (IN)' },
+  { value: 'RU', label: '🇷🇺 俄罗斯 (RU)' },
+  { value: 'TR', label: '🇹🇷 土耳其 (TR)' },
+  { value: 'AE', label: '🇦🇪 阿联酋 (AE)' },
+  { value: 'BR', label: '🇧🇷 巴西 (BR)' },
+  { value: 'AR', label: '🇦🇷 阿根廷 (AR)' },
+  { value: 'CN', label: '🇨🇳 中国大陆 (CN)' },
 ];
 
 const TRAFFIC_RESET_TZ_OPTIONS: readonly SelectOption[] = [
@@ -156,7 +192,7 @@ function toDraft(s: ServerItem): ServerDraft {
   return {
     uuid: s.uuid,
     name: s.name ?? '',
-    region: s.region_override || s.region || '',
+    region: (s.region_override || '').trim().toUpperCase(),
     tags: s.tags ?? '',
     ssh_port: s.ssh_port || 22,
     dial_stack: s.dial_stack || 'dual',
@@ -186,6 +222,7 @@ export function ServersPage() {
   const calibrateMutation = useCalibrateTrafficMutation();
   const resetCalibMutation = useResetTrafficCalibrationMutation();
   const rotateMutation = useRotateAgentTokenMutation();
+  const detectRegionsMutation = useDetectServerRegionsMutation();
 
   const [search, setSearch] = useState('');
   const [editOpen, setEditOpen] = useState(false);
@@ -238,6 +275,26 @@ export function ServersPage() {
     }
     return [...BILLING_CURRENCY_OPTIONS, { value: cur, label: cur }];
   }, [draft.billing_currency]);
+
+  const editingServer = useMemo(
+    () => (draft.uuid ? servers.find((s) => s.uuid === draft.uuid) ?? null : null),
+    [servers, draft.uuid],
+  );
+
+  const regionCountryOptions = useMemo<SelectOption[]>(() => {
+    const autoLabel = editingServer?.region
+      ? `自动识别（当前：${editingServer.region}）`
+      : '自动识别（按公网 IP / GeoData）';
+    const base: SelectOption[] = [
+      { value: '', label: autoLabel },
+      ...REGION_COUNTRY_OPTIONS.slice(1),
+    ];
+    const cur = draft.region.trim().toUpperCase();
+    if (cur && !base.some((o) => o.value === cur)) {
+      base.push({ value: cur, label: `🌐 ${cur}` });
+    }
+    return base;
+  }, [draft.region, editingServer?.region]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -431,6 +488,23 @@ export function ServersPage() {
               className="pl-8 bg-card"
             />
           </div>
+          <Button
+            variant="outline"
+            disabled={detectRegionsMutation.isPending || servers.length === 0}
+            onClick={() => {
+              setErrorState(null);
+              detectRegionsMutation.mutate(undefined, {
+                onSuccess: (res) => {
+                  const total = Object.keys(res.results ?? {}).length;
+                  setNotice(`国家自动识别完成：匹配 ${total} 台服务器（更新 ${res.updated} 台）`);
+                },
+                onError: (err) => setErrorState(err),
+              });
+            }}
+          >
+            <Globe className={`h-3.5 w-3.5 ${detectRegionsMutation.isPending ? 'animate-spin' : ''}`} />
+            <span>{detectRegionsMutation.isPending ? '识别中...' : '自动识别国家'}</span>
+          </Button>
           <Button onClick={openNew}>
             <Plus className="h-3.5 w-3.5" />
             <span>添加服务器</span>
@@ -704,12 +778,12 @@ export function ServersPage() {
                   />
                 </div>
                 <div className="sm:col-span-3 space-y-1.5">
-                  <Label className="text-muted-foreground">国家 / 地区码</Label>
-                  <Input
-                    type="text"
+                  <Label className="text-muted-foreground">国家 / 地区</Label>
+                  <AppSelect
                     value={draft.region}
-                    onChange={(e) => setDraft({ ...draft, region: e.target.value })}
-                    placeholder="US / JP / HK / SG"
+                    onValueChange={(v) => setDraft({ ...draft, region: v })}
+                    options={regionCountryOptions}
+                    ariaLabel="国家或地区"
                   />
                 </div>
                 <div className="sm:col-span-3 space-y-1.5">

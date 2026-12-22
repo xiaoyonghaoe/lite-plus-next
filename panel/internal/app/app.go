@@ -147,6 +147,10 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	opsSvc := ops.NewService(store.DB, keyRing, hub, auditSvc, notifySvc, billingSvc, opsOpts...)
 
 	nodemgtSvc := nodemgt.NewService(store.DB, keyRing, hub, cfSvc)
+	if cfg.DataDir != "" {
+		nodemgtSvc.SetDataDir(cfg.DataDir)
+	}
+	opsSvc.SetGeoIPLookup(nodemgtSvc.LookupCountryISO)
 	if opts.ACMEIssuer != nil {
 		nodemgtSvc.SetACMEIssuer(opts.ACMEIssuer)
 	}

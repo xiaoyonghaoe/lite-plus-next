@@ -2,12 +2,17 @@ package nodemgt
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -72,6 +77,9 @@ type rawGeoManifestV1 struct {
 		Geosite *rawGeoFileEntry `json:"geosite"`
 		GeoIP   *rawGeoFileEntry `json:"geoip"`
 	} `json:"dat"`
+	MMDB struct {
+		Country *rawGeoFileEntry `json:"country"`
+	} `json:"mmdb"`
 	Rules struct {
 		Geosite []rawGeoRuleEntry `json:"geosite"`
 		GeoIP   []rawGeoRuleEntry `json:"geoip"`
@@ -255,6 +263,14 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 				SHA256: rawManifest.Dat.GeoIP.SHA256,
 			})
 		}
+		if rawManifest.MMDB.Country != nil && rawManifest.MMDB.Country.Path != "" {
+			manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
+				Kind:   "country_mmdb",
+				Code:   "country",
+				URL:    cfg.BuildGeoAssetURL(rawManifest.MMDB.Country.Path),
+				SHA256: rawManifest.MMDB.Country.SHA256,
+			})
+		}
 		for _, r := range rawManifest.Rules.Geosite {
 			if r.Code == "" {
 				continue
@@ -316,6 +332,13 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 
 	if changed {
 		s.ClearSRSCache()
+		// Refresh local Country.mmdb if present in manifest.
+		for _, a := range manifest.Assets {
+			if a.Kind == "country_mmdb" && a.URL != "" {
+				_ = s.syncCountryMMDB(ctx, a.URL, a.SHA256)
+				break
+			}
+		}
 		// Push updated snapshots to nodes that have active geo routes.
 		rows, rerr := s.db.QueryContext(ctx, `
 			SELECT DISTINCT rn.node_uuid
@@ -472,4 +495,126 @@ func (s *Service) findManifestAsset(ctx context.Context, kind, code string) (wsp
 		}
 	}
 	return wsproto.GeoAssetRef{}, false
+}
+
+func (s *Service) countryMMDBFilePath() string {
+	s.geoIPMu.RLock()
+	dir := s.dataDir
+	s.geoIPMu.RUnlock()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "geodata", "Country.mmdb")
+}
+
+func (s *Service) syncCountryMMDB(ctx context.Context, assetURL, expectedSHA string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download Country.mmdb status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 25<<20))
+	if err != nil {
+		return err
+	}
+	if expectedSHA != "" {
+		sum := sha256.Sum256(raw)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), strings.TrimSpace(expectedSHA)) {
+			return errors.New("Country.mmdb sha256 mismatch")
+		}
+	}
+	parsed, err := georule.ParseCountryMMDB(raw)
+	if err != nil {
+		return err
+	}
+	if dst := s.countryMMDBFilePath(); dst != "" {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
+			_ = os.WriteFile(dst, raw, 0o644)
+		}
+	}
+	s.geoIPMu.Lock()
+	s.mmdbCache = parsed
+	s.geoIPCache = make(map[string]string)
+	s.geoIPMu.Unlock()
+	return nil
+}
+
+// LookupCountryISO resolves an IPv4/IPv6 address to an uppercase 2-letter ISO country code.
+// Tier 1: local GeoData Country.mmdb (zero-latency offline lookup; supports full global MMDB or CN-only MMDB).
+// Tier 2: cached fallback via api.country.is when the local MMDB does not contain the IP (e.g. overseas VPS IP on a CN-only MMDB).
+func (s *Service) LookupCountryISO(ctx context.Context, ipStr string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() {
+		return ""
+	}
+	key := addr.String()
+
+	s.geoIPMu.RLock()
+	if cached, ok := s.geoIPCache[key]; ok {
+		s.geoIPMu.RUnlock()
+		return cached
+	}
+	mmdb := s.mmdbCache
+	s.geoIPMu.RUnlock()
+
+	if mmdb == nil {
+		if p := s.countryMMDBFilePath(); p != "" {
+			if loaded, err := georule.OpenCountryMMDB(p); err == nil {
+				s.geoIPMu.Lock()
+				s.mmdbCache = loaded
+				s.geoIPMu.Unlock()
+				mmdb = loaded
+			}
+		}
+	}
+	if mmdb != nil {
+		if iso := mmdb.LookupISO(key); len(iso) == 2 {
+			s.geoIPMu.Lock()
+			s.geoIPCache[key] = iso
+			s.geoIPMu.Unlock()
+			return iso
+		}
+	}
+
+	// Tier 2: lightweight cached online lookup (handles overseas IPs when GeoData Country.mmdb is CN-only).
+	lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(lookupCtx, http.MethodGet, "https://api.country.is/"+key, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Lite-Plus-Next-GeoIP/2.0")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var res struct {
+		Country string `json:"country"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&res); err != nil {
+		return ""
+	}
+	iso := strings.ToUpper(strings.TrimSpace(res.Country))
+	if len(iso) == 2 {
+		s.geoIPMu.Lock()
+		s.geoIPCache[key] = iso
+		s.geoIPMu.Unlock()
+		return iso
+	}
+	return ""
 }

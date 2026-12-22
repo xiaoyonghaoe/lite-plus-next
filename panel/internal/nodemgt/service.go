@@ -20,6 +20,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/ws"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -65,10 +66,15 @@ type Service struct {
 	cfSvc      *cf.Service
 	acmeIssuer ACMEIssuer
 	httpClient *http.Client
+	dataDir    string
 	now        func() time.Time
 
 	srsCacheMu sync.RWMutex
 	srsCache   map[string]*cachedSRS
+
+	geoIPMu    sync.RWMutex
+	mmdbCache  *georule.CountryMMDB
+	geoIPCache map[string]string
 
 	syncMu         sync.RWMutex
 	nodeSyncStates map[string]NodeSyncState
@@ -90,11 +96,19 @@ func NewService(sqlDB *sql.DB, keys *crypto.KeyRing, hub HubClient, cfSvc *cf.Se
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
 		now:            db.NowUTC,
 		srsCache:       make(map[string]*cachedSRS),
+		geoIPCache:     make(map[string]string),
 		nodeSyncStates: make(map[string]NodeSyncState),
 	}
 	s.loadNodeSyncStates(context.Background())
 	s.acmeIssuer = NewACMEv2Issuer(sqlDB, keys, "")
 	return s
+}
+
+// SetDataDir sets the writable data directory used for caching synced GeoData assets (e.g. Country.mmdb).
+func (s *Service) SetDataDir(dir string) {
+	s.geoIPMu.Lock()
+	s.dataDir = strings.TrimSpace(dir)
+	s.geoIPMu.Unlock()
 }
 
 // SetACMEIssuer overrides the ACME DNS-01 issuer (e.g. for tests or custom ACME directory).

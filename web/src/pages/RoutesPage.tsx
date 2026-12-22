@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   useDeleteRouteMutation,
@@ -37,7 +38,7 @@ import {
   TableRow,
 } from '@/components/ui/card';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '@/components/ui/Feedback';
-import { Input, Textarea } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { Modal } from '@/components/ui/Modal';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { Pill } from '@/components/ui/Pill';
@@ -93,6 +94,41 @@ const DEFAULT_GEO: GeoDataSourceConfig = {
   strict_parity: true,
 };
 
+const PORT_PRESET_OPTIONS = [
+  { value: '', label: '不限端口（全部端口）' },
+  { value: '80,443', label: '80,443（Web HTTP / HTTPS）' },
+  { value: '443', label: '443（仅 HTTPS / QUIC）' },
+  { value: '80', label: '80（仅 HTTP）' },
+  { value: '53', label: '53（DNS）' },
+  { value: '22', label: '22（SSH）' },
+  { value: '80,443,8080,8443', label: '80,443,8080,8443（常用 Web 端口）' },
+  { value: '__custom__', label: '自定义端口 / 区间...' },
+] as const;
+
+const PORT_PRESET_VALUES = new Set<string>(
+  PORT_PRESET_OPTIONS.map((o) => o.value).filter((v) => v !== '__custom__'),
+);
+
+const COMMON_IP_PRESETS = [
+  { value: '10.0.0.0/8', label: '10.0.0.0/8（私有网段 A 类）' },
+  { value: '172.16.0.0/12', label: '172.16.0.0/12（私有网段 B 类）' },
+  { value: '192.168.0.0/16', label: '192.168.0.0/16（局域网 C 类）' },
+  { value: '100.64.0.0/10', label: '100.64.0.0/10（CGNAT / Tailscale / NetBird）' },
+] as const;
+
+function parseRuleTokenList(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\n,]+/)) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 export function RoutesPage() {
   const routesQuery = useRoutes();
   const serversQuery = useServers();
@@ -113,6 +149,9 @@ export function RoutesPage() {
   const [nodeFilter, setNodeFilter] = useState('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<RouteDraft>(EMPTY_ROUTE);
+  const [customDomainInput, setCustomDomainInput] = useState('');
+  const [customIpInput, setCustomIpInput] = useState('');
+  const [customPortMode, setCustomPortMode] = useState(false);
 
   const [geoDraft, setGeoDraft] = useState<GeoDataSourceConfig | null>(null);
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -238,6 +277,9 @@ export function RoutesPage() {
       ipsText: prefill?.ip ?? '',
       node_uuids: servers.map((s) => s.uuid),
     });
+    setCustomDomainInput('');
+    setCustomIpInput('');
+    setCustomPortMode(false);
     setModalOpen(true);
   };
 
@@ -278,6 +320,9 @@ export function RoutesPage() {
       failover_policy: r.failover_policy ?? 'none',
       backup_outbound_tag: r.backup_outbound_tag ?? '',
     });
+    setCustomDomainInput('');
+    setCustomIpInput('');
+    setCustomPortMode(Boolean(r.ports && !PORT_PRESET_VALUES.has(r.ports.trim())));
     setModalOpen(true);
   };
 
@@ -406,7 +451,8 @@ export function RoutesPage() {
     setErrorState(null);
     try {
       const nodeId = testNode || servers[0]?.uuid || '';
-      let inbId = inbounds[0]?.id || '';
+      const nodeInbounds = inbounds.filter((i) => !nodeId || i.node_uuid === nodeId);
+      let inbId = nodeInbounds[0]?.id || inbounds[0]?.id || '';
       let virtualInboundId: number | null | undefined = undefined;
       if (testInbound) {
         const [parsedInb, parsedVid] = testInbound.split('::');
@@ -433,20 +479,88 @@ export function RoutesPage() {
     }
   };
 
-  const filteredGeoCatalog = useMemo(() => {
-    const sourceCatalog =
+  const fullGeoCatalog = useMemo(
+    () =>
       effectiveGeo.catalog && effectiveGeo.catalog.length > 0
         ? effectiveGeo.catalog
-        : BUILTIN_GEO_RULES;
+        : BUILTIN_GEO_RULES,
+    [effectiveGeo.catalog],
+  );
+
+  const geositeSelectOptions = useMemo(
+    () => [
+      { value: '__pick__', label: '从 GeoSite 规则集下拉添加...' },
+      ...fullGeoCatalog
+        .filter((g) => g.kind === 'geosite')
+        .map((g) => ({
+          value: `geosite:${g.code}`,
+          label: `geosite:${g.code} · ${g.label}`,
+        })),
+    ],
+    [fullGeoCatalog],
+  );
+
+  const geoipSelectOptions = useMemo(
+    () => [
+      { value: '__pick__', label: '从 GeoIP / 常用网段下拉添加...' },
+      ...fullGeoCatalog
+        .filter((g) => g.kind === 'geoip')
+        .map((g) => ({
+          value: `geoip:${g.code}`,
+          label: `geoip:${g.code} · ${g.label}`,
+        })),
+      ...COMMON_IP_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+    ],
+    [fullGeoCatalog],
+  );
+
+  const domainTokens = useMemo(() => parseRuleTokenList(draft.domainsText), [draft.domainsText]);
+  const ipTokens = useMemo(() => parseRuleTokenList(draft.ipsText), [draft.ipsText]);
+
+  const addDomainToken = (rawVal: string) => {
+    const val = rawVal.trim();
+    if (!val || val === '__pick__') return;
+    const next = parseRuleTokenList(`${draft.domainsText}\n${val}`);
+    setDraft((prev) => ({ ...prev, domainsText: next.join('\n') }));
+  };
+
+  const removeDomainToken = (token: string) => {
+    const next = domainTokens.filter((t) => t !== token);
+    setDraft((prev) => ({ ...prev, domainsText: next.join('\n') }));
+  };
+
+  const addIpToken = (rawVal: string) => {
+    const val = rawVal.trim();
+    if (!val || val === '__pick__') return;
+    const next = parseRuleTokenList(`${draft.ipsText}\n${val}`);
+    setDraft((prev) => ({ ...prev, ipsText: next.join('\n') }));
+  };
+
+  const removeIpToken = (token: string) => {
+    const next = ipTokens.filter((t) => t !== token);
+    setDraft((prev) => ({ ...prev, ipsText: next.join('\n') }));
+  };
+
+  const isCustomPort = customPortMode || (draft.ports.trim() !== '' && !PORT_PRESET_VALUES.has(draft.ports.trim()));
+  const selectedPortPreset = isCustomPort ? '__custom__' : draft.ports.trim();
+
+  const testerEligibleInbounds = useMemo(() => {
+    const activeNode = testNode || servers[0]?.uuid || '';
+    if (!activeNode) return inbounds;
+    const filtered = inbounds.filter((i) => i.node_uuid === activeNode);
+    return filtered.length > 0 ? filtered : inbounds;
+  }, [inbounds, testNode, servers]);
+
+  const filteredGeoCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
-    if (!q) return sourceCatalog;
-    return sourceCatalog.filter(
+    if (!q) return fullGeoCatalog;
+    return fullGeoCatalog.filter(
       (g) =>
         g.code.toLowerCase().includes(q) ||
         g.label.toLowerCase().includes(q) ||
         g.category.toLowerCase().includes(q),
     );
-  }, [catalogSearch, effectiveGeo.catalog]);
+  }, [catalogSearch, fullGeoCatalog]);
 
   return (
     <section className="space-y-4 text-xs">
@@ -960,25 +1074,28 @@ export function RoutesPage() {
               路由命中测试器（内置 .srs 二进制求值器 + 目标节点模拟）
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              支持按源入站与用户授权联合校验，展示逐条规则命中轨迹
+              支持按源入站与用户授权联合校验，完整展示逐条规则命中轨迹与最终出站
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+            <div className="space-y-1.5 min-w-0">
               <span className="block text-muted-foreground">目标节点</span>
               <AppSelect
                 value={testNode}
-                onValueChange={setTestNode}
+                onValueChange={(nextNode) => {
+                  setTestNode(nextNode);
+                  setTestInbound('');
+                }}
                 ariaLabel="选择测试目标节点"
                 className="bg-card"
                 options={[
-                  { value: '', label: '自动首节点' },
+                  { value: '', label: servers[0] ? `自动首节点 (${servers[0].name})` : '自动首节点' },
                   ...servers.map((s) => ({ value: s.uuid, label: s.name })),
                 ]}
               />
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5 min-w-0">
               <span className="block text-muted-foreground">源入站 / 虚拟入站</span>
               <AppSelect
                 value={testInbound}
@@ -986,8 +1103,13 @@ export function RoutesPage() {
                 ariaLabel="选择测试源入站"
                 className="bg-card"
                 options={[
-                  { value: '', label: '自动首入站' },
-                  ...inbounds.flatMap((i) => [
+                  {
+                    value: '',
+                    label: testerEligibleInbounds[0]
+                      ? `自动首入站 (${testerEligibleInbounds[0].name})`
+                      : '自动首入站',
+                  },
+                  ...testerEligibleInbounds.flatMap((i) => [
                     { value: i.id, label: `${i.name} (${i.core})` },
                     ...i.virtual_inbounds.map((v) => ({
                       value: `${i.id}::${v.id}`,
@@ -997,7 +1119,7 @@ export function RoutesPage() {
                 ]}
               />
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5 min-w-0">
               <span className="block text-muted-foreground">检查用户（可选）</span>
               <AppSelect
                 value={testUser}
@@ -1010,16 +1132,20 @@ export function RoutesPage() {
                 ]}
               />
             </div>
-            <label className="space-y-1">
+            <div className="space-y-1.5 min-w-0">
               <span className="block text-muted-foreground">测试目标域名 / IP</span>
               <Input
                 value={testTarget}
                 onChange={(e) => setTestTarget(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleRunHitTest();
+                }}
+                placeholder="如 api.openai.com 或 1.1.1.1"
                 className="font-mono"
               />
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 min-w-0">
+              <div className="space-y-1.5 min-w-0">
                 <span className="block text-muted-foreground">目标端口</span>
                 <NumberInput
                   min={1}
@@ -1028,8 +1154,8 @@ export function RoutesPage() {
                   onChange={(v) => setTestPort(v)}
                   className={NUMBER_INPUT_CLASS}
                 />
-              </label>
-              <div className="space-y-1">
+              </div>
+              <div className="space-y-1.5 min-w-0">
                 <span className="block text-muted-foreground">协议</span>
                 <AppSelect
                   value={testNet}
@@ -1043,7 +1169,7 @@ export function RoutesPage() {
                 />
               </div>
             </div>
-            <div className="flex items-end">
+            <div className="flex items-end min-w-0">
               <Button
                 className="w-full"
                 disabled={hitTestMutation.isPending}
@@ -1054,14 +1180,14 @@ export function RoutesPage() {
                 ) : (
                   <Play className="h-3.5 w-3.5" />
                 )}
-                {hitTestMutation.isPending ? '测试中...' : '执行路由测试'}
+                <span>{hitTestMutation.isPending ? '测试中...' : '执行路由测试'}</span>
               </Button>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-muted-foreground py-1">快捷目标：</span>
-            {['ppemby.com', 'api.openai.com', 'baidu.com', 'bybit.com', '192.168.1.1'].map(
+            {['ppemby.com', 'api.openai.com', 'baidu.com', 'google.com', '192.168.1.1'].map(
               (chip) => (
                 <Button
                   key={chip}
@@ -1077,15 +1203,19 @@ export function RoutesPage() {
           </div>
 
           {testResult && (
-            <div className="p-3.5 rounded-lg bg-muted/40 border border-border space-y-2.5 text-xs">
+            <div className="p-4 rounded-xl bg-muted/35 border border-border space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-muted-foreground">最终出站：</span>
-                  <Pill variant="success">{testResult.final_outbound}</Pill>
-                  {testResult.matched_rule_name && (
+                  <Pill variant="success" className="font-mono">
+                    {testResult.final_outbound}
+                  </Pill>
+                  {testResult.matched_rule_name ? (
                     <span className="text-muted-foreground">
                       命中规则：<strong className="text-foreground">{testResult.matched_rule_name}</strong>
                     </span>
+                  ) : (
+                    <span className="text-muted-foreground">未命中自定义规则（走默认兜底）</span>
                   )}
                 </div>
                 {testResult.user_authorized !== null && (
@@ -1094,31 +1224,59 @@ export function RoutesPage() {
                   </Pill>
                 )}
               </div>
+
               {testResult.dns_ips.length > 0 && (
-                <div className="text-[11px] font-mono text-muted-foreground">
+                <div className="text-[11px] font-mono text-muted-foreground break-all">
                   DNS 解析：{testResult.dns_ips.join(', ')}
                 </div>
               )}
+
               {testResult.warnings.map((w, idx) => (
-                <div key={idx} className="p-2 rounded-lg soft-warning-box text-[11px]">
+                <div key={idx} className="p-2.5 rounded-lg soft-warning-box text-[11px] break-words">
                   ⚠️ {w}
                 </div>
               ))}
-              <div className="divide-y divide-border rounded-lg border border-border bg-card overflow-hidden">
-                {testResult.trace.map((step) => (
-                  <div key={step.rule_id} className="px-3 py-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-muted-foreground">
-                        P{step.priority}
-                      </span>
-                      <span className="font-medium">{step.rule_name}</span>
-                      <span className="text-muted-foreground">{step.reason}</span>
-                    </div>
-                    <Pill variant={step.matched ? 'success' : 'muted'}>
-                      {step.matched ? 'HIT' : 'SKIP'}
-                    </Pill>
-                  </div>
-                ))}
+
+              <div className="rounded-lg border border-border bg-card overflow-hidden">
+                <Table className="min-w-[560px]">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="w-16">优先级</TableHead>
+                      <TableHead className="w-40">规则名称</TableHead>
+                      <TableHead>匹配详情</TableHead>
+                      <TableHead className="w-20 text-right">结果</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {testResult.trace.length === 0 ? (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
+                          该节点暂无启用中的自定义路由规则，流量将直接走默认兜底出站{' '}
+                          <code className="font-mono text-foreground">{testResult.final_outbound}</code>
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      testResult.trace.map((step) => (
+                        <TableRow key={step.rule_id}>
+                          <TableCell className="font-mono text-muted-foreground whitespace-nowrap">
+                            P{step.priority}
+                          </TableCell>
+                          <TableCell className="font-medium text-foreground break-words">
+                            {step.rule_name}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground whitespace-normal break-words leading-relaxed">
+                            {step.reason || '—'}
+                          </TableCell>
+                          <TableCell className="text-right whitespace-nowrap">
+                            <Pill variant={step.matched ? 'success' : 'muted'}>
+                              {step.matched ? 'HIT' : 'SKIP'}
+                            </Pill>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
               </div>
             </div>
           )}
@@ -1380,47 +1538,171 @@ export function RoutesPage() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="space-y-1">
-            <span className="block text-muted-foreground">
-              域名条件（每行或逗号分隔，支持 geosite:/full:/keyword:）
-            </span>
-            <Textarea
-              rows={4}
-              value={draft.domainsText}
-              onChange={(e) => setDraft({ ...draft, domainsText: e.target.value })}
-              placeholder={'geosite:openai\nfull:api.example.com'}
-              className="font-mono"
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {/* Domain Conditions: GeoSite Dropdown + Custom Input + Chips */}
+          <div className="p-3 rounded-xl border border-border bg-muted/30 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">域名条件（GeoSite / 自定义）</span>
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                {domainTokens.length} 项
+              </span>
+            </div>
+            <AppSelect
+              value="__pick__"
+              onValueChange={(val) => {
+                if (val && val !== '__pick__') addDomainToken(val);
+              }}
+              ariaLabel="下拉选择域名条件"
+              options={geositeSelectOptions}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="block text-muted-foreground">
-              IP 条件（支持 geoip:private / geoip:cn / CIDR）
-            </span>
-            <Textarea
-              rows={4}
-              value={draft.ipsText}
-              onChange={(e) => setDraft({ ...draft, ipsText: e.target.value })}
-              placeholder={'geoip:private\n10.0.0.0/8'}
-              className="font-mono"
+            <div className="flex items-center gap-1.5">
+              <Input
+                value={customDomainInput}
+                onChange={(e) => setCustomDomainInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addDomainToken(customDomainInput);
+                    setCustomDomainInput('');
+                  }
+                }}
+                placeholder="手动补充，如 domain:example.com / full:a.com"
+                className="font-mono"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!customDomainInput.trim()}
+                onClick={() => {
+                  addDomainToken(customDomainInput);
+                  setCustomDomainInput('');
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加</span>
+              </Button>
+            </div>
+            {domainTokens.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {domainTokens.map((tok) => (
+                  <span
+                    key={tok}
+                    className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-primary"
+                  >
+                    <span>{tok}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeDomainToken(tok)}
+                      aria-label={`移除 ${tok}`}
+                      className="hover:text-destructive transition-colors"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* IP Conditions: GeoIP Dropdown + Custom CIDR Input + Chips */}
+          <div className="p-3 rounded-xl border border-border bg-muted/30 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">IP 条件（GeoIP / CIDR）</span>
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                {ipTokens.length} 项
+              </span>
+            </div>
+            <AppSelect
+              value="__pick__"
+              onValueChange={(val) => {
+                if (val && val !== '__pick__') addIpToken(val);
+              }}
+              ariaLabel="下拉选择 IP 条件"
+              options={geoipSelectOptions}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="block text-muted-foreground">端口区间 (CSV)</span>
-            <Input
-              value={draft.ports}
-              onChange={(e) => setDraft({ ...draft, ports: e.target.value })}
-              placeholder="80,443,8000-8080"
-              className="font-mono"
+            <div className="flex items-center gap-1.5">
+              <Input
+                value={customIpInput}
+                onChange={(e) => setCustomIpInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addIpToken(customIpInput);
+                    setCustomIpInput('');
+                  }
+                }}
+                placeholder="手动补充，如 10.0.0.0/8 或 2001:db8::/32"
+                className="font-mono"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!customIpInput.trim()}
+                onClick={() => {
+                  addIpToken(customIpInput);
+                  setCustomIpInput('');
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加</span>
+              </Button>
+            </div>
+            {ipTokens.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {ipTokens.map((tok) => (
+                  <span
+                    key={tok}
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-[var(--warning)]"
+                  >
+                    <span>{tok}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeIpToken(tok)}
+                      aria-label={`移除 ${tok}`}
+                      className="hover:text-destructive transition-colors"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Ports Preset Dropdown + Optional Custom Input */}
+          <div className="space-y-1.5">
+            <span className="block text-muted-foreground">目标端口</span>
+            <AppSelect
+              value={selectedPortPreset}
+              onValueChange={(val) => {
+                if (val === '__custom__') {
+                  setCustomPortMode(true);
+                } else {
+                  setCustomPortMode(false);
+                  setDraft({ ...draft, ports: val });
+                }
+              }}
+              ariaLabel="选择目标端口"
+              options={PORT_PRESET_OPTIONS}
             />
-          </label>
-          <div className="space-y-1">
+            {isCustomPort && (
+              <Input
+                value={draft.ports}
+                onChange={(e) => setDraft({ ...draft, ports: e.target.value })}
+                placeholder="自定义端口或区间，如 80,443,8000-8080"
+                className="font-mono mt-1.5"
+              />
+            )}
+          </div>
+
+          <div className="space-y-1.5">
             <span className="block text-muted-foreground">传输网络</span>
             <AppSelect
               value={draft.network}
               onValueChange={(val) => setDraft({ ...draft, network: val })}
               ariaLabel="选择传输网络"
-              className="bg-card"
               options={[
                 { value: '', label: '不限 (TCP + UDP)' },
                 { value: 'tcp', label: '仅 TCP' },

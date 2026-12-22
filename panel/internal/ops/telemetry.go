@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
@@ -128,10 +129,34 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 
 	ipChanged := false
 	if needInitialMeta || metaChanged || needPeriodicSync {
-		var oldIP4, oldIP6 string
-		_ = s.db.QueryRowContext(ctx, `SELECT ipv4, ipv6 FROM servers WHERE uuid = ?`, nodeUUID).Scan(&oldIP4, &oldIP6)
+		var oldIP4, oldIP6, oldRegion string
+		_ = s.db.QueryRowContext(ctx, `SELECT ipv4, ipv6, region FROM servers WHERE uuid = ?`, nodeUUID).Scan(&oldIP4, &oldIP6, &oldRegion)
 		ipChanged = (payload.PublicIPv4 != "" && payload.PublicIPv4 != oldIP4) ||
 			(payload.PublicIPv6 != "" && payload.PublicIPv6 != oldIP6)
+
+		detectedRegion := strings.TrimSpace(payload.Region)
+		if detectedRegion == "" && (oldRegion == "" || ipChanged) {
+			effectiveIP := payload.PublicIPv4
+			if effectiveIP == "" {
+				effectiveIP = oldIP4
+			}
+			if effectiveIP == "" {
+				effectiveIP = payload.PublicIPv6
+			}
+			if effectiveIP == "" {
+				effectiveIP = oldIP6
+			}
+			if effectiveIP != "" {
+				s.mu.RLock()
+				lookupFn := s.geoIPLookup
+				s.mu.RUnlock()
+				if lookupFn != nil {
+					if iso := lookupFn(ctx, effectiveIP); len(iso) == 2 {
+						detectedRegion = iso
+					}
+				}
+			}
+		}
 
 		nowStr := db.FormatUTC(now)
 		_, _ = s.db.ExecContext(ctx, `
@@ -145,7 +170,7 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 				updated_at = ?
 			WHERE uuid = ?
 		`, payload.PublicIPv4, payload.PublicIPv4, payload.PublicIPv6, payload.PublicIPv6,
-			payload.Region, payload.Region, capsBytes, capsBytes, nowStr, nowStr, nodeUUID)
+			detectedRegion, detectedRegion, capsBytes, capsBytes, nowStr, nowStr, nodeUUID)
 	}
 	if ipChanged {
 		s.mu.RLock()

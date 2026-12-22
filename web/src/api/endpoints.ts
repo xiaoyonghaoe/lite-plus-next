@@ -530,6 +530,18 @@ export function useServerInstallCommand(uuid: string | null, rawToken?: string |
   });
 }
 
+export function useDetectServerRegionsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiRequest<{ updated: number; results: Record<string, string> }>(
+        '/api/v1/servers/detect-regions',
+        { method: 'POST' },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['servers'] }),
+  });
+}
+
 export function useRotateAgentTokenMutation() {
   const qc = useQueryClient();
   return useMutation({

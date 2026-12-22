@@ -38,6 +38,7 @@ type Service struct {
 	billing  *billing.Service
 	kv            KVClient
 	onIPChanged   func(ctx context.Context, nodeUUID string)
+	geoIPLookup   func(ctx context.Context, ip string) string
 	panelURL      string
 	dbPath        string
 	dataDir       string
@@ -127,6 +128,13 @@ func WithOnPublicIPChanged(fn func(ctx context.Context, nodeUUID string)) Option
 func (s *Service) SetOnPublicIPChanged(fn func(ctx context.Context, nodeUUID string)) {
 	s.mu.Lock()
 	s.onIPChanged = fn
+	s.mu.Unlock()
+}
+
+// SetGeoIPLookup registers an IP -> ISO country code lookup function (backed by GeoData Country.mmdb + fallback).
+func (s *Service) SetGeoIPLookup(fn func(ctx context.Context, ip string) string) {
+	s.mu.Lock()
+	s.geoIPLookup = fn
 	s.mu.Unlock()
 }
 
@@ -241,6 +249,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("GET /api/v1/servers", readScoped(s.handleListServers))
 	mux.Handle("POST /api/v1/servers", sessionOnly(s.handleCreateServer))
 	mux.Handle("POST /api/v1/servers/reorder", operateScoped(s.handleReorderServers))
+	mux.Handle("POST /api/v1/servers/detect-regions", operateScoped(s.handleDetectServerRegions))
 	mux.Handle("GET /api/v1/servers/{uuid}", readScoped(s.handleGetServer))
 	mux.Handle("PUT /api/v1/servers/{uuid}", operateScoped(s.handleUpdateServer))
 	mux.Handle("DELETE /api/v1/servers/{uuid}", sessionOnly(s.handleDeleteServer))

@@ -1,15 +1,20 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMe } from '../api/auth';
 import {
   useCfCredentials,
   useCfEdgeConfig,
   useDeleteCfCredentialMutation,
   useDeletePasskeyMutation,
+  useGenerateProbeUuidMutation,
   useGenerateSshTotpMutation,
   usePasskeys,
+  useProxyUsers,
+  usePushSshTotpMutation,
   useRegisterPasskeyMutation,
   useRenamePasskeyMutation,
   useSaveCfEdgeConfigMutation,
+  useSyncSubKvMutation,
   useTotpConfirmMutation,
   useTotpDisableMutation,
   useTotpSetupMutation,
@@ -22,7 +27,7 @@ import { EmptyState, FeedbackBanner, PageTabs } from '../components/ui/Feedback'
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { QrCodeSvg } from '../components/ui/QrCodeSvg';
-import { copyToClipboard, formatDateTime, generateUuidV4 } from '../lib/format';
+import { copyText, formatDateTime } from '../lib/format';
 
 type SettingsTab = 'dns' | 'kv' | 'ssh2fa' | 'security';
 
@@ -42,6 +47,7 @@ const DEFAULT_EDGE: CfEdgeConfig = {
 };
 
 export function SettingsCfPage() {
+  const navigate = useNavigate();
   const [tab, setTab] = useState<SettingsTab>('dns');
   const [credOpen, setCredOpen] = useState(false);
   const [credDraft, setCredDraft] = useState<{
@@ -56,9 +62,10 @@ export function SettingsCfPage() {
   const [edgeDraft, setEdgeDraft] = useState<CfEdgeConfig | null>(null);
   const [pubKvToken, setPubKvToken] = useState('');
   const [sshKvToken, setSshKvToken] = useState('');
-  const [sshPollIntervalSec, setSshPollIntervalSec] = useState('10');
-  const [sshDefaultTtlMin, setSshDefaultTtlMin] = useState('30');
   const [subPreviewOpen, setSubPreviewOpen] = useState(false);
+  const [previewUserId, setPreviewUserId] = useState<string>('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [modalCopyErr, setModalCopyErr] = useState<string | null>(null);
   const [sshTotpModal, setSshTotpModal] = useState<{
     secret: string;
     otpauth_url: string;
@@ -80,12 +87,16 @@ export function SettingsCfPage() {
   const credsQuery = useCfCredentials();
   const edgeQuery = useCfEdgeConfig();
   const passkeysQuery = usePasskeys();
+  const proxyUsersQuery = useProxyUsers();
 
   const upsertCredMutation = useUpsertCfCredentialMutation();
   const verifyCredMutation = useVerifyCfCredentialMutation();
   const deleteCredMutation = useDeleteCfCredentialMutation();
   const saveEdgeMutation = useSaveCfEdgeConfigMutation();
+  const genProbeUuidMutation = useGenerateProbeUuidMutation();
+  const syncSubKvMutation = useSyncSubKvMutation();
   const genSshTotpMutation = useGenerateSshTotpMutation();
+  const pushSshTotpMutation = usePushSshTotpMutation();
   const registerPasskeyMutation = useRegisterPasskeyMutation();
   const renamePasskeyMutation = useRenamePasskeyMutation();
   const deletePasskeyMutation = useDeletePasskeyMutation();
@@ -96,10 +107,45 @@ export function SettingsCfPage() {
   const creds = useMemo(() => credsQuery.data ?? [], [credsQuery.data]);
   const edge = edgeDraft ?? edgeQuery.data ?? DEFAULT_EDGE;
   const passkeys = passkeysQuery.data ?? [];
+  const proxyUsers = useMemo(
+    () => (proxyUsersQuery.data ?? []).filter((u) => Boolean(u.subscription_token)),
+    [proxyUsersQuery.data],
+  );
+
+  const selectedPreviewUser = useMemo(() => {
+    if (proxyUsers.length === 0) return null;
+    return (
+      proxyUsers.find((u) => u.id === previewUserId) ??
+      proxyUsers.find((u) => u.status === 'active') ??
+      proxyUsers[0] ??
+      null
+    );
+  }, [proxyUsers, previewUserId]);
 
   const cleanBase = (edge.sub_base_url || window.location.origin).replace(/\/+$/, '');
-  const cleanPrefix = (edge.sub_path || 's').replace(/^\/+|\/+$/g, '');
+  const cleanPrefix = (edge.sub_path || 's').replace(/^\/+|\/+$/g, '') || 's';
   const adminUuidClean = edge.probe_admin_uuid.trim();
+
+  const handleCopy = async (text: string, key: string, label: string, inModal = false) => {
+    const ok = await copyText(text);
+    if (ok) {
+      setErrorState(null);
+      setModalCopyErr(null);
+      setNotice(`已复制 ${label} ✓`);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1600);
+    } else {
+      const msg = '浏览器阻止了剪贴板写入，请直接选中文本手动复制';
+      if (inModal) {
+        setModalCopyErr(msg);
+      } else {
+        setNotice(null);
+        setErrorState(new Error(msg));
+      }
+    }
+  };
 
   const openNewCred = () => {
     setCredDraft({ name: '', root_domain: '', zone_id: '', account_id: '', api_token: '' });
@@ -155,16 +201,51 @@ export function SettingsCfPage() {
     }
   };
 
+  const handleGenerateProbeUuid = async () => {
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const updated = await genProbeUuidMutation.mutateAsync();
+      setEdgeDraft(null);
+      setNotice(`已由服务端生成并持久化管理探针路径 UUID：/${updated.probe_admin_uuid}`);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleSyncAllSubsKv = async () => {
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const res = await syncSubKvMutation.mutateAsync(undefined);
+      setNotice(`已将全部活跃用户订阅同步至 Cloudflare PUBLIC_KV（本次推送 ${res.pushed_count ?? 0} 条）`);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
   const handleGenSshTotp = async (pushToKv: boolean) => {
     setErrorState(null);
     try {
       const res = await genSshTotpMutation.mutateAsync(pushToKv);
+      setModalCopyErr(null);
       setSshTotpModal(res);
       setNotice(
         res.pushed
           ? '已生成 SSH 2FA 密钥并同步写入独立隔离 SSH_SECRET_KV'
           : '已生成 SSH 2FA 密钥，可手动填入 Cloudflare KV',
       );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handlePushExistingSshTotp = async () => {
+    setErrorState(null);
+    setNotice(null);
+    try {
+      await pushSshTotpMutation.mutateAsync();
+      setNotice('已将当前 SSH 2FA 密钥推送至独立隔离 SSH_SECRET_KV ✓');
     } catch (err) {
       setErrorState(err);
     }
@@ -445,10 +526,11 @@ export function SettingsCfPage() {
                 />
                 <button
                   type="button"
-                  onClick={() => setEdgeDraft({ ...edge, probe_admin_uuid: generateUuidV4() })}
-                  className="shrink-0 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] font-medium"
+                  disabled={genProbeUuidMutation.isPending}
+                  onClick={() => void handleGenerateProbeUuid()}
+                  className="shrink-0 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] font-medium disabled:opacity-50"
                 >
-                  🎲 生成 UUID
+                  {genProbeUuidMutation.isPending ? '生成中...' : '🎲 生成并保存 UUID'}
                 </button>
               </div>
             </div>
@@ -494,14 +576,26 @@ export function SettingsCfPage() {
               <code className="font-mono">probe:history</code>、
               <code className="font-mono">probe:meta</code>
             </span>
-            <button
-              type="button"
-              disabled={saveEdgeMutation.isPending}
-              onClick={() => void handleSaveEdge()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-            >
-              保存配置
-            </button>
+            <div className="flex items-center gap-2">
+              {edge.sub_mode === 'cf_kv' && (
+                <button
+                  type="button"
+                  disabled={syncSubKvMutation.isPending}
+                  onClick={() => void handleSyncAllSubsKv()}
+                  className="px-3.5 py-2 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium disabled:opacity-50"
+                >
+                  {syncSubKvMutation.isPending ? '推送中...' : '↻ 立即推送订阅到 KV'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={saveEdgeMutation.isPending}
+                onClick={() => void handleSaveEdge()}
+                className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+              >
+                {saveEdgeMutation.isPending ? '保存中...' : '保存配置'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -563,30 +657,14 @@ export function SettingsCfPage() {
                 className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[var(--muted-foreground)]"
               />
             </label>
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">主控轮询间隔</span>
-              <select
-                value={sshPollIntervalSec}
-                onChange={(e) => setSshPollIntervalSec(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                <option value="10">每 10 秒（约 8,640 读/天，免费 10 万读）</option>
-                <option value="15">每 15 秒</option>
-                <option value="30">每 30 秒</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">默认临时放行 TTL</span>
-              <select
-                value={sshDefaultTtlMin}
-                onChange={(e) => setSshDefaultTtlMin(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                <option value="30">30 分钟（推荐）</option>
-                <option value="15">15 分钟</option>
-                <option value="120">2 小时</option>
-              </select>
-            </label>
+            <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-0.5">
+              <div className="text-[var(--muted-foreground)]">主控队列轮询策略（固定优化）</div>
+              <div className="font-medium">每 10 秒轮询一次 ssh:cmd_queue（~8,640 读/天，远低于 10 万免费额度）</div>
+            </div>
+            <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-0.5">
+              <div className="text-[var(--muted-foreground)]">临时放行 TTL 与自动关门</div>
+              <div className="font-medium">默认 30 分钟（敲门时可按次选 15m / 30m / 2h / 6h，内核 nftables 自动过期）</div>
+            </div>
           </div>
 
           <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
@@ -602,12 +680,22 @@ export function SettingsCfPage() {
                   : '尚未生成'}
               </strong>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              {edge.has_ssh_totp_secret && (
+                <button
+                  type="button"
+                  disabled={pushSshTotpMutation.isPending}
+                  onClick={() => void handlePushExistingSshTotp()}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] font-medium hover:border-[var(--primary)] disabled:opacity-50"
+                >
+                  {pushSshTotpMutation.isPending ? '推送中...' : '推送已有密钥到 KV'}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={genSshTotpMutation.isPending}
                 onClick={() => void handleGenSshTotp(false)}
-                className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] font-medium hover:border-[var(--primary)]"
+                className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] font-medium hover:border-[var(--primary)] disabled:opacity-50"
               >
                 生成密钥 (手动填入)
               </button>
@@ -615,7 +703,7 @@ export function SettingsCfPage() {
                 type="button"
                 disabled={genSshTotpMutation.isPending}
                 onClick={() => void handleGenSshTotp(true)}
-                className="px-3.5 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] bg-[var(--card)] font-medium hover:opacity-85"
+                className="px-3.5 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] bg-[var(--card)] font-medium hover:opacity-85 disabled:opacity-50"
               >
                 生成并一键同步至隔离 KV
               </button>
@@ -677,7 +765,18 @@ export function SettingsCfPage() {
                       />
                       <div className="space-y-2 min-w-0 flex-1 w-full">
                         <div className="space-y-1">
-                          <div className="text-[var(--muted-foreground)]">Base32 密钥</div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[var(--muted-foreground)]">Base32 密钥</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopy(adminTotpSetup.secret, 'admin-totp', '管理员 2FA 密钥')
+                              }
+                              className="text-[var(--primary)] hover:underline"
+                            >
+                              {copiedKey === 'admin-totp' ? '已复制 ✓' : '复制密钥'}
+                            </button>
+                          </div>
                           <div className="font-mono font-bold select-all break-all">
                             {adminTotpSetup.secret}
                           </div>
@@ -877,13 +976,16 @@ export function SettingsCfPage() {
         </div>
       )}
 
-      {/* Subscription Landing Page Preview Modal (.modal-md) */}
+      {/* Subscription Landing Page Live Preview Modal (.modal-lg) */}
       <Modal
         open={subPreviewOpen}
-        size="md"
-        title="个人订阅落地页预览（纯只读 · 零模板直出）"
-        subtitle={`${cleanBase}/${cleanPrefix}/<32位用户Token> · 浏览器访问展示只读卡片，代理客户端直出配置`}
-        onClose={() => setSubPreviewOpen(false)}
+        size="lg"
+        title="真实个人订阅落地页预览（纯只读 · 零模板直出）"
+        subtitle={`${cleanBase}/${cleanPrefix}/<用户Token> · 实时加载所选用户的真实订阅落地页`}
+        onClose={() => {
+          setSubPreviewOpen(false);
+          setModalCopyErr(null);
+        }}
         footer={
           <div className="w-full flex items-center justify-between gap-2 text-xs">
             <span className="text-[var(--muted-foreground)]">
@@ -891,7 +993,10 @@ export function SettingsCfPage() {
             </span>
             <button
               type="button"
-              onClick={() => setSubPreviewOpen(false)}
+              onClick={() => {
+                setSubPreviewOpen(false);
+                setModalCopyErr(null);
+              }}
               className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
             >
               关闭预览
@@ -899,30 +1004,117 @@ export function SettingsCfPage() {
           </div>
         }
       >
-        <div className="space-y-4">
-          <div className="p-4 rounded-xl soft-primary-box space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-sm">Lite-Plus 个人订阅中心</span>
-              <Pill variant="success">只读边缘分发</Pill>
-            </div>
-            <div className="font-mono text-[11px] text-[var(--muted-foreground)] break-all">
-              {cleanBase}/{cleanPrefix}/9f8e7d6c5b4a3210fedcba9876543210
-            </div>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {(['mihomo', 'sing-box', 'v2ray', 'surge', 'loon', 'stash'] as const).map((client) => (
-              <div
-                key={client}
-                className="p-3 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-1"
+        {!selectedPreviewUser || !selectedPreviewUser.subscription_token ? (
+          <EmptyState
+            title="暂无可预览的代理用户"
+            description="请先在「用户管理」创建至少 1 个代理用户并生成订阅 Token，再预览真实订阅落地页"
+            action={
+              <button
+                type="button"
+                onClick={() => {
+                  setSubPreviewOpen(false);
+                  navigate('/users');
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
               >
-                <div className="font-semibold">{client}</div>
-                <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                  ?target={client}
+                前往用户管理
+              </button>
+            }
+          />
+        ) : (
+          (() => {
+            const token = selectedPreviewUser.subscription_token;
+            const externalUrl = `${cleanBase}/${cleanPrefix}/${token}`;
+            const localIframeUrl = `${window.location.origin}/${cleanPrefix}/${token}`;
+            return (
+              <div className="space-y-3.5">
+                {modalCopyErr && (
+                  <div className="px-3 py-2 rounded-lg pill-error text-[11px]">{modalCopyErr}</div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[var(--muted-foreground)]">选择预览用户：</span>
+                    <select
+                      value={selectedPreviewUser.id}
+                      onChange={(e) => setPreviewUserId(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                    >
+                      {proxyUsers.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.username} ({u.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(externalUrl, 'preview:universal', '通用订阅链接', true)
+                      }
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)] font-medium"
+                    >
+                      {copiedKey === 'preview:universal' ? '已复制 ✓' : '复制通用链接'}
+                    </button>
+                    <a
+                      href={externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
+                    >
+                      ↗ 新标签页打开真实落地页
+                    </a>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] break-all">
+                  {externalUrl}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {(['mihomo', 'sing-box', 'v2ray', 'surge', 'loon', 'stash'] as const).map(
+                    (client) => {
+                      const targetUrl = `${externalUrl}?target=${client}`;
+                      const key = `preview:${client}`;
+                      return (
+                        <button
+                          key={client}
+                          type="button"
+                          onClick={() =>
+                            void handleCopy(targetUrl, key, `${client} 订阅直链`, true)
+                          }
+                          className="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-left space-y-0.5 transition"
+                        >
+                          <div className="font-semibold flex items-center justify-between">
+                            <span>{client}</span>
+                            <span className="text-[10px] text-[var(--primary)]">
+                              {copiedKey === key ? '已复制 ✓' : '复制'}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                            ?target={client}
+                          </div>
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--background)]">
+                  <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--content)] flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                    <span>主控本机直出实时渲染预览（{localIframeUrl}）</span>
+                    <Pill variant="success">实时 HTML</Pill>
+                  </div>
+                  <iframe
+                    title={`订阅落地页预览 · ${selectedPreviewUser.username}`}
+                    src={localIframeUrl}
+                    className="w-full h-[360px] bg-white"
+                  />
                 </div>
               </div>
-            ))}
-          </div>
-        </div>
+            );
+          })()
+        )}
       </Modal>
 
       {/* CF DNS Credential Modal (.modal-md) */}
@@ -1047,14 +1239,17 @@ export function SettingsCfPage() {
                 {sshTotpModal.otpauth_url}
               </div>
             </div>
+            {modalCopyErr && (
+              <div className="text-[11px] text-[var(--error)]">{modalCopyErr}</div>
+            )}
             <button
               type="button"
               onClick={() =>
-                void copyToClipboard(sshTotpModal.secret).then(() => setNotice('已复制 SSH 2FA 密钥'))
+                void handleCopy(sshTotpModal.secret, 'ssh-totp', 'SSH 2FA 密钥', true)
               }
               className="w-full py-2 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium"
             >
-              复制密钥
+              {copiedKey === 'ssh-totp' ? '已复制 ✓' : '复制密钥'}
             </button>
           </div>
         )}

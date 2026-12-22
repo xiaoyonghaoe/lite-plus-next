@@ -17,7 +17,7 @@ import type { ProxyUserItem, UserExtraLinkItem, UserGrantRef } from '../api/type
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Switch } from '../components/ui/Switch';
-import { copyToClipboard, formatBytes, formatDateShort, formatDateTime } from '../lib/format';
+import { copyText, formatBytes, formatDateShort, formatDateTime } from '../lib/format';
 
 type UserModalTab = 'basic' | 'quota' | 'grants' | 'links';
 
@@ -114,6 +114,9 @@ export function UsersPage() {
 
   const [ipUser, setIpUser] = useState<ProxyUserItem | null>(null);
   const [subPreviewUser, setSubPreviewUser] = useState<ProxyUserItem | null>(null);
+  const [subCopiedKey, setSubCopiedKey] = useState<string | null>(null);
+  const [subModalNotice, setSubModalNotice] = useState<string | null>(null);
+  const [subModalError, setSubModalError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
@@ -168,6 +171,36 @@ export function UsersPage() {
       return `${window.location.origin}${u.subscription_url.startsWith('/') ? '' : '/'}${u.subscription_url}`;
     }
     return `${base}/${subPath}/${token}`;
+  };
+
+  const handleCopySubValue = async (
+    text: string,
+    key: string,
+    label: string,
+    inModal = false,
+  ) => {
+    const ok = await copyText(text);
+    if (ok) {
+      setErrorState(null);
+      setNotice(`已复制 ${label} ✓`);
+      if (inModal) {
+        setSubModalError(null);
+        setSubModalNotice(`已复制 ${label} ✓`);
+      }
+      setSubCopiedKey(key);
+      window.setTimeout(() => {
+        setSubCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1600);
+    } else {
+      const err = new Error('浏览器阻止了剪贴板写入，请手动选中链接复制');
+      if (inModal) {
+        setSubModalNotice(null);
+        setSubModalError(err);
+      } else {
+        setNotice(null);
+        setErrorState(err);
+      }
+    }
   };
 
   const modalOnlineIps = onlineIpsQuery.data ?? ipUser?.online_ips ?? [];
@@ -689,7 +722,25 @@ export function UsersPage() {
                       <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
                         <button
                           type="button"
-                          onClick={() => setSubPreviewUser(u)}
+                          onClick={() =>
+                            void handleCopySubValue(
+                              buildSubUrl(u),
+                              `row:${u.id}`,
+                              `用户「${u.username}」订阅链接`,
+                              false,
+                            )
+                          }
+                          className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
+                        >
+                          {subCopiedKey === `row:${u.id}` ? '已复制 ✓' : '复制订阅链接'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubModalError(null);
+                            setSubModalNotice(null);
+                            setSubPreviewUser(u);
+                          }}
                           className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
                         >
                           订阅
@@ -1442,7 +1493,11 @@ export function UsersPage() {
         size="md"
         title={`个人订阅与落地页 · ${subPreviewUser?.username ?? ''}`}
         subtitle="零模板一键多客户端直出 · CF 公开落地页严格纯只读，Token 轮换仅限主控后台"
-        onClose={() => setSubPreviewUser(null)}
+        onClose={() => {
+          setSubPreviewUser(null);
+          setSubModalError(null);
+          setSubModalNotice(null);
+        }}
         footer={
           <div className="w-full flex items-center justify-between gap-2">
             <button
@@ -1455,7 +1510,11 @@ export function UsersPage() {
             </button>
             <button
               type="button"
-              onClick={() => setSubPreviewUser(null)}
+              onClick={() => {
+                setSubPreviewUser(null);
+                setSubModalError(null);
+                setSubModalNotice(null);
+              }}
               className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
             >
               完成
@@ -1465,9 +1524,27 @@ export function UsersPage() {
       >
         {subPreviewUser && (
           <div className="space-y-3.5">
+            <FeedbackBanner
+              error={subModalError}
+              success={subModalNotice}
+              onDismiss={() => {
+                setSubModalError(null);
+                setSubModalNotice(null);
+              }}
+            />
             <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-2">
-              <div className="text-[var(--muted-foreground)]">
-                通用订阅链接（自动识别 8 级客户端 UA）
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[var(--muted-foreground)]">
+                  通用订阅链接（自动识别 8 级客户端 UA）
+                </span>
+                <a
+                  href={buildSubUrl(subPreviewUser)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-lg border border-[var(--primary)] text-[var(--primary)] bg-[var(--card)] font-medium hover:opacity-85"
+                >
+                  ↗ 新标签页打开订阅落地页
+                </a>
               </div>
               <div className="flex gap-2">
                 <input
@@ -1478,13 +1555,17 @@ export function UsersPage() {
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    const url = buildSubUrl(subPreviewUser);
-                    void copyToClipboard(url).then(() => setNotice('已复制通用订阅链接'));
-                  }}
-                  className="px-3 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+                  onClick={() =>
+                    void handleCopySubValue(
+                      buildSubUrl(subPreviewUser),
+                      'modal:universal',
+                      '通用订阅链接',
+                      true,
+                    )
+                  }
+                  className="shrink-0 px-3 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
                 >
-                  复制
+                  {subCopiedKey === 'modal:universal' ? '已复制 ✓' : '复制订阅链接'}
                 </button>
               </div>
             </div>
@@ -1495,16 +1576,25 @@ export function UsersPage() {
                 {(['mihomo', 'sing-box', 'v2ray', 'surge', 'loon', 'stash'] as const).map((t) => {
                   const base = buildSubUrl(subPreviewUser);
                   const targetUrl = `${base}?target=${t}`;
+                  const key = `modal:${t}`;
+                  const copied = subCopiedKey === key;
                   return (
                     <button
                       key={t}
                       type="button"
                       onClick={() =>
-                        void copyToClipboard(targetUrl).then(() => setNotice(`已复制 ${t} 直链`))
+                        void handleCopySubValue(targetUrl, key, `${t} 直链`, true)
                       }
-                      className="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] text-left"
+                      className={`p-2.5 rounded-lg border text-left transition ${
+                        copied
+                          ? 'border-[var(--success)] bg-[var(--card)]'
+                          : 'border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                      }`}
                     >
-                      <div className="font-semibold">{t}</div>
+                      <div className="font-semibold flex items-center justify-between">
+                        <span>{t}</span>
+                        {copied && <span className="text-[10px] text-[var(--success)]">已复制 ✓</span>}
+                      </div>
                       <div className="text-[10px] text-[var(--muted-foreground)]">
                         点击复制 ?target={t}
                       </div>

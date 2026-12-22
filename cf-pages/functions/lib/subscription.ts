@@ -1,6 +1,7 @@
 import {
   PUBLIC_KV_KEYS,
   type EdgeEnv,
+  type SubNodePreview,
   type SubSnapshotKV,
   type SubscriptionTarget,
 } from '../types';
@@ -97,6 +98,37 @@ function safeNonNegInt(value: unknown): number {
   return Math.floor(value);
 }
 
+function formatEndpoint(address: string, port: number): string {
+  const cleanAddr = (address || '').trim();
+  const safePort = safeNonNegInt(port);
+  if (!cleanAddr) return `:${safePort}`;
+  if (cleanAddr.includes(':') && !cleanAddr.startsWith('[')) {
+    return `[${cleanAddr}]:${safePort}`;
+  }
+  return `${cleanAddr}:${safePort}`;
+}
+
+function formatExpiryInfo(expiresAt: string | null | undefined, nowMs: number): {
+  dateText: string;
+  countdownText: string;
+  expired: boolean;
+} {
+  if (!expiresAt) {
+    return { dateText: '永久有效', countdownText: '无到期限制', expired: false };
+  }
+  const ts = Date.parse(expiresAt);
+  const dateText = expiresAt.slice(0, 10);
+  if (Number.isNaN(ts)) {
+    return { dateText, countdownText: '', expired: false };
+  }
+  const diffMs = ts - nowMs;
+  if (diffMs <= 0) {
+    return { dateText, countdownText: '已过期', expired: true };
+  }
+  const days = Math.ceil(diffMs / 86_400_000);
+  return { dateText, countdownText: `剩余 ${days} 天`, expired: false };
+}
+
 export function buildUserinfoHeader(snapshot: SubSnapshotKV): string {
   if (typeof snapshot.userinfo === 'string' && snapshot.userinfo.trim().length > 0) {
     return snapshot.userinfo.trim();
@@ -164,20 +196,81 @@ const SIX_CLIENT_IMPORTS: readonly ClientImportDef[] = [
   },
 ];
 
+function renderNodesPreviewSection(nodes: readonly SubNodePreview[]): string {
+  if (nodes.length === 0) {
+    return `<section class="card">
+      <div class="sec-head">
+        <h2 class="sec-title">可用节点列表</h2>
+        <span class="badge">0 个预览节点</span>
+      </div>
+      <p class="empty-tip">当前边缘快照未附带单节点预览列表，请直接使用上方一键导入或复制客户端直链。</p>
+    </section>`;
+  }
+
+  const rowsHtml = nodes
+    .map((node, idx) => {
+      const safeName = escapeHtml(node.name || `节点 ${idx + 1}`);
+      const safeProto = escapeHtml((node.protocol || 'proxy').toUpperCase());
+      const safeSec = escapeHtml((node.security || 'none').toUpperCase());
+      const safeTrans = escapeHtml((node.transport || 'tcp').toUpperCase());
+      const safeEndpoint = escapeHtml(formatEndpoint(node.address, node.port));
+      const safeUri = escapeHtml(node.uri || '');
+
+      return `<div class="node-row">
+        <div class="node-main">
+          <div class="node-title-line">
+            <span class="node-name">${safeName}</span>
+            <span class="pill proto">${safeProto}</span>
+            <span class="pill sec">${safeSec}</span>
+            <span class="pill trans">${safeTrans}</span>
+          </div>
+          <div class="node-addr">${safeEndpoint}</div>
+        </div>
+        <div class="node-actions">
+          <button type="button" class="btn" data-copy="${safeUri}">复制链接</button>
+          <button type="button" class="btn" data-qr="${safeUri}" data-qr-title="${safeName}">二维码</button>
+        </div>
+      </div>`;
+    })
+    .join('\n');
+
+  return `<section class="card">
+    <div class="sec-head">
+      <div>
+        <h2 class="sec-title">可用节点列表</h2>
+        <p class="sub">支持单节点 URI 直拷与本地离线二维码扫码（零外部 CDN 请求）</p>
+      </div>
+      <span class="badge">${nodes.length} 个节点</span>
+    </div>
+    <div class="node-list">
+      ${rowsHtml}
+    </div>
+  </section>`;
+}
+
 /**
  * Renders the strictly read-only browser subscription landing page.
- * Hard red line: ZERO token rotation button, ZERO panel origin callbacks.
+ * Hard red line: ZERO token rotation button, ZERO panel origin callbacks, ZERO external CDN calls.
  */
-export function renderReadOnlySubLandingHtml(snapshot: SubSnapshotKV, baseSubUrl: string): string {
+export function renderReadOnlySubLandingHtml(
+  snapshot: SubSnapshotKV,
+  baseSubUrl: string,
+  nowMs: number = Date.now(),
+): string {
   const safeUser = escapeHtml(snapshot.username || 'Subscriber');
   const safeBaseUrl = escapeHtml(baseSubUrl);
   const quotaBytes = safeNonNegInt(snapshot.quota_bytes);
   const usedBytes = safeNonNegInt(snapshot.used_bytes);
-  const nodeCount = safeNonNegInt(snapshot.node_count);
+  const previewNodes: readonly SubNodePreview[] = Array.isArray(snapshot.nodes_preview)
+    ? snapshot.nodes_preview
+    : [];
+  const rawNodeCount = safeNonNegInt(snapshot.node_count);
+  const nodeCount = rawNodeCount > 0 ? rawNodeCount : previewNodes.length;
   const quotaText = quotaBytes > 0 ? formatBytes(quotaBytes) : '不限';
   const usedText = formatBytes(usedBytes);
   const pct = quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0;
-  const expireText = snapshot.expires_at ? escapeHtml(snapshot.expires_at.slice(0, 10)) : '永久有效';
+  const barColor = pct >= 90 ? 'var(--danger)' : pct >= 75 ? 'var(--warn)' : 'var(--primary)';
+  const expiry = formatExpiryInfo(snapshot.expires_at, nowMs);
 
   const cardsHtml = SIX_CLIENT_IMPORTS.map((client) => {
     const targetUrl = `${baseSubUrl}?target=${client.target}`;
@@ -200,6 +293,8 @@ export function renderReadOnlySubLandingHtml(snapshot: SubSnapshotKV, baseSubUrl
     </div>`;
   }).join('\n');
 
+  const nodesSectionHtml = renderNodesPreviewSection(previewNodes);
+
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -208,34 +303,80 @@ export function renderReadOnlySubLandingHtml(snapshot: SubSnapshotKV, baseSubUrl
   <meta name="robots" content="noindex,nofollow" />
   <title>Lite-Plus Next · 只读订阅中心</title>
   <style>
-    :root { --bg:#f4f6f9; --card:#fff; --fg:#0f172a; --muted:#64748b; --border:#dde3ee; --primary:#2563eb; --success:#16a34a; }
+    :root {
+      --bg:#f4f6f9; --card:#ffffff; --subtle:#f8fafc; --fg:#0f172a; --muted:#64748b;
+      --border:#dde3ee; --primary:#2563eb; --primary-soft:#eff6ff; --success:#16a34a;
+      --warn:#d97706; --danger:#dc2626; --shadow:0 8px 24px rgba(15,23,42,.06);
+    }
     @media (prefers-color-scheme: dark) {
-      :root { --bg:#0b1120; --card:#111a2e; --fg:#f1f5f9; --muted:#94a3b8; --border:#24324f; --primary:#3b82f6; --success:#22c55e; }
+      :root:not([data-theme="light"]) {
+        --bg:#0b1120; --card:#111a2e; --subtle:#0f172a; --fg:#f1f5f9; --muted:#94a3b8;
+        --border:#24324f; --primary:#3b82f6; --primary-soft:rgba(59,130,246,.16); --success:#22c55e;
+        --warn:#f59e0b; --danger:#ef4444; --shadow:0 8px 24px rgba(0,0,0,.35);
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg:#0b1120; --card:#111a2e; --subtle:#0f172a; --fg:#f1f5f9; --muted:#94a3b8;
+      --border:#24324f; --primary:#3b82f6; --primary-soft:rgba(59,130,246,.16); --success:#22c55e;
+      --warn:#f59e0b; --danger:#ef4444; --shadow:0 8px 24px rgba(0,0,0,.35);
     }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); padding:24px 16px; }
-    .wrap { max-width:860px; margin:0 auto; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px; margin-bottom:16px; }
+    body { margin:0; font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); padding:24px 16px 40px; line-height:1.5; }
+    .wrap { max-width:920px; margin:0 auto; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px; margin-bottom:16px; box-shadow:var(--shadow); }
     .top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
-    .title { font-size:18px; font-weight:700; margin:0; }
+    .top-right { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .title { font-size:19px; font-weight:700; margin:0; letter-spacing:-.01em; }
+    .sec-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
+    .sec-title { font-size:15px; font-weight:700; margin:0; }
     .sub { font-size:12px; color:var(--muted); margin:4px 0 0; }
-    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-top:16px; }
-    .stat { padding:12px; border:1px solid var(--border); border-radius:12px; }
+    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-top:16px; }
+    .stat { padding:12px 14px; border:1px solid var(--border); border-radius:12px; background:var(--subtle); }
     .stat-label { font-size:11px; color:var(--muted); }
     .stat-val { font-size:18px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
-    .bar { height:8px; border-radius:999px; background:var(--border); overflow:hidden; margin-top:10px; }
-    .bar > span { display:block; height:100%; background:var(--primary); width:${pct}%; }
-    .universal { display:flex; gap:8px; margin-top:14px; }
-    .universal input { flex:1; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--bg); color:var(--fg); font-family:ui-monospace,monospace; font-size:12px; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
-    .client-card { border:1px solid var(--border); border-radius:12px; padding:14px; background:var(--card); }
+    .stat-sub { font-size:11px; color:var(--muted); margin-top:2px; }
+    .stat-sub.expired { color:var(--danger); font-weight:600; }
+    .bar-wrap { margin-top:14px; }
+    .bar-meta { display:flex; justify-content:space-between; font-size:11px; color:var(--muted); margin-bottom:6px; font-variant-numeric:tabular-nums; }
+    .bar { height:9px; border-radius:999px; background:var(--border); overflow:hidden; }
+    .bar > span { display:block; height:100%; background:${barColor}; width:${pct}%; border-radius:999px; transition:width .25s ease; }
+    .universal { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+    .universal input { flex:1; min-width:220px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--subtle); color:var(--fg); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:12px; margin-bottom:16px; }
+    .client-card { border:1px solid var(--border); border-radius:14px; padding:14px 16px; background:var(--card); box-shadow:var(--shadow); }
     .client-head { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px; }
-    .badge { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); font-family:ui-monospace,monospace; }
+    .badge { font-size:11px; padding:2px 9px; border-radius:999px; border:1px solid var(--border); background:var(--subtle); color:var(--muted); font-family:ui-monospace,monospace; }
     .desc { font-size:11px; color:var(--muted); margin:6px 0 12px; }
-    .actions { display:flex; gap:8px; }
-    .btn { display:inline-flex; align-items:center; justify-content:center; padding:7px 12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); text-decoration:none; font-size:12px; cursor:pointer; font-weight:500; }
+    .actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:7px 12px; border-radius:9px; border:1px solid var(--border); background:var(--subtle); color:var(--fg); text-decoration:none; font-size:12px; cursor:pointer; font-weight:500; transition:border-color .15s,background .15s,color .15s; }
+    .btn:hover { border-color:var(--primary); color:var(--primary); }
     .btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
-    .foot { text-align:center; font-size:11px; color:var(--muted); margin-top:12px; }
+    .btn.primary:hover { opacity:.92; color:#fff; }
+    .btn.copied { border-color:var(--success); color:var(--success); background:var(--card); }
+    .node-list { display:flex; flex-direction:column; gap:10px; }
+    .node-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; border-radius:12px; border:1px solid var(--border); background:var(--subtle); }
+    .node-main { min-width:0; flex:1; }
+    .node-title-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+    .node-name { font-size:13px; font-weight:600; }
+    .node-addr { font-size:11px; color:var(--muted); font-family:ui-monospace,monospace; margin-top:4px; word-break:break-all; }
+    .pill { font-size:10px; padding:1px 7px; border-radius:999px; font-family:ui-monospace,monospace; font-weight:600; }
+    .pill.proto { background:var(--primary-soft); color:var(--primary); }
+    .pill.sec { border:1px solid var(--border); color:var(--fg); }
+    .pill.trans { border:1px solid var(--border); color:var(--muted); }
+    .node-actions { display:flex; gap:6px; flex-shrink:0; }
+    .empty-tip { font-size:12px; color:var(--muted); margin:0; }
+    .foot { text-align:center; font-size:11px; color:var(--muted); margin-top:8px; }
+    .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg); color:var(--bg); padding:8px 16px; border-radius:999px; font-size:12px; font-weight:500; opacity:0; pointer-events:none; transition:opacity .2s; z-index:60; }
+    .toast.show { opacity:1; }
+    .qr-backdrop { position:fixed; inset:0; background:rgba(15,23,42,.58); display:none; align-items:center; justify-content:center; padding:16px; z-index:50; }
+    .qr-backdrop.open { display:flex; }
+    .qr-dialog { width:100%; max-width:360px; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px; box-shadow:0 20px 50px rgba(0,0,0,.35); }
+    .qr-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
+    .qr-head h3 { margin:0; font-size:14px; }
+    .qr-box { display:flex; align-items:center; justify-content:center; background:#fff; padding:12px; border-radius:12px; border:1px solid var(--border); min-height:220px; }
+    .qr-box svg { width:216px; height:216px; display:block; shape-rendering:crispEdges; }
+    .qr-uri { margin-top:10px; padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:var(--subtle); font-family:ui-monospace,monospace; font-size:11px; max-height:76px; overflow:auto; word-break:break-all; color:var(--muted); }
+    .qr-foot { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
   </style>
 </head>
 <body>
@@ -243,41 +384,347 @@ export function renderReadOnlySubLandingHtml(snapshot: SubSnapshotKV, baseSubUrl
     <section class="card">
       <div class="top">
         <div>
-          <h1 class="title">Lite-Plus Next · 个人订阅</h1>
-          <p class="sub">用户：${safeUser} · 边缘纯只读分发（支持自动识别客户端 UA）</p>
+          <h1 class="title">Lite-Plus Next · 个人订阅中心</h1>
+          <p class="sub">用户：${safeUser} · 边缘纯只读分发（自动识别 8 级客户端 UA）</p>
         </div>
-        <span class="badge">Profile-Update-Interval: 24h</span>
+        <div class="top-right">
+          <span class="badge">更新周期 24h</span>
+          <button type="button" id="theme-toggle" class="btn" aria-label="切换浅色或深色主题">🌓 切换主题</button>
+        </div>
       </div>
+
       <div class="stats">
-        <div class="stat"><div class="stat-label">已用流量</div><div class="stat-val">${escapeHtml(usedText)}</div></div>
-        <div class="stat"><div class="stat-label">流量上限</div><div class="stat-val">${escapeHtml(quotaText)}</div></div>
-        <div class="stat"><div class="stat-label">可用节点数</div><div class="stat-val">${nodeCount}</div></div>
-        <div class="stat"><div class="stat-label">到期时间</div><div class="stat-val">${expireText}</div></div>
+        <div class="stat">
+          <div class="stat-label">已用流量</div>
+          <div class="stat-val">${escapeHtml(usedText)}</div>
+          <div class="stat-sub">${quotaBytes > 0 ? `已使用 ${pct}%` : '无限配额'}</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">流量上限</div>
+          <div class="stat-val">${escapeHtml(quotaText)}</div>
+          <div class="stat-sub">实时周期统计</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">可用节点数</div>
+          <div class="stat-val">${nodeCount}</div>
+          <div class="stat-sub">多协议自动编译</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">到期时间</div>
+          <div class="stat-val">${escapeHtml(expiry.dateText)}</div>
+          <div class="stat-sub${expiry.expired ? ' expired' : ''}">${escapeHtml(expiry.countdownText)}</div>
+        </div>
       </div>
-      ${quotaBytes > 0 ? '<div class="bar"><span></span></div>' : ''}
+
+      ${
+        quotaBytes > 0
+          ? `<div class="bar-wrap">
+        <div class="bar-meta"><span>流量配额进度</span><span>${escapeHtml(usedText)} / ${escapeHtml(quotaText)} (${pct}%)</span></div>
+        <div class="bar"><span></span></div>
+      </div>`
+          : ''
+      }
+
       <div class="universal">
-        <input id="universal-url" type="text" readonly value="${safeBaseUrl}" />
+        <input id="universal-url" type="text" readonly value="${safeBaseUrl}" aria-label="通用订阅地址" />
         <button type="button" class="btn primary" data-copy="${safeBaseUrl}">复制通用链接</button>
+        <button type="button" class="btn" data-qr="${safeBaseUrl}" data-qr-title="通用订阅链接二维码">二维码</button>
       </div>
     </section>
+
     <section class="grid">
       ${cardsHtml}
     </section>
-    <p class="foot">Edge Read-Only Subscription · 如需重置订阅链接请联系管理员在主控后台操作</p>
+
+    ${nodesSectionHtml}
+
+    <p class="foot">Edge Read-Only Subscription · 纯只读页面，如需重置订阅链接请联系管理员在主控后台操作</p>
   </main>
+
+  <div id="qr-modal" class="qr-backdrop" role="dialog" aria-modal="true" aria-labelledby="qr-title">
+    <div class="qr-dialog">
+      <div class="qr-head">
+        <h3 id="qr-title">节点二维码</h3>
+        <button type="button" id="qr-close" class="btn" aria-label="关闭二维码弹窗">✕</button>
+      </div>
+      <div id="qr-box" class="qr-box"></div>
+      <div id="qr-uri" class="qr-uri"></div>
+      <div class="qr-foot">
+        <button type="button" id="qr-copy" class="btn primary">复制链接</button>
+        <button type="button" id="qr-done" class="btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
   <script>
-    document.querySelectorAll('[data-copy]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var val = btn.getAttribute('data-copy') || '';
-        if (navigator.clipboard && val) {
-          navigator.clipboard.writeText(val).then(function () {
-            var old = btn.textContent;
-            btn.textContent = '已复制';
-            setTimeout(function () { btn.textContent = old; }, 1400);
-          });
+    (function () {
+      var toastEl = document.getElementById('toast');
+      var toastTimer = null;
+      function showToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2000);
+      }
+
+      // Theme toggle (light/dark)
+      var root = document.documentElement;
+      var themeBtn = document.getElementById('theme-toggle');
+      try {
+        var saved = localStorage.getItem('lite_sub_theme');
+        if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);
+      } catch (e) {}
+      function updateThemeLabel() {
+        if (!themeBtn) return;
+        var cur = root.getAttribute('data-theme');
+        var isDark = cur === 'dark' || (!cur && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        themeBtn.textContent = isDark ? '☀️ 浅色模式' : '🌙 深色模式';
+      }
+      updateThemeLabel();
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var cur = root.getAttribute('data-theme');
+          var isDark = cur === 'dark' || (!cur && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var next = isDark ? 'light' : 'dark';
+          root.setAttribute('data-theme', next);
+          try { localStorage.setItem('lite_sub_theme', next); } catch (e) {}
+          updateThemeLabel();
+        });
+      }
+
+      // Safe clipboard copy with textarea + document.execCommand('copy') fallback
+      function fallbackCopy(text) {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.readOnly = true;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.top = '-9999px';
+          ta.style.left = '-9999px';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          ta.setSelectionRange(0, text.length);
+          var ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          return Boolean(ok);
+        } catch (e) {
+          return false;
         }
+      }
+      function copyText(text) {
+        if (!text) return Promise.resolve(false);
+        if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return fallbackCopy(text); });
+        }
+        return Promise.resolve(fallbackCopy(text));
+      }
+
+      function bindCopyButton(btn, getText) {
+        btn.addEventListener('click', function () {
+          var val = getText();
+          copyText(val).then(function (ok) {
+            if (ok) {
+              var old = btn.getAttribute('data-label') || btn.textContent;
+              btn.setAttribute('data-label', old);
+              btn.textContent = '已复制 ✓';
+              btn.classList.add('copied');
+              showToast('已复制到剪贴板 ✓');
+              setTimeout(function () {
+                btn.textContent = old;
+                btn.classList.remove('copied');
+              }, 1600);
+            } else {
+              showToast('复制受限，请手动选中文本复制');
+            }
+          });
+        });
+      }
+
+      document.querySelectorAll('[data-copy]').forEach(function (btn) {
+        bindCopyButton(btn, function () { return btn.getAttribute('data-copy') || ''; });
       });
-    });
+
+      // Pure inline ISO/IEC 18004 QR Code Generator (Byte mode, ECC-L, Versions 1-20, Zero CDN)
+      var QR_SPECS = [
+        [1,26,7,[[1,19]],[]],
+        [2,44,10,[[1,34]],[6,18]],
+        [3,70,15,[[1,55]],[6,22]],
+        [4,100,20,[[1,80]],[6,26]],
+        [5,134,26,[[1,108]],[6,30]],
+        [6,172,18,[[2,68]],[6,34]],
+        [7,196,20,[[2,78]],[6,22,38]],
+        [8,242,24,[[2,97]],[6,24,42]],
+        [9,292,30,[[2,116]],[6,26,46]],
+        [10,346,18,[[2,68],[2,69]],[6,28,50]],
+        [11,404,20,[[4,81]],[6,30,54]],
+        [12,466,24,[[2,92],[2,93]],[6,32,58]],
+        [13,532,26,[[4,107]],[6,34,62]],
+        [14,581,30,[[3,115],[1,116]],[6,26,46,66]],
+        [15,655,22,[[5,87],[1,88]],[6,26,48,70]],
+        [16,733,24,[[5,98],[1,99]],[6,26,50,74]],
+        [17,815,28,[[1,107],[5,108]],[6,30,54,78]],
+        [18,901,30,[[5,120],[1,121]],[6,30,56,82]],
+        [19,991,28,[[3,113],[4,114]],[6,30,58,86]],
+        [20,1085,28,[[3,107],[5,108]],[6,34,62,90]]
+      ];
+      var GF_EXP = new Uint8Array(512), GF_LOG = new Uint8Array(256);
+      (function () {
+        var x = 1;
+        for (var i = 0; i < 255; i++) { GF_EXP[i] = x; GF_LOG[x] = i; x <<= 1; if (x & 256) x ^= 285; }
+        for (var j = 255; j < 512; j++) GF_EXP[j] = GF_EXP[j - 255];
+      })();
+      function gfMul(a, b) { return a && b ? GF_EXP[GF_LOG[a] + GF_LOG[b]] : 0; }
+      function rsRem(data, ec) {
+        var gen = [1];
+        for (var i = 0; i < ec; i++) {
+          var next = new Array(gen.length + 1).fill(0);
+          var f = GF_EXP[i];
+          for (var j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= gfMul(gen[j], f); }
+          gen = next;
+        }
+        var rem = new Uint8Array(ec);
+        for (var k = 0; k < data.length; k++) {
+          var fac = data[k] ^ rem[0];
+          for (var m = 0; m < ec - 1; m++) rem[m] = rem[m + 1];
+          rem[ec - 1] = 0;
+          if (fac) for (var n = 0; n < ec; n++) rem[n] ^= gfMul(gen[n + 1], fac);
+        }
+        return rem;
+      }
+      function makeQrSvg(text) {
+        var bytes = new TextEncoder().encode(text);
+        var spec = null;
+        for (var s = 0; s < QR_SPECS.length; s++) {
+          var sp = QR_SPECS[s];
+          var cap = 0;
+          for (var b = 0; b < sp[3].length; b++) cap += sp[3][b][0] * sp[3][b][1];
+          var cbits = sp[0] <= 9 ? 8 : 16;
+          if (Math.ceil((4 + cbits + bytes.length * 8) / 8) <= cap) { spec = sp; break; }
+        }
+        if (!spec) return null;
+        var ver = spec[0], totalCw = spec[1], ecLen = spec[2], groups = spec[3], align = spec[4];
+        var dataCap = 0;
+        for (var g = 0; g < groups.length; g++) dataCap += groups[g][0] * groups[g][1];
+        var bits = [];
+        function push(v, len) { for (var i = len - 1; i >= 0; i--) bits.push((v >>> i) & 1); }
+        push(4, 4); push(bytes.length, ver <= 9 ? 8 : 16);
+        for (var bi = 0; bi < bytes.length; bi++) push(bytes[bi], 8);
+        push(0, Math.min(4, dataCap * 8 - bits.length));
+        while (bits.length % 8) bits.push(0);
+        var dataBytes = new Uint8Array(dataCap), di = 0;
+        for (var p = 0; p < bits.length; p += 8) {
+          var v = 0; for (var q = 0; q < 8; q++) v = (v << 1) | bits[p + q];
+          dataBytes[di++] = v;
+        }
+        var pad = [236, 17], pi = 0;
+        while (di < dataCap) { dataBytes[di++] = pad[pi & 1]; pi++; }
+        var dBlks = [], eBlks = [], off = 0, maxD = 0;
+        for (var gi = 0; gi < groups.length; gi++) {
+          for (var gc = 0; gc < groups[gi][0]; gc++) {
+            var sl = dataBytes.slice(off, off + groups[gi][1]);
+            off += groups[gi][1];
+            dBlks.push(sl); eBlks.push(rsRem(sl, ecLen));
+            if (sl.length > maxD) maxD = sl.length;
+          }
+        }
+        var cw = new Uint8Array(totalCw), ci = 0;
+        for (var x = 0; x < maxD; x++) for (var db = 0; db < dBlks.length; db++) if (x < dBlks[db].length) cw[ci++] = dBlks[db][x];
+        for (var y = 0; y < ecLen; y++) for (var eb = 0; eb < eBlks.length; eb++) cw[ci++] = eBlks[eb][y];
+
+        var size = ver * 4 + 17;
+        var mod = Array.from({ length: size }, function () { return new Array(size).fill(false); });
+        var fn = Array.from({ length: size }, function () { return new Array(size).fill(false); });
+        function setFn(r, c, d) { if (r >= 0 && r < size && c >= 0 && c < size) { mod[r][c] = d; fn[r][c] = true; } }
+        function finder(t, l) {
+          for (var dr = -1; dr <= 7; dr++) for (var dc = -1; dc <= 7; dc++) {
+            var inO = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+            var onB = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+            var inC = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+            setFn(t + dr, l + dc, inO && (onB || inC));
+          }
+        }
+        finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+        for (var ar = 0; ar < align.length; ar++) for (var ac = 0; ac < align.length; ac++) {
+          var rc = align[ar], cc = align[ac];
+          if (fn[rc][cc]) continue;
+          for (var dr2 = -2; dr2 <= 2; dr2++) for (var dc2 = -2; dc2 <= 2; dc2++) setFn(rc + dr2, cc + dc2, Math.max(Math.abs(dr2), Math.abs(dc2)) !== 1);
+        }
+        for (var ti = 8; ti < size - 8; ti++) { if (!fn[6][ti]) setFn(6, ti, ti % 2 === 0); if (!fn[ti][6]) setFn(ti, 6, ti % 2 === 0); }
+        for (var fi = 0; fi <= 8; fi++) { if (!fn[8][fi]) setFn(8, fi, false); if (!fn[fi][8]) setFn(fi, 8, false); }
+        for (var fj = size - 8; fj < size; fj++) { if (!fn[8][fj]) setFn(8, fj, false); if (!fn[fj][8]) setFn(fj, 8, false); }
+        setFn(size - 8, 8, true);
+        if (ver >= 7) {
+          var vr = ver << 12;
+          for (var vi = 17; vi >= 12; vi--) if ((vr >>> vi) & 1) vr ^= 0x1f25 << (vi - 12);
+          var vb = (ver << 12) | vr;
+          for (var vk = 0; vk < 18; vk++) {
+            var dk = Boolean((vb >>> vk) & 1), a = Math.floor(vk / 3), b2 = size - 11 + (vk % 3);
+            setFn(a, b2, dk); setFn(b2, a, dk);
+          }
+        }
+        var bitIdx = 0, totBits = cw.length * 8;
+        for (var right = size - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          var up = ((right + 1) & 2) === 0;
+          for (var vt = 0; vt < size; vt++) {
+            var rr = up ? size - 1 - vt : vt;
+            for (var jj = 0; jj < 2; jj++) {
+              var cc2 = right - jj;
+              if (!fn[rr][cc2]) {
+                var dark = false;
+                if (bitIdx < totBits) { dark = Boolean((cw[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1); bitIdx++; }
+                mod[rr][cc2] = dark;
+              }
+            }
+          }
+        }
+        // Apply mask 0 ((r + c) % 2 === 0) with ECC Level L (01) format bits
+        for (var mr = 0; mr < size; mr++) for (var mc = 0; mc < size; mc++) if (!fn[mr][mc] && (mr + mc) % 2 === 0) mod[mr][mc] = !mod[mr][mc];
+        var fData = (1 << 3) | 0, fRem = fData << 10;
+        for (var fb = 14; fb >= 10; fb--) if ((fRem >>> fb) & 1) fRem ^= 0x537 << (fb - 10);
+        var fBits = ((fData << 10) | fRem) ^ 0x5412;
+        for (var fk = 0; fk <= 5; fk++) { mod[8][fk] = Boolean((fBits >>> (14 - fk)) & 1); mod[size - 1 - fk][8] = Boolean((fBits >>> fk) & 1); }
+        mod[8][7] = Boolean((fBits >>> 8) & 1); mod[8][8] = Boolean((fBits >>> 7) & 1); mod[7][8] = Boolean((fBits >>> 6) & 1);
+        for (var fm = 9; fm < 15; fm++) mod[14 - fm][8] = Boolean((fBits >>> (14 - fm)) & 1);
+        mod[size - 7][8] = Boolean((fBits >>> 6) & 1);
+        for (var fn2 = 0; fn2 < 8; fn2++) mod[8][size - 8 + fn2] = Boolean((fBits >>> (7 - fn2)) & 1);
+
+        var padM = 4, full = size + padM * 2, paths = [];
+        for (var pr = 0; pr < size; pr++) for (var pc = 0; pc < size; pc++) if (mod[pr][pc]) paths.push('M' + (pc + padM) + ',' + (pr + padM) + 'h1v1h-1z');
+        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + full + ' ' + full + '" role="img"><rect width="' + full + '" height="' + full + '" fill="#fff"/><path d="' + paths.join('') + '" fill="#0f172a"/></svg>';
+      }
+
+      // QR Modal wiring
+      var qrModal = document.getElementById('qr-modal');
+      var qrTitle = document.getElementById('qr-title');
+      var qrBox = document.getElementById('qr-box');
+      var qrUri = document.getElementById('qr-uri');
+      var qrCopy = document.getElementById('qr-copy');
+      var currentQrText = '';
+      function closeQr() { if (qrModal) qrModal.classList.remove('open'); }
+      document.querySelectorAll('[data-qr]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          currentQrText = btn.getAttribute('data-qr') || '';
+          if (qrTitle) qrTitle.textContent = btn.getAttribute('data-qr-title') || '节点二维码';
+          if (qrUri) qrUri.textContent = currentQrText;
+          var svg = makeQrSvg(currentQrText);
+          if (qrBox) qrBox.innerHTML = svg || '<div style="font-size:12px;color:#64748b;padding:16px;text-align:center;">链接过长，请直接点击下方「复制链接」</div>';
+          if (qrModal) qrModal.classList.add('open');
+        });
+      });
+      if (qrCopy) bindCopyButton(qrCopy, function () { return currentQrText; });
+      var qrClose = document.getElementById('qr-close');
+      var qrDone = document.getElementById('qr-done');
+      if (qrClose) qrClose.addEventListener('click', closeQr);
+      if (qrDone) qrDone.addEventListener('click', closeQr);
+      if (qrModal) qrModal.addEventListener('click', function (ev) { if (ev.target === qrModal) closeQr(); });
+    })();
   </script>
 </body>
 </html>`;

@@ -17,6 +17,7 @@ import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
+import { copyText } from '../lib/format';
 import { BUILTIN_GEO_RULES, checkCrossCoreRouteConflict } from '../lib/routeRules';
 
 type RouteTab = 'rules' | 'geodata' | 'tester';
@@ -284,15 +285,19 @@ export function RoutesPage() {
     }
   };
 
-  const handleExportShadowrocketList = () => {
+  const handleExportShadowrocketList = async () => {
     const base = effectiveGeo.mirror_base_url
       .replace('{repo}', effectiveGeo.repo)
       .replace('{branch}', effectiveGeo.branch)
       .replace('{path}', `${effectiveGeo.path_prefix ? `${effectiveGeo.path_prefix}/` : ''}shadowrocket/`);
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(base);
+    const ok = await copyText(base);
+    if (ok) {
+      setErrorState(null);
+      setNotice(`已复制 ✓ Shadowrocket 规则清单基准地址：${base}`);
+    } else {
+      setNotice(null);
+      setErrorState(new Error(`剪贴板写入受限，请手动复制：${base}`));
     }
-    setNotice(`已复制 Shadowrocket 规则清单基准地址：${base}`);
   };
 
   const handleRunHitTest = async (overrideTarget?: string) => {
@@ -758,10 +763,10 @@ export function RoutesPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={handleExportShadowrocketList}
+                    onClick={() => void handleExportShadowrocketList()}
                     className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--primary)]"
                   >
-                    导出列表
+                    复制清单地址
                   </button>
                 </div>
               </div>

@@ -26,6 +26,7 @@ import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedbac
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
+import { copyText } from '../lib/format';
 import {
   ALL_PROTOCOLS,
   DEFAULT_REALITY_SCAN_TARGETS,
@@ -654,13 +655,17 @@ export function InboundsPage() {
     });
   };
 
-  const handleCopyRealityPubKey = () => {
+  const handleCopyRealityPubKey = async () => {
     if (!draft.reality_public_key) return;
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(draft.reality_public_key);
+    const ok = await copyText(draft.reality_public_key);
+    if (ok) {
+      setModalError(null);
+      setCopiedPubKey(true);
+      setNotice('已复制 REALITY 公钥 ✓');
+      window.setTimeout(() => setCopiedPubKey(false), 1800);
+    } else {
+      setModalError(new Error('剪贴板写入被浏览器阻止，请直接选中上方公钥文本手动复制'));
     }
-    setCopiedPubKey(true);
-    window.setTimeout(() => setCopiedPubKey(false), 1800);
   };
 
   const handleAddVirt = async () => {
@@ -2783,10 +2788,10 @@ export function InboundsPage() {
                         />
                         <button
                           type="button"
-                          onClick={handleCopyRealityPubKey}
+                          onClick={() => void handleCopyRealityPubKey()}
                           className="shrink-0 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
                         >
-                          {copiedPubKey ? '✓ 已复制' : '📋 复制公钥'}
+                          {copiedPubKey ? '已复制 ✓' : '📋 复制公钥'}
                         </button>
                       </div>
                     </div>

@@ -30,9 +30,14 @@ type CompileOptions struct {
 }
 
 // DetectDualStackOverlap probes whether binding a wildcard IPv6 socket ("::")
-// accepts IPv4-mapped connections (i.e. IPV6_V6ONLY=0) on this host so dual-stack
-// listeners can safely fold "0.0.0.0,::" into "::" without EADDRINUSE.
+// accepts IPv4-mapped connections (i.e. IPV6_V6ONLY=0) for BOTH TCP and UDP on this host
+// so dual-stack listeners can safely fold "0.0.0.0,::" into "::" without EADDRINUSE.
 func DetectDualStackOverlap() bool {
+	return DetectDualStackOverlapTCP() && DetectDualStackOverlapUDP()
+}
+
+// DetectDualStackOverlapTCP probes whether wildcard IPv6 TCP ("::") overlaps IPv4 TCP ("0.0.0.0").
+func DetectDualStackOverlapTCP() bool {
 	ln6, err := net.Listen("tcp6", "[::]:0")
 	if err != nil {
 		return false
@@ -48,6 +53,26 @@ func DetectDualStackOverlap() bool {
 		return true
 	}
 	_ = ln4.Close()
+	return false
+}
+
+// DetectDualStackOverlapUDP probes whether wildcard IPv6 UDP ("::") overlaps IPv4 UDP ("0.0.0.0").
+func DetectDualStackOverlapUDP() bool {
+	pc6, err := net.ListenPacket("udp6", "[::]:0")
+	if err != nil {
+		return false
+	}
+	defer pc6.Close()
+	addr, ok := pc6.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return false
+	}
+	// If binding IPv4 UDP on the exact same port fails with address in use, :: already overlaps v4.
+	pc4, err := net.ListenPacket("udp4", fmt.Sprintf("0.0.0.0:%d", addr.Port))
+	if err != nil {
+		return true
+	}
+	_ = pc4.Close()
 	return false
 }
 
@@ -386,7 +411,9 @@ func compileSingBoxInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string,
 		}
 		m["users"] = users
 		if pad, ok := inb.Settings["padding_scheme"]; ok {
-			m["padding_scheme"] = pad
+			if lines := splitPaddingScheme(pad); len(lines) > 0 {
+				m["padding_scheme"] = lines
+			}
 		}
 		// AnyTLS supports TLS and REALITY; plain TLS has NO fallback.
 		applySingBoxTLS(m, inb, opts, false)
@@ -515,8 +542,8 @@ func applySingBoxTLS(m map[string]any, inb wsproto.ProxyInboundSpec, opts Compil
 			"certificate_path": certPath,
 			"key_path":         keyPath,
 		}
-		if sni := strSetting(inb.Settings, "sni"); sni != "" {
-			tlsObj["server_name"] = sni
+		if sniList := splitCSV(strSetting(inb.Settings, "sni")); len(sniList) > 0 {
+			tlsObj["server_name"] = sniList[0]
 		}
 		if alpn := splitCSV(strSetting(inb.Settings, "alpn")); len(alpn) > 0 {
 			tlsObj["alpn"] = alpn
@@ -528,9 +555,9 @@ func applySingBoxTLS(m map[string]any, inb wsproto.ProxyInboundSpec, opts Compil
 			target = DecoyHTTPSFallbackAddr
 		}
 		host, port := splitHostPortDefault(target, DecoyHTTPSFallbackAddr)
-		sni := strSetting(inb.Settings, "sni")
-		if sni == "" {
-			sni = host
+		sni := host
+		if sniList := splitCSV(strSetting(inb.Settings, "sni")); len(sniList) > 0 {
+			sni = sniList[0]
 		}
 		shortIDs := splitCSV(strSetting(inb.Settings, "reality_short_id"))
 		if len(shortIDs) == 0 {
@@ -780,7 +807,7 @@ func compileXrayInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string, op
 	}
 
 	sniffOn := boolSetting(inb.Settings, "sniffing", true)
-	destOverride := splitCSV(strSetting(inb.Settings, "dest_override"))
+	destOverride := strSliceSetting(inb.Settings, "dest_override")
 	if len(destOverride) == 0 {
 		destOverride = []string{"http", "tls", "quic"}
 	}
@@ -840,17 +867,32 @@ func compileXrayInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string, op
 		if netw == "" {
 			netw = "tcp,udp"
 		}
-		settings["method"] = method
 		settings["network"] = netw
-		if srvPass := strSetting(inb.Settings, "server_password"); srvPass != "" {
-			settings["password"] = srvPass
+		isSS2022 := strings.HasPrefix(strings.ToLower(method), "2022-blake3-")
+		if isSS2022 {
+			// Xray SS-2022 multi-user: top-level method + server password; clients[].method MUST be omitted (Spec Section 2.1.B).
+			settings["method"] = method
+			if srvPass := strSetting(inb.Settings, "server_password"); srvPass != "" {
+				settings["password"] = srvPass
+			}
+			clients := make([]map[string]any, 0, len(inb.Credentials))
+			for _, c := range inb.Credentials {
+				clients = append(clients, map[string]any{"password": c.Password, "email": c.AuthUser})
+			}
+			settings["clients"] = clients
+		} else {
+			// Legacy Xray SS multi-user (aes-256-gcm, aes-128-gcm, chacha20-ietf-poly1305):
+			// leave top-level method blank and specify method per client.
+			clients := make([]map[string]any, 0, len(inb.Credentials))
+			for _, c := range inb.Credentials {
+				clients = append(clients, map[string]any{
+					"method":   method,
+					"password": c.Password,
+					"email":    c.AuthUser,
+				})
+			}
+			settings["clients"] = clients
 		}
-		// Xray SS-2022 multi-user: clients[].method MUST be omitted (Spec Section 2.1.B).
-		clients := make([]map[string]any, 0, len(inb.Credentials))
-		for _, c := range inb.Credentials {
-			clients = append(clients, map[string]any{"password": c.Password, "email": c.AuthUser})
-		}
-		settings["clients"] = clients
 
 	case "http":
 		accounts := make([]map[string]any, 0, len(inb.Credentials))
@@ -1239,6 +1281,78 @@ func intSetting(m map[string]any, key string) int {
 		return int(v)
 	default:
 		return 0
+	}
+}
+
+func strSliceSetting(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch typed := v.(type) {
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if t := strings.TrimSpace(item); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				if t := strings.TrimSpace(s); t != "" {
+					out = append(out, t)
+				}
+			}
+		}
+		return out
+	case string:
+		return splitCSV(typed)
+	default:
+		return nil
+	}
+}
+
+func splitPaddingScheme(v any) []string {
+	if v == nil {
+		return nil
+	}
+	switch typed := v.(type) {
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, line := range typed {
+			if t := strings.TrimSpace(line); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				if t := strings.TrimSpace(s); t != "" {
+					out = append(out, t)
+				}
+			}
+		}
+		return out
+	case string:
+		normalized := strings.ReplaceAll(typed, "\r\n", "\n")
+		parts := strings.Split(normalized, "\n")
+		out := make([]string, 0, len(parts))
+		for _, line := range parts {
+			if t := strings.TrimSpace(line); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	default:
+		return nil
 	}
 }
 

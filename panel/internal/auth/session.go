@@ -80,8 +80,25 @@ type Service struct {
 
 	mu                 sync.Mutex
 	onLoginEvent       LoginEventHook
+	onActivity         func()
 	totpChallenges     map[string]pendingTOTPChallenge
 	webauthnChallenges map[string]pendingWebAuthn
+}
+
+// SetOnActivity registers a lightweight callback invoked on authenticated admin/API HTTP requests.
+func (s *Service) SetOnActivity(fn func()) {
+	s.mu.Lock()
+	s.onActivity = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) notifyActivity() {
+	s.mu.Lock()
+	fn := s.onActivity
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // SetLoginEventHook registers a callback invoked on admin login success or 3m-5-fail lockout.

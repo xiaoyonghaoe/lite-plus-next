@@ -394,6 +394,15 @@ func TestInboundCreatePushNonBlockingLatencyAndAllProtocols(t *testing.T) {
 		return wsproto.NewFrame(frameType, "slow", 1, wsproto.GenericAckResponse{OK: true})
 	}
 
+	// Create a valid TLS certificate for Trojan-TLS fixture (cert_id is strictly required when security == "tls").
+	tlsCert, _, err := svc.CreateCert(ctx, nodemgt.CertInput{
+		Mode: "file", Domain: "example.com", NodeUUID: "node-relay",
+		CertPath: "/etc/ssl/example.crt", KeyPath: "/etc/ssl/example.key",
+	})
+	if err != nil {
+		t.Fatalf("create tls cert fixture: %v", err)
+	}
+
 	cases := []nodemgt.InboundInput{
 		{
 			NodeUUID: "node-relay", Name: "VLESS-REALITY", Protocol: "vless", Core: "xray",
@@ -403,7 +412,7 @@ func TestInboundCreatePushNonBlockingLatencyAndAllProtocols(t *testing.T) {
 		},
 		{
 			NodeUUID: "node-relay", Name: "Trojan-TLS", Protocol: "trojan", Core: "xray",
-			Port: 24432, Stack: "ipv4", Transport: "tcp", Security: "tls",
+			Port: 24432, Stack: "ipv4", Transport: "tcp", Security: "tls", CertID: tlsCert.ID,
 			FirewallAllow: boolPtr(true), MaxConnsPerIP: intPtr(50),
 			Settings: nodemgt.InboundSettings{TLSDomain: "example.com", SNI: "example.com"},
 		},

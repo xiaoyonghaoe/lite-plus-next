@@ -182,6 +182,7 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 		notifySvc.RegisterRoutes,
 		aiSvc.RegisterRoutes,
 	)
+	srv.SetOnAdminActivity(opsSvc.TouchAdminActivity)
 
 	// 4. Composite WSS event.notify handler:
 	// Both ops and nodemgt handle event.notify frames (ops updates DB IP, triggers protection_hit group bans

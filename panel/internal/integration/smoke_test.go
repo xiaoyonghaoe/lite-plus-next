@@ -1040,15 +1040,23 @@ func TestCrossModuleHooksIPChangeLoginNotifyAndSSHQueue(t *testing.T) {
 	// Wait for landing firewall rules to recompute to 203.0.113.99/32 AND CF DNS A record to update.
 	deadline := time.Now().Add(3 * time.Second)
 	fwUpdated := false
+	dnsUpdated := false
 	for time.Now().Before(deadline) {
-		_, fwRes, _ := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/v1/firewall/nodes/"+landUUID+"/rules", "", nil)
-		for _, r := range fwRes["items"].([]any) {
-			if r.(map[string]any)["source"] == "203.0.113.99/32" {
-				fwUpdated = true
-				break
+		if !fwUpdated {
+			_, fwRes, _ := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/v1/firewall/nodes/"+landUUID+"/rules", "", nil)
+			for _, r := range fwRes["items"].([]any) {
+				if r.(map[string]any)["source"] == "203.0.113.99/32" {
+					fwUpdated = true
+					break
+				}
 			}
 		}
-		if fwUpdated {
+		if !dnsUpdated {
+			if recs, _ := mockCF.ListDNSRecords(ctx, "", "zone-1", "A", "relay.example.com"); len(recs) > 0 && recs[0].Content == "203.0.113.99" {
+				dnsUpdated = true
+			}
+		}
+		if fwUpdated && dnsUpdated {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -1056,7 +1064,6 @@ func TestCrossModuleHooksIPChangeLoginNotifyAndSSHQueue(t *testing.T) {
 	if !fwUpdated {
 		t.Fatalf("expected landing firewall relay-whitelist rule to recompute to 203.0.113.99/32 on public_ip_changed")
 	}
-
 	recs, _ := mockCF.ListDNSRecords(ctx, "", "zone-1", "A", "relay.example.com")
 	if len(recs) == 0 || recs[0].Content != "203.0.113.99" {
 		t.Fatalf("expected CF DDNS A record updated to 203.0.113.99, got %+v", recs)

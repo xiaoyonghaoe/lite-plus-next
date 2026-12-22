@@ -588,23 +588,23 @@ func (s *Service) AdoptFirewallRules(ctx context.Context, nodeUUID string, hostR
 	return imported, nil
 }
 
-// PushFirewallApply compiles the node's firewall policy, SSH config, and Tab 1 rules and pushes firewall.apply via WSS.
-func (s *Service) PushFirewallApply(ctx context.Context, nodeUUID string) (*wsproto.GenericAckResponse, error) {
+// buildFirewallApplyPayload compiles the node's firewall policy, SSH config, and Tab 1 rules.
+func (s *Service) buildFirewallApplyPayload(ctx context.Context, nodeUUID string) (wsproto.FirewallApplyPayload, error) {
 	srv, err := s.GetServer(ctx, nodeUUID)
 	if err != nil {
-		return nil, err
+		return wsproto.FirewallApplyPayload{}, err
 	}
 	pol, err := s.GetFirewallPolicy(ctx, nodeUUID)
 	if err != nil {
-		return nil, err
+		return wsproto.FirewallApplyPayload{}, err
 	}
 	rules, err := s.ListFirewallRules(ctx, nodeUUID, "")
 	if err != nil {
-		return nil, err
+		return wsproto.FirewallApplyPayload{}, err
 	}
 	cidrs, err := s.effectiveSSHCIDRs(ctx, nodeUUID)
 	if err != nil {
-		return nil, err
+		return wsproto.FirewallApplyPayload{}, err
 	}
 
 	specs := make([]wsproto.FirewallRuleSpec, 0, len(rules))
@@ -623,7 +623,7 @@ func (s *Service) PushFirewallApply(ctx context.Context, nodeUUID string) (*wspr
 		})
 	}
 
-	payload := wsproto.FirewallApplyPayload{
+	return wsproto.FirewallApplyPayload{
 		Revision:            pol.Revision,
 		DefaultDenyV4:       pol.DefaultDenyV4,
 		DefaultDenyV6:       pol.DefaultDenyV6,
@@ -633,6 +633,14 @@ func (s *Service) PushFirewallApply(ctx context.Context, nodeUUID string) (*wspr
 		SSHWhitelistEnabled: srv.SSHWhitelistEnabled,
 		SSHWhitelistCIDRs:   cidrs,
 		Rules:               specs,
+	}, nil
+}
+
+// PushFirewallApply compiles the node's firewall policy, SSH config, and Tab 1 rules and pushes firewall.apply via WSS.
+func (s *Service) PushFirewallApply(ctx context.Context, nodeUUID string) (*wsproto.GenericAckResponse, error) {
+	payload, err := s.buildFirewallApplyPayload(ctx, nodeUUID)
+	if err != nil {
+		return nil, err
 	}
 
 	if s.hub == nil || !s.isNodeConnected(nodeUUID) {

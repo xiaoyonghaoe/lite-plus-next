@@ -91,6 +91,9 @@ func (c *Collector) ApplyAgentConfig(p wsproto.AgentConfigApplyPayload) {
 	if p.ReportIntervalSec > 0 && p.ReportIntervalSec <= 3600 {
 		c.cfg.ReportIntervalSec = p.ReportIntervalSec
 	}
+	if p.IntervalMode == wsproto.IntervalModeFast || p.IntervalMode == wsproto.IntervalModeIdle {
+		c.cfg.IntervalMode = p.IntervalMode
+	}
 	c.cfg.MemIncludeCache = p.MemIncludeCache
 	c.cfg.EnableGPU = p.EnableGPU
 	c.cfg.NICAllowlist = append([]string(nil), p.NICAllowlist...)
@@ -108,15 +111,25 @@ func (c *Collector) SetIntervalMode(mode string) {
 	c.mu.Unlock()
 }
 
+// IntervalMode returns the active adaptive reporting mode ("fast" or "idle").
+func (c *Collector) IntervalMode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cfg.IntervalMode
+}
+
 // CurrentInterval returns the effective metrics.system reporting cadence.
 func (c *Collector) CurrentInterval() time.Duration {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.cfg.IntervalMode == wsproto.IntervalModeFast {
+		if c.cfg.ReportIntervalSec > 0 && c.cfg.ReportIntervalSec < 2 {
+			return time.Duration(c.cfg.ReportIntervalSec) * time.Second
+		}
+		return 2 * time.Second
+	}
 	if c.cfg.ReportIntervalSec > 0 {
 		return time.Duration(c.cfg.ReportIntervalSec) * time.Second
-	}
-	if c.cfg.IntervalMode == wsproto.IntervalModeFast {
-		return 2 * time.Second
 	}
 	return 12 * time.Second
 }

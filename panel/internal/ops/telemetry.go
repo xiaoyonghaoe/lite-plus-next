@@ -327,8 +327,11 @@ func (s *Service) HandleNodeStateChange(ctx context.Context, nodeUUID string, on
 	s.mu.Unlock()
 
 	s.HandleOfflineOnlineTransition(ctx, nodeUUID, online, s.now().UTC())
-	if online && s.billing != nil {
-		_, _ = s.billing.RunAutoRenewal(ctx, nodeUUID)
+	if online {
+		if s.billing != nil {
+			_, _ = s.billing.RunAutoRenewal(ctx, nodeUUID)
+		}
+		s.ReconcileNodeOnConnect(ctx, nodeUUID)
 	}
 }
 

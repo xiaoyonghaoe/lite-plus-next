@@ -123,6 +123,7 @@ func (s *Service) RegisterWSSHandlers(hub HubClient) {
 	hub.RegisterHandler(wsproto.TypeEventNotify, s.HandleEventNotify)
 	hub.OnNodeState(func(ctx context.Context, nodeUUID string, online bool) {
 		if online {
+			_ = s.PushNodeCerts(ctx, nodeUUID)
 			_ = s.PushNodeSnapshot(ctx, nodeUUID)
 		}
 	})
@@ -150,8 +151,12 @@ func (s *Service) HandleEventNotify(ctx context.Context, nodeUUID string, frame 
 	case wsproto.EventCertReloaded:
 		if certID, ok := payload.Meta["cert_id"].(string); ok && certID != "" {
 			fp, _ := payload.Meta["fingerprint_sha256"].(string)
+			if fp == "" {
+				// Legacy Agent fallback key
+				fp, _ = payload.Meta["sha256"].(string)
+			}
 			issuer, _ := payload.Meta["issuer"].(string)
-			expStr, _ := payload.Meta["expires_at"].(string)
+			expStr := parseEventExpiresAt(payload.Meta["expires_at"])
 			_, _ = s.db.ExecContext(ctx, `
 				UPDATE certs
 				SET fingerprint_sha256 = CASE WHEN ? != '' THEN ? ELSE fingerprint_sha256 END,
@@ -164,6 +169,37 @@ func (s *Service) HandleEventNotify(ctx context.Context, nodeUUID string, frame 
 		}
 	}
 	return nil, nil
+}
+
+func parseEventExpiresAt(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return ""
+		}
+		if t, err := db.ParseUTC(trimmed); err == nil {
+			return db.FormatUTC(t)
+		}
+		return trimmed
+	case float64:
+		if v > 0 {
+			return db.FormatUTC(time.Unix(int64(v), 0).UTC())
+		}
+	case int64:
+		if v > 0 {
+			return db.FormatUTC(time.Unix(v, 0).UTC())
+		}
+	case int:
+		if v > 0 {
+			return db.FormatUTC(time.Unix(int64(v), 0).UTC())
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 {
+			return db.FormatUTC(time.Unix(n, 0).UTC())
+		}
+	}
+	return ""
 }
 
 func (s *Service) isNodeOnline(nodeUUID string) bool {

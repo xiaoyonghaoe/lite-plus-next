@@ -223,12 +223,11 @@ func (s *Service) pushFirewallApply(ctx context.Context, nodeUUID string) error 
 	if err != nil {
 		return err
 	}
-	reqID, _ := crypto.NewUUIDv4()
-	frame, err := wsproto.NewFrame(wsproto.TypeFirewallApply, reqID, 0, payload)
+	frame, err := wsproto.NewFrame(wsproto.TypeFirewallApply, "", 0, payload)
 	if err != nil {
 		return err
 	}
-	// Dispatch asynchronously via PriorityQueue (PriorityHigh, coalesced automatically)
+	// Dispatch asynchronously via PriorityQueue (PriorityHigh, RequestID == "" coalesced automatically)
 	// so inbound save returns promptly (<50ms) without blocking on agent nft/watchdog RPC.
 	if err := s.hub.SendFrame(nodeUUID, frame); err != nil {
 		if apiErr, ok := err.(*apierr.Error); ok && apiErr.Code == apierr.CodeAgentOffline {
@@ -457,8 +456,7 @@ func (s *Service) pushProtectionApply(nodeUUID string, payload wsproto.Protectio
 	if s.hub == nil || !s.isNodeOnline(nodeUUID) {
 		return
 	}
-	reqID, _ := crypto.NewUUIDv4()
-	if frame, err := wsproto.NewFrame(wsproto.TypeProtectionApply, reqID, 0, payload); err == nil {
+	if frame, err := wsproto.NewFrame(wsproto.TypeProtectionApply, "", 0, payload); err == nil {
 		_ = s.hub.SendFrame(nodeUUID, frame)
 	}
 }

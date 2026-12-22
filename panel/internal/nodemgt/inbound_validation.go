@@ -2,6 +2,7 @@ package nodemgt
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -220,26 +221,26 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 			WithField("stack").WithAllowedValues("ipv4", "ipv6", "dual")
 	}
 	if srv != nil {
-		hasV4 := strings.TrimSpace(srv.IPv4) != ""
-		hasV6 := strings.TrimSpace(srv.IPv6) != ""
+		hasV4 := isUsableReportedIP(srv.IPv4, false)
+		hasV6 := isUsableReportedIP(srv.IPv6, true)
 		switch in.Stack {
 		case "ipv4":
 			if !hasV4 {
 				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
-					fmt.Sprintf("server %q has no public IPv4 address for stack=ipv4", srv.Name)).
-					WithField("stack").WithSuggestion("switch stack to ipv6 or configure server ipv4")
+					fmt.Sprintf("server %q has no usable IPv4 address for stack=ipv4", srv.Name)).
+					WithField("stack").WithSuggestion("switch stack to ipv6 or configure a non-loopback server ipv4")
 			}
 		case "ipv6":
 			if !hasV6 {
 				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
-					fmt.Sprintf("server %q has no public IPv6 address for stack=ipv6", srv.Name)).
-					WithField("stack").WithSuggestion("switch stack to ipv4 or configure server ipv6")
+					fmt.Sprintf("server %q has no usable IPv6 address for stack=ipv6", srv.Name)).
+					WithField("stack").WithSuggestion("switch stack to ipv4 or configure a non-loopback server ipv6")
 			}
 		case "dual":
 			if !hasV4 || !hasV6 {
 				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
-					fmt.Sprintf("server %q requires both public IPv4 and IPv6 for stack=dual", srv.Name)).
-					WithField("stack").WithSuggestion("select ipv4 or ipv6 matching the server's actual public IP")
+					fmt.Sprintf("server %q requires both usable IPv4 and IPv6 for stack=dual", srv.Name)).
+					WithField("stack").WithSuggestion("select ipv4 or ipv6 matching the server's actual usable IP addresses")
 			}
 		}
 	}
@@ -457,6 +458,13 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 		if st.UDPFragment && (in.Core != "sing-box" || !strings.Contains(st.SSNetwork, "udp")) {
 			st.UDPFragment = false
 		}
+		if strings.TrimSpace(in.SSServerKey) != "" {
+			validatedKey, err := validateSSServerKey(st.SSMethod, in.SSServerKey)
+			if err != nil {
+				return nil, err
+			}
+			in.SSServerKey = validatedKey
+		}
 
 	case "hysteria2":
 		if in.Transport == "" {
@@ -542,23 +550,28 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 	case "tls":
 		// uTLS fingerprint belongs strictly to REALITY, never plain TLS.
 		st.Fingerprint = ""
-		if strings.TrimSpace(in.CertID) != "" {
-			var certDomain, shareDomain string
-			err := s.db.QueryRowContext(ctx, `SELECT domain, share_domain FROM certs WHERE id = ?`, in.CertID).
-				Scan(&certDomain, &shareDomain)
-			if err != nil {
-				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "referenced cert_id does not exist").WithField("cert_id")
-			}
-			domain := shareDomain
-			if domain == "" {
-				domain = strings.TrimPrefix(certDomain, "*.")
-			}
-			if st.TLSDomain == "" {
-				st.TLSDomain = domain
-			}
-			if st.SNI == "" {
-				st.SNI = st.TLSDomain
-			}
+		in.CertID = strings.TrimSpace(in.CertID)
+		if in.CertID == "" {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+				"cert_id is required when security is 'tls'").
+				WithField("cert_id").
+				WithSuggestion("select or issue a TLS certificate before saving a TLS inbound")
+		}
+		var certDomain, shareDomain string
+		err := s.db.QueryRowContext(ctx, `SELECT domain, share_domain FROM certs WHERE id = ?`, in.CertID).
+			Scan(&certDomain, &shareDomain)
+		if err != nil {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "referenced cert_id does not exist").WithField("cert_id")
+		}
+		domain := shareDomain
+		if domain == "" {
+			domain = strings.TrimPrefix(certDomain, "*.")
+		}
+		if st.TLSDomain == "" {
+			st.TLSDomain = domain
+		}
+		if st.SNI == "" {
+			st.SNI = st.TLSDomain
 		}
 	case "reality":
 		if st.Fingerprint == "" {
@@ -754,6 +767,60 @@ func containsString(list []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// isUsableReportedIP returns true if raw parses to a valid IPv4 (wantV6=false) or IPv6 (wantV6=true)
+// address that is not loopback, unspecified, link-local, or multicast.
+func isUsableReportedIP(raw string, wantV6 bool) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	if wantV6 && !addr.Is6() {
+		return false
+	}
+	if !wantV6 && !addr.Is4() {
+		return false
+	}
+	if addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+		return false
+	}
+	return true
+}
+
+func ss2022KeyByteLen(method string) int {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "2022-blake3-aes-128-gcm":
+		return 16
+	case "2022-blake3-aes-256-gcm":
+		return 32
+	default:
+		return 0
+	}
+}
+
+func validateSSServerKey(method, rawKey string) (string, error) {
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" {
+		return "", nil
+	}
+	wantLen := ss2022KeyByteLen(method)
+	if wantLen == 0 {
+		return trimmed, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return "", apierr.BadRequest(apierr.CodeValidationFailed,
+			fmt.Sprintf("ss_server_key must be valid base64 (%d bytes) for %s", wantLen, method)).
+			WithField("ss_server_key")
+	}
+	if len(decoded) != wantLen {
+		return "", apierr.BadRequest(apierr.CodeValidationFailed,
+			fmt.Sprintf("ss_server_key must decode to %d bytes for %s (got %d)", wantLen, method, len(decoded))).
+			WithField("ss_server_key")
+	}
+	return base64.StdEncoding.EncodeToString(decoded), nil
 }
 
 // normalizeHostCIDR normalizes a single IPv4/IPv6 address to /32 or /128.

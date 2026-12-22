@@ -122,6 +122,14 @@ func (s *Server) registerMilestone1Routes() {
 	m.Handle("GET /api/v1/audit-logs", readScoped(s.handleListAuditLogs))
 }
 
+// SetOnAdminActivity registers a hook fired on authenticated admin/API HTTP requests
+// (used to drive adaptive fast/idle agent reporting cadence).
+func (s *Server) SetOnAdminActivity(fn func()) {
+	if s.auth != nil {
+		s.auth.SetOnActivity(fn)
+	}
+}
+
 // Handler returns the root http.Handler wrapped with CORS headers and dynamic non-API dispatchers.
 func (s *Server) Handler() http.Handler {
 	var h http.Handler = s.mux

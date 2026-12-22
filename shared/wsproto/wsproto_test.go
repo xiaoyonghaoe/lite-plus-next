@@ -49,9 +49,9 @@ func TestPriorityQueueOrderingCoalescingAndStaleDrop(t *testing.T) {
 	u1, _ := NewFrame(TypeMetricsUsage, "", 3, UsageMetricsPayload{BatchID: "b1"})
 	_ = q.Push(u1)
 
-	// Push high-priority snapshot twice -> should coalesce to revision 2.
-	p1, _ := NewFrame(TypeProxyConfigApply, "r1", 4, ProxyConfigApplyPayload{Revision: 1})
-	p2, _ := NewFrame(TypeProxyConfigApply, "r2", 5, ProxyConfigApplyPayload{Revision: 2})
+	// Push high-priority fire-and-forget snapshot twice (RequestID == "") -> should coalesce to revision 2.
+	p1, _ := NewFrame(TypeProxyConfigApply, "", 4, ProxyConfigApplyPayload{Revision: 1})
+	p2, _ := NewFrame(TypeProxyConfigApply, "", 5, ProxyConfigApplyPayload{Revision: 2})
 	_ = q.Push(p1)
 	_ = q.Push(p2)
 
@@ -72,8 +72,12 @@ func TestPriorityQueueOrderingCoalescingAndStaleDrop(t *testing.T) {
 		t.Fatalf("1st pop expected ack, got %+v err=%v", got1, err)
 	}
 	got2, err := q.Pop(ctx)
-	if err != nil || got2.Type != TypeProxyConfigApply || got2.RequestID != "r2" {
-		t.Fatalf("2nd pop expected coalesced proxy.config.apply r2, got %+v err=%v", got2, err)
+	if err != nil || got2.Type != TypeProxyConfigApply || got2.Seq != 5 {
+		t.Fatalf("2nd pop expected coalesced proxy.config.apply seq=5, got %+v err=%v", got2, err)
+	}
+	var pDec ProxyConfigApplyPayload
+	if err := got2.DecodePayload(&pDec); err != nil || pDec.Revision != 2 {
+		t.Fatalf("expected coalesced revision 2, got %+v err=%v", pDec, err)
 	}
 	got3, err := q.Pop(ctx)
 	if err != nil || got3.Type != TypeMetricsUsage {
@@ -82,6 +86,56 @@ func TestPriorityQueueOrderingCoalescingAndStaleDrop(t *testing.T) {
 	got4, err := q.Pop(ctx)
 	if err != nil || got4.Type != TypeMetricsSystem || got4.Seq != 2 {
 		t.Fatalf("4th pop expected latest metrics.system seq=2, got %+v err=%v", got4, err)
+	}
+}
+
+func TestPriorityQueueDoesNotCoalesceRPCFrames(t *testing.T) {
+	q := NewPriorityQueue(16)
+	defer q.Close()
+
+	// Two concurrent CallRPC frames (non-empty RequestID) of coalescable snapshot type
+	// MUST BOTH remain queued so neither caller hangs waiting for an orphaned request_id.
+	rpc1, _ := NewFrame(TypeFirewallApply, "rpc-1", 1, FirewallApplyPayload{Revision: 1})
+	rpc2, _ := NewFrame(TypeFirewallApply, "rpc-2", 2, FirewallApplyPayload{Revision: 2})
+	async1, _ := NewFrame(TypeFirewallApply, "", 3, FirewallApplyPayload{Revision: 3})
+	async2, _ := NewFrame(TypeFirewallApply, "", 4, FirewallApplyPayload{Revision: 4})
+	rpc3, _ := NewFrame(TypeProtectionApply, "rpc-3", 5, ProtectionApplyPayload{Revision: 1})
+	rpc4, _ := NewFrame(TypeProtectionApply, "rpc-4", 6, ProtectionApplyPayload{Revision: 2})
+
+	for _, f := range []Frame{rpc1, rpc2, async1, async2, rpc3, rpc4} {
+		if err := q.Push(f); err != nil {
+			t.Fatalf("push %s: %v", f.RequestID, err)
+		}
+	}
+
+	// Expected queue contents: rpc-1, rpc-2, async2 (coalesced async1+async2), rpc-3, rpc-4 -> 5 frames total.
+	if q.Len() != 5 {
+		t.Fatalf("expected 5 queued frames (RPC frames preserved, async frames coalesced), got %d", q.Len())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	expected := []struct {
+		typ   string
+		reqID string
+		seq   uint64
+	}{
+		{TypeFirewallApply, "rpc-1", 1},
+		{TypeFirewallApply, "rpc-2", 2},
+		{TypeFirewallApply, "", 4},
+		{TypeProtectionApply, "rpc-3", 5},
+		{TypeProtectionApply, "rpc-4", 6},
+	}
+	for i, want := range expected {
+		got, err := q.Pop(ctx)
+		if err != nil {
+			t.Fatalf("pop %d failed: %v", i, err)
+		}
+		if got.Type != want.typ || got.RequestID != want.reqID || got.Seq != want.seq {
+			t.Fatalf("pop %d mismatch: got (type=%s req=%q seq=%d), want (type=%s req=%q seq=%d)",
+				i, got.Type, got.RequestID, got.Seq, want.typ, want.reqID, want.seq)
+		}
 	}
 }
 

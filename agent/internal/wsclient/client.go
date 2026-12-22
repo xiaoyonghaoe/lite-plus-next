@@ -338,7 +338,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 				}
 				return
 			}
-			if reply != nil {
+			if reply != nil && f.RequestID != "" {
 				if reply.Seq == 0 {
 					reply.Seq = c.seq.Add(1)
 				}

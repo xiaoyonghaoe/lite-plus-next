@@ -80,6 +80,7 @@ export function OutboundsPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [modalTab, setModalTab] = useState<OutboundModalTab>('basic');
   const [draft, setDraft] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
+  const [importServerUuid, setImportServerUuid] = useState('');
   const [shareUri, setShareUri] = useState('');
   const [importHint, setImportHint] = useState<string | null>(null);
   const [probeOpen, setProbeOpen] = useState(false);
@@ -100,11 +101,25 @@ export function OutboundsPage() {
   const inbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
   const serverNameMap = useMemo(() => new Map(servers.map((s) => [s.uuid, s.name])), [servers]);
 
+  const importServerInbounds = useMemo(
+    () => (importServerUuid ? inbounds.filter((i) => i.node_uuid === importServerUuid) : []),
+    [inbounds, importServerUuid],
+  );
+
+  const disabledSourceNodeUuid = useMemo(() => {
+    if (importServerUuid) return importServerUuid;
+    if (draft.source_inbound_id) {
+      return inbounds.find((i) => i.id === draft.source_inbound_id)?.node_uuid ?? '';
+    }
+    return '';
+  }, [importServerUuid, draft.source_inbound_id, inbounds]);
+
   const openNew = () => {
     setDraft({
       ...EMPTY_OUTBOUND_DRAFT,
       node_uuids: servers[0] ? [servers[0].uuid] : [],
     });
+    setImportServerUuid('');
     setModalTab('basic');
     setShareUri('');
     setImportHint(null);
@@ -112,11 +127,30 @@ export function OutboundsPage() {
   };
 
   const openEdit = (o: OutboundItem) => {
+    const srcNode = o.source_inbound_id
+      ? (inbounds.find((i) => i.id === o.source_inbound_id)?.node_uuid ?? '')
+      : '';
+    setImportServerUuid(srcNode);
     setDraft(draftFromSavedOutbound(o));
     setModalTab('basic');
     setShareUri('');
     setImportHint(null);
     setEditOpen(true);
+  };
+
+  const handleSelectImportServer = (serverUuid: string) => {
+    setImportServerUuid(serverUuid);
+    setImportHint(null);
+    setDraft((prev) => {
+      const filteredNodes = serverUuid
+        ? prev.node_uuids.filter((u) => u !== serverUuid)
+        : prev.node_uuids;
+      return {
+        ...prev,
+        source_inbound_id: '',
+        node_uuids: filteredNodes,
+      };
+    });
   };
 
   const handleImportInbound = async (inboundId: string) => {
@@ -125,16 +159,21 @@ export function OutboundsPage() {
       return;
     }
     setErrorState(null);
+    const srcNode = inbounds.find((i) => i.id === inboundId)?.node_uuid ?? importServerUuid;
     try {
       const parsed = await fromInboundMutation.mutateAsync(inboundId);
-      setDraft((prev) =>
-        applyParsedOutboundToDraft(prev, parsed, {
+      setDraft((prev) => {
+        const next = applyParsedOutboundToDraft(prev, parsed, {
           sourceInboundId: inboundId,
           keepExistingTag: true,
-        }),
-      );
+        });
+        if (srcNode) {
+          next.node_uuids = next.node_uuids.filter((u) => u !== srcNode);
+        }
+        return next;
+      });
       setImportHint(
-        `✓ 已由服务端从入站「${parsed.tag || inboundId}」填充协议、凭证、传输与安全参数`,
+        `✓ 已从入站「${parsed.tag || inboundId}」填充参数（保存后将自动使用系统内部中转凭证，免用户双计）`,
       );
     } catch (err) {
       setErrorState(err);
@@ -147,7 +186,11 @@ export function OutboundsPage() {
     setErrorState(null);
     try {
       const parsed = await parseUriMutation.mutateAsync(trimmed);
-      setDraft((prev) => applyParsedOutboundToDraft(prev, parsed));
+      setImportServerUuid('');
+      setDraft((prev) => ({
+        ...applyParsedOutboundToDraft(prev, parsed),
+        source_inbound_id: '',
+      }));
       setImportHint(
         `✓ 服务端已解析分享链接 ${String(parsed.protocol ?? '').toUpperCase()} (${parsed.address}:${parsed.port})`,
       );
@@ -157,6 +200,7 @@ export function OutboundsPage() {
   };
 
   const toggleNode = (uuid: string) => {
+    if (disabledSourceNodeUuid && uuid === disabledSourceNodeUuid) return;
     setDraft((prev) => ({
       ...prev,
       node_uuids: prev.node_uuids.includes(uuid)
@@ -451,38 +495,56 @@ export function OutboundsPage() {
         {/* Quick Import Bar (soft-primary-box) */}
         <div className="p-3.5 rounded-xl soft-primary-box space-y-2.5">
           <div className="font-semibold">极速导入（二选一）</div>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="sm:w-1/2">
-              <AppSelect
-                value={draft.source_inbound_id}
-                disabled={fromInboundMutation.isPending}
-                onValueChange={(val) => void handleImportInbound(val)}
-                ariaLabel="从已有入站一键填充"
-                options={[
-                  { value: '', label: '从已有入站一键填充...' },
-                  ...inbounds.map((i) => ({
-                    value: i.id,
-                    label: `${i.name} (${i.protocol} :${i.port})`,
-                  })),
-                ]}
-              />
-            </div>
-            <div className="sm:w-1/2 flex gap-1.5">
-              <Input
-                value={shareUri}
-                onChange={(e) => setShareUri(e.target.value)}
-                placeholder="粘贴 ss:// / vless:// / anytls:// 链接"
-                className="flex-1 bg-card font-mono"
-              />
-              <Button
-                className="shrink-0"
-                disabled={parseUriMutation.isPending || !shareUri.trim()}
-                onClick={() => void handleParseUri()}
-              >
-                {parseUriMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {parseUriMutation.isPending ? '解析中...' : '解析'}
-              </Button>
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <AppSelect
+              value={importServerUuid}
+              disabled={fromInboundMutation.isPending}
+              onValueChange={handleSelectImportServer}
+              ariaLabel="选择来源服务器"
+              options={[
+                { value: '', label: '1. 选择来源服务器...' },
+                ...servers.map((s) => ({
+                  value: s.uuid,
+                  label: s.name,
+                })),
+              ]}
+            />
+            <AppSelect
+              value={draft.source_inbound_id}
+              disabled={!importServerUuid || fromInboundMutation.isPending}
+              onValueChange={(val) => void handleImportInbound(val)}
+              ariaLabel="选择该服务器的入站"
+              options={[
+                {
+                  value: '',
+                  label: !importServerUuid
+                    ? '2. 请先选择来源服务器'
+                    : importServerInbounds.length > 0
+                      ? '2. 选择要导入的入站...'
+                      : '该服务器暂无入站',
+                },
+                ...importServerInbounds.map((i) => ({
+                  value: i.id,
+                  label: `${i.name} (${i.protocol} :${i.port})`,
+                })),
+              ]}
+            />
+          </div>
+          <div className="flex gap-1.5">
+            <Input
+              value={shareUri}
+              onChange={(e) => setShareUri(e.target.value)}
+              placeholder="或粘贴外部分享链接：ss:// / vless:// / anytls:// ..."
+              className="flex-1 bg-card font-mono"
+            />
+            <Button
+              className="shrink-0"
+              disabled={parseUriMutation.isPending || !shareUri.trim()}
+              onClick={() => void handleParseUri()}
+            >
+              {parseUriMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {parseUriMutation.isPending ? '解析中...' : '解析'}
+            </Button>
           </div>
           {importHint && <div className="text-[var(--success)]">{importHint}</div>}
         </div>
@@ -638,20 +700,32 @@ export function OutboundsPage() {
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {servers.map((s) => {
-                  const checked = draft.node_uuids.includes(s.uuid);
+                  const isSourceNode = Boolean(
+                    disabledSourceNodeUuid && s.uuid === disabledSourceNodeUuid,
+                  );
+                  const checked = !isSourceNode && draft.node_uuids.includes(s.uuid);
                   return (
                     <button
                       key={s.uuid}
                       type="button"
+                      disabled={isSourceNode}
+                      title={
+                        isSourceNode
+                          ? '已选为导入来源服务器，不能将出站部署到来源机自身'
+                          : undefined
+                      }
                       onClick={() => toggleNode(s.uuid)}
                       className={`px-3 py-1.5 rounded-md border transition ${
-                        checked
-                          ? 'pill-primary font-medium'
-                          : 'border-border bg-card text-foreground hover:bg-accent'
+                        isSourceNode
+                          ? 'border-border bg-muted text-muted-foreground opacity-45 cursor-not-allowed'
+                          : checked
+                            ? 'pill-primary font-medium'
+                            : 'border-border bg-card text-foreground hover:bg-accent'
                       }`}
                     >
-                      {checked ? '✓ ' : '+ '}
+                      {isSourceNode ? '⊘ ' : checked ? '✓ ' : '+ '}
                       {s.name}
+                      {isSourceNode ? ' (来源机)' : ''}
                     </button>
                   );
                 })}

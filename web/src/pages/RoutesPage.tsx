@@ -224,19 +224,19 @@ export function RoutesPage() {
   const openEditModal = (r: RouteItem) => {
     setDraft({
       id: r.id,
-      name: r.name,
+      name: r.name ?? '',
       priority: r.priority,
       enabled: r.enabled,
-      node_uuids: [...r.node_uuids],
-      sources: [...r.sources],
-      domainsText: r.domains.join('\n'),
-      ipsText: r.ips.join('\n'),
-      ports: r.ports,
-      network: r.network,
-      protocols: [...r.protocols],
-      target_outbound_tag: r.target_outbound_tag,
-      failover_policy: r.failover_policy,
-      backup_outbound_tag: r.backup_outbound_tag,
+      node_uuids: [...(r.node_uuids ?? [])],
+      sources: [...(r.sources ?? [])],
+      domainsText: (r.domains ?? []).join('\n'),
+      ipsText: (r.ips ?? []).join('\n'),
+      ports: r.ports ?? '',
+      network: r.network ?? '',
+      protocols: [...(r.protocols ?? [])],
+      target_outbound_tag: r.target_outbound_tag ?? 'direct',
+      failover_policy: r.failover_policy ?? 'none',
+      backup_outbound_tag: r.backup_outbound_tag ?? '',
     });
     setModalOpen(true);
   };
@@ -271,7 +271,7 @@ export function RoutesPage() {
     try {
       await upsertRouteMutation.mutateAsync({
         id: draft.id,
-        name: draft.name.trim() || `规则 #${draft.priority}`,
+        name: (draft.name ?? '').trim() || `规则 #${draft.priority}`,
         priority: draft.priority,
         enabled: draft.enabled,
         node_uuids: [],
@@ -284,7 +284,7 @@ export function RoutesPage() {
           .split(/[\n,]+/)
           .map((s) => s.trim())
           .filter(Boolean),
-        ports: draft.ports.trim(),
+        ports: (draft.ports ?? '').trim(),
         network: draft.network,
         protocols: draft.protocols,
         target_outbound_tag: draft.target_outbound_tag,

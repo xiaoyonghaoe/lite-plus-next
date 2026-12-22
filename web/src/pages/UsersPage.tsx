@@ -63,7 +63,7 @@ const EMPTY_USER: UserDraft = {
 function userToDraft(u: ProxyUserItem): UserDraft {
   return {
     id: u.id,
-    username: u.username,
+    username: u.username ?? '',
     status: u.status,
     quota_gb: u.quota_bytes > 0 ? String(Math.round(u.quota_bytes / 1024 ** 3)) : '0',
     used_bytes: u.used_bytes,
@@ -71,10 +71,13 @@ function userToDraft(u: ProxyUserItem): UserDraft {
     expires_at: u.expires_at ? u.expires_at.slice(0, 10) : '',
     rate_limit_mbps: u.rate_limit_bps > 0 ? String(Math.round(u.rate_limit_bps / 1_000_000)) : '0',
     device_limit: u.device_limit,
-    remark: u.remark,
+    remark: u.remark ?? '',
     grants: [...(u.grants ?? [])],
     extra_links: (u.extra_links ?? []).map((el) => ({
       ...el,
+      url: el.url ?? '',
+      remark: el.remark ?? '',
+      name_prefix: el.name_prefix ?? '',
       expires_at: el.expires_at ? el.expires_at.slice(0, 10) : null,
     })),
   };
@@ -319,7 +322,7 @@ export function UsersPage() {
     setErrorState(null);
     setNotice(null);
 
-    const username = draft.username.trim();
+    const username = (draft.username ?? '').trim();
     if (!username) {
       setActiveTab('basic');
       setModalError(new Error('请填写「用户名」后再保存'));
@@ -342,7 +345,7 @@ export function UsersPage() {
 
     const normalizedExtraLinks: UserExtraLinkItem[] = [];
     for (const el of draft.extra_links) {
-      const cleanUrl = el.url.trim();
+      const cleanUrl = (el.url ?? '').trim();
       if (!cleanUrl) {
         setActiveTab('links');
         setModalError(new Error('存在未填写地址的外部链接，请补充 URL 或删除该条目'));
@@ -351,8 +354,8 @@ export function UsersPage() {
       normalizedExtraLinks.push({
         ...el,
         url: cleanUrl,
-        remark: el.remark.trim(),
-        name_prefix: el.name_prefix.trim(),
+        remark: (el.remark ?? '').trim(),
+        name_prefix: (el.name_prefix ?? '').trim(),
         expires_at: el.expires_at ? `${el.expires_at.slice(0, 10)}T00:00:00Z` : null,
       });
     }
@@ -368,7 +371,7 @@ export function UsersPage() {
         expires_at: draft.expires_at ? `${draft.expires_at}T00:00:00Z` : '',
         rate_limit_bps: rateMbps > 0 ? Math.round(rateMbps * 1_000_000) : 0,
         device_limit: Math.max(0, Math.floor(draft.device_limit || 0)),
-        remark: draft.remark.trim(),
+        remark: (draft.remark ?? '').trim(),
         grants: draft.grants,
         extra_links: normalizedExtraLinks,
       });

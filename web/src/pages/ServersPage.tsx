@@ -95,15 +95,15 @@ const EMPTY_DRAFT: ServerDraft = {
 function toDraft(s: ServerItem): ServerDraft {
   return {
     uuid: s.uuid,
-    name: s.name,
-    region: s.region_override || s.region,
-    tags: s.tags,
+    name: s.name ?? '',
+    region: s.region_override || s.region || '',
+    tags: s.tags ?? '',
     ssh_port: s.ssh_port || 22,
     dial_stack: s.dial_stack || 'dual',
-    public_remark: s.public_remark,
-    private_remark: s.private_remark,
+    public_remark: s.public_remark ?? '',
+    private_remark: s.private_remark ?? '',
     hidden: s.hidden,
-    bandwidth_text: s.bandwidth_text,
+    bandwidth_text: s.bandwidth_text ?? '',
     traffic_limit_gb:
       s.traffic_limit_bytes > 0 ? String(Math.round(s.traffic_limit_bytes / 1024 ** 3)) : '0',
     traffic_limit_type: s.traffic_limit_type,

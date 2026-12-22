@@ -126,7 +126,7 @@ export function SettingsCfPage() {
 
   const cleanBase = (edge.sub_base_url || window.location.origin).replace(/\/+$/, '');
   const cleanPrefix = (edge.sub_path || 's').replace(/^\/+|\/+$/g, '') || 's';
-  const adminUuidClean = edge.probe_admin_uuid.trim();
+  const adminUuidClean = (edge.probe_admin_uuid ?? '').trim();
 
   const handleCopy = async (text: string, key: string, label: string, inModal = false) => {
     const ok = await copyText(text);

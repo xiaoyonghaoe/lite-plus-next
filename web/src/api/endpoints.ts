@@ -1090,6 +1090,14 @@ export function useProxyUsers() {
       );
       return raw.map((u) => ({
         ...u,
+        remark: u.remark ?? '',
+        grants: u.grants ?? [],
+        extra_links: (u.extra_links ?? []).map((el) => ({
+          ...el,
+          url: el.url ?? '',
+          remark: el.remark ?? '',
+          name_prefix: el.name_prefix ?? '',
+        })),
         online_ips: u.online_ips ?? [],
         subscription_token: u.subscription_token ?? u.subscriptions?.[0]?.token,
       }));

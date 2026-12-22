@@ -253,12 +253,12 @@ export function FirewallPage() {
         origin: 'web',
         action: ruleDraft.action,
         protocol: ruleDraft.protocol,
-        port: ruleDraft.port.trim(),
-        source: ruleDraft.source.trim(),
+        port: (ruleDraft.port ?? '').trim(),
+        source: (ruleDraft.source ?? '').trim(),
         stack: ruleDraft.stack,
         priority: ruleDraft.priority,
         enabled: true,
-        comment: ruleDraft.comment.trim(),
+        comment: (ruleDraft.comment ?? '').trim(),
       });
       if (targetNode !== activeNodeUuid) {
         setSelectedNodeUuid(targetNode);

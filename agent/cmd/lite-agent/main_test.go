@@ -57,10 +57,11 @@ func TestAgentRuntimeEndToEndWSSRPCWiring(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/agent/ws"
 	rt, err := NewAgentRuntime(wsclient.Config{
-		Endpoint:     wsURL,
-		BearerToken:  "agent-tok",
-		ReadTimeout:  5 * time.Second,
-		PingInterval: 2 * time.Second,
+		Endpoint:        wsURL,
+		BearerToken:     "agent-tok",
+		AllowInsecureWS: true,
+		ReadTimeout:     5 * time.Second,
+		PingInterval:    2 * time.Second,
 	}, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewAgentRuntime failed: %v", err)
@@ -142,10 +143,11 @@ func TestAgentAdaptiveIntervalModeAndCertReloadedEvent(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/agent/ws"
 	rt, err := NewAgentRuntime(wsclient.Config{
-		Endpoint:     wsURL,
-		BearerToken:  "agent-tok",
-		ReadTimeout:  5 * time.Second,
-		PingInterval: 2 * time.Second,
+		Endpoint:        wsURL,
+		BearerToken:     "agent-tok",
+		AllowInsecureWS: true,
+		ReadTimeout:     5 * time.Second,
+		PingInterval:    2 * time.Second,
 	}, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewAgentRuntime failed: %v", err)
@@ -181,4 +183,14 @@ func TestAgentAdaptiveIntervalModeAndCertReloadedEvent(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	rt.Shutdown(context.Background())
 	_ = events
+}
+
+func TestNewAgentRuntimeRejectsPlainWSByDefault(t *testing.T) {
+	_, err := NewAgentRuntime(wsclient.Config{
+		Endpoint:    "ws://127.0.0.1:8080/api/agent/ws",
+		BearerToken: "tok",
+	}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "rejected by default") {
+		t.Fatalf("expected NewAgentRuntime to reject plain ws:// by default, got: %v", err)
+	}
 }

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -144,10 +146,20 @@ func (tb *tokenBucket) Wait(ctx context.Context, n int) error {
 	}
 }
 
+type activeSession interface {
+	io.Closer
+	Flush()
+}
+
 type activeConnEntry struct {
-	conn   *InterceptedConn
+	sess   activeSession
 	userID string
 	ip     string
+}
+
+type authCredMapping struct {
+	userID           string
+	virtualInboundID string
 }
 
 // Interceptor is the unified single-layer proxy traffic interceptor:
@@ -168,8 +180,12 @@ type Interceptor struct {
 	expired     map[string]int64
 	quotaDenied map[string]int64
 
-	// Concurrent active connections & public IP tracking per user.
-	activeConns map[*InterceptedConn]activeConnEntry
+	// Tag/auth_user lookup maps populated by ApplyCredentials for embedded core hooks.
+	tagToInboundID map[string]string
+	authUserMap    map[string]authCredMapping
+
+	// Concurrent active connections/sessions & public IP tracking per user.
+	activeConns map[activeSession]activeConnEntry
 	userIPRefs  map[string]map[string]int   // userID -> ip -> active conn count
 	userIPSeen  map[string]map[string]int64 // userID -> ip -> last seen unix ts
 
@@ -186,13 +202,15 @@ func NewInterceptor(layout *agentrt.Layout) *Interceptor {
 	in := &Interceptor{
 		layout:       layout,
 		nowFn:        func() time.Time { return time.Now().UTC() },
-		policies:     make(map[string]*userPolicy),
-		denied:       make(map[string]int64),
-		expired:      make(map[string]int64),
-		quotaDenied:  make(map[string]int64),
-		activeConns:  make(map[*InterceptedConn]activeConnEntry),
-		userIPRefs:   make(map[string]map[string]int),
-		userIPSeen:   make(map[string]map[string]int64),
+		policies:       make(map[string]*userPolicy),
+		denied:         make(map[string]int64),
+		expired:        make(map[string]int64),
+		quotaDenied:    make(map[string]int64),
+		tagToInboundID: make(map[string]string),
+		authUserMap:    make(map[string]authCredMapping),
+		activeConns:    make(map[activeSession]activeConnEntry),
+		userIPRefs:     make(map[string]map[string]int),
+		userIPSeen:     make(map[string]map[string]int64),
 		windowFrom:   now.Unix(),
 		usageDeltas:  make(map[usageKey]*byteCounter),
 		domainDeltas: make(map[domainKey]*byteCounter),
@@ -219,8 +237,23 @@ func (in *Interceptor) ApplyCredentials(inbounds []wsproto.ProxyInboundSpec) {
 
 	now := in.nowFn().Unix()
 	seen := make(map[string]struct{})
+	newTagMap := make(map[string]string, len(inbounds))
+	newAuthMap := make(map[string]authCredMapping)
 	for _, inb := range inbounds {
+		if inb.Tag != "" {
+			id := inb.ID
+			if id == "" {
+				id = inb.Tag
+			}
+			newTagMap[inb.Tag] = id
+		}
 		for _, cred := range inb.Credentials {
+			if cred.AuthUser != "" && cred.UserID != "" {
+				newAuthMap[cred.AuthUser] = authCredMapping{
+					userID:           cred.UserID,
+					virtualInboundID: cred.VirtualInboundID,
+				}
+			}
 			if cred.UserID == "" {
 				continue
 			}
@@ -253,7 +286,48 @@ func (in *Interceptor) ApplyCredentials(inbounds []wsproto.ProxyInboundSpec) {
 			}
 		}
 	}
+	in.tagToInboundID = newTagMap
+	in.authUserMap = newAuthMap
 	in.persistDenyListsLocked()
+}
+
+// ResolveMeta resolves compiled core tags (including split dual-stack "<tag>__v1") and
+// auth_user identifiers (e.g. "<user_id>@v<virtual_inbound_id>") into a canonical ConnMeta.
+func (in *Interceptor) ResolveMeta(inboundTag, authUser, clientIP, targetDomain string) ConnMeta {
+	baseTag := strings.TrimSpace(inboundTag)
+	if idx := strings.Index(baseTag, "__v"); idx > 0 {
+		baseTag = baseTag[:idx]
+	}
+	au := strings.TrimSpace(authUser)
+
+	in.mu.RLock()
+	inbID := in.tagToInboundID[baseTag]
+	if inbID == "" {
+		inbID = baseTag
+	}
+	mapped, hasAuth := in.authUserMap[au]
+	in.mu.RUnlock()
+
+	userID := au
+	virtID := ""
+	if hasAuth {
+		userID = mapped.userID
+		virtID = mapped.virtualInboundID
+	} else if at := strings.Index(au, "@v"); at > 0 {
+		userID = au[:at]
+		virtID = au[at+2:]
+	} else if at := strings.Index(au, "@"); at > 0 {
+		userID = au[:at]
+		virtID = au[at+1:]
+	}
+
+	return ConnMeta{
+		UserID:           userID,
+		InboundID:        inbID,
+		VirtualInboundID: virtID,
+		ClientIP:         strings.TrimSpace(clientIP),
+		TargetDomain:     strings.TrimSpace(targetDomain),
+	}
 }
 
 // RevokeUser immediately denies a user, persists denied.json, and kicks all active connections.
@@ -303,7 +377,7 @@ func (in *Interceptor) SyncQuota(q wsproto.ProxyUserSyncQuotaPayload) int {
 	}
 	in.persistDenyListsLocked()
 
-	var toClose []*InterceptedConn
+	var toClose []activeSession
 	if shouldKick {
 		toClose = in.collectUserConnsLocked(q.UserID)
 	}
@@ -348,7 +422,7 @@ func (in *Interceptor) StartExpiryLoop(ctx context.Context) {
 // KickExpiredNow checks all users for expiry, persists expired.json, and closes active connections.
 func (in *Interceptor) KickExpiredNow() int {
 	now := in.nowFn().Unix()
-	var toClose []*InterceptedConn
+	var toClose []activeSession
 
 	in.mu.Lock()
 	changed := false
@@ -372,6 +446,38 @@ func (in *Interceptor) KickExpiredNow() int {
 	return len(toClose)
 }
 
+// InterceptSession validates access (deny lists, expiry, quota, concurrent public IP device_limit)
+// and returns a tracked session for non-net.Conn streams (e.g. Xray transport.Link or UDP/QUIC PacketConn).
+func (in *Interceptor) InterceptSession(closer io.Closer, meta ConnMeta) (*InterceptedSession, error) {
+	pubIP := filterPublicIP(meta.ClientIP)
+	now := in.nowFn().Unix()
+
+	in.mu.Lock()
+	limiter, err := in.authorizeLocked(meta.UserID, pubIP, now)
+	if err != nil {
+		in.mu.Unlock()
+		return nil, err
+	}
+
+	rootDomain := ""
+	if in.statsOn.Load() && meta.TargetDomain != "" {
+		rootDomain = NormalizeRootDomain(meta.TargetDomain)
+	}
+
+	sess := &InterceptedSession{
+		closer:     closer,
+		in:         in,
+		meta:       meta,
+		pubIP:      pubIP,
+		rootDomain: rootDomain,
+		limiter:    limiter,
+	}
+	sess.lastFlush.Store(now)
+	in.registerSessionLocked(sess, meta.UserID, pubIP, now)
+	in.mu.Unlock()
+	return sess, nil
+}
+
 // InterceptConn validates access (deny lists, expiry, quota, concurrent public IP device_limit)
 // and wraps conn with single-layer rate limiting + atomic byte accounting.
 func (in *Interceptor) InterceptConn(raw net.Conn, meta ConnMeta) (*InterceptedConn, error) {
@@ -385,44 +491,10 @@ func (in *Interceptor) InterceptConn(raw net.Conn, meta ConnMeta) (*InterceptedC
 
 	now := in.nowFn().Unix()
 	in.mu.Lock()
-	if _, denied := in.denied[meta.UserID]; denied {
+	limiter, err := in.authorizeLocked(meta.UserID, pubIP, now)
+	if err != nil {
 		in.mu.Unlock()
-		return nil, ErrUserDenied
-	}
-	if _, exp := in.expired[meta.UserID]; exp {
-		in.mu.Unlock()
-		return nil, ErrUserExpired
-	}
-	if _, qd := in.quotaDenied[meta.UserID]; qd {
-		in.mu.Unlock()
-		return nil, ErrUserQuotaExceeded
-	}
-
-	p := in.policies[meta.UserID]
-	var limiter *tokenBucket
-	if p != nil {
-		if p.expiresAt > 0 && p.expiresAt <= now {
-			in.expired[meta.UserID] = now
-			in.persistDenyListsLocked()
-			in.mu.Unlock()
-			return nil, ErrUserExpired
-		}
-		if p.quotaBytes > 0 && p.usedBytes >= p.quotaBytes {
-			in.quotaDenied[meta.UserID] = now
-			in.persistDenyListsLocked()
-			in.mu.Unlock()
-			return nil, ErrUserQuotaExceeded
-		}
-		if p.deviceLimit > 0 && pubIP != "" {
-			refs := in.userIPRefs[meta.UserID]
-			if refs != nil {
-				if _, alreadyActive := refs[pubIP]; !alreadyActive && len(refs) >= p.deviceLimit {
-					in.mu.Unlock()
-					return nil, ErrDeviceLimitReached
-				}
-			}
-		}
-		limiter = p.limiter
+		return nil, err
 	}
 
 	rootDomain := ""
@@ -440,29 +512,68 @@ func (in *Interceptor) InterceptConn(raw net.Conn, meta ConnMeta) (*InterceptedC
 		lastFlush:  atomic.Int64{},
 	}
 	ic.lastFlush.Store(now)
-
-	in.activeConns[ic] = activeConnEntry{conn: ic, userID: meta.UserID, ip: pubIP}
-	if pubIP != "" {
-		if in.userIPRefs[meta.UserID] == nil {
-			in.userIPRefs[meta.UserID] = make(map[string]int)
-		}
-		in.userIPRefs[meta.UserID][pubIP]++
-		if in.userIPSeen[meta.UserID] == nil {
-			in.userIPSeen[meta.UserID] = make(map[string]int64)
-		}
-		in.userIPSeen[meta.UserID][pubIP] = now
-	}
+	in.registerSessionLocked(ic, meta.UserID, pubIP, now)
 	in.mu.Unlock()
 
 	return ic, nil
 }
 
+func (in *Interceptor) authorizeLocked(userID, pubIP string, now int64) (*tokenBucket, error) {
+	if _, denied := in.denied[userID]; denied {
+		return nil, ErrUserDenied
+	}
+	if _, exp := in.expired[userID]; exp {
+		return nil, ErrUserExpired
+	}
+	if _, qd := in.quotaDenied[userID]; qd {
+		return nil, ErrUserQuotaExceeded
+	}
+
+	p := in.policies[userID]
+	if p == nil {
+		return nil, nil
+	}
+	if p.expiresAt > 0 && p.expiresAt <= now {
+		in.expired[userID] = now
+		in.persistDenyListsLocked()
+		return nil, ErrUserExpired
+	}
+	if p.quotaBytes > 0 && p.usedBytes >= p.quotaBytes {
+		in.quotaDenied[userID] = now
+		in.persistDenyListsLocked()
+		return nil, ErrUserQuotaExceeded
+	}
+	if p.deviceLimit > 0 && pubIP != "" {
+		refs := in.userIPRefs[userID]
+		if refs != nil {
+			if _, alreadyActive := refs[pubIP]; !alreadyActive && len(refs) >= p.deviceLimit {
+				return nil, ErrDeviceLimitReached
+			}
+		}
+	}
+	return p.limiter, nil
+}
+
+func (in *Interceptor) registerSessionLocked(sess activeSession, userID, pubIP string, now int64) {
+	in.activeConns[sess] = activeConnEntry{sess: sess, userID: userID, ip: pubIP}
+	if pubIP != "" && userID != "" {
+		if in.userIPRefs[userID] == nil {
+			in.userIPRefs[userID] = make(map[string]int)
+		}
+		in.userIPRefs[userID][pubIP]++
+		if in.userIPSeen[userID] == nil {
+			in.userIPSeen[userID] = make(map[string]int64)
+		}
+		in.userIPSeen[userID][pubIP] = now
+	}
+}
+
 // FlushUsageBatch drains accumulated deltas, computes Top-30 root domains, and returns
 // a UsageMetricsPayload with a unique batch_id ready for metrics.usage reporting.
 func (in *Interceptor) FlushUsageBatch() wsproto.UsageMetricsPayload {
-	// First flush any pending bytes on currently open connections.
+	// First flush any pending bytes on currently open connections/sessions.
 	in.mu.RLock()
-	openConns := make([]*InterceptedConn, 0, len(in.activeConns))
+	openConns := make([]activeSession, 0, len(in.activeConns))
 	for c := range in.activeConns {
 		openConns = append(openConns, c)
 	}
@@ -602,7 +713,7 @@ func (in *Interceptor) recordFlush(meta ConnMeta, rootDomain string, up, down in
 	// Update live quota counter and kick if newly exceeded.
 	in.mu.Lock()
 	p := in.policies[meta.UserID]
-	var toClose []*InterceptedConn
+	var toClose []activeSession
 	if p != nil {
 		p.usedBytes += up + down
 		if p.quotaBytes > 0 && p.usedBytes >= p.quotaBytes {
@@ -617,12 +728,12 @@ func (in *Interceptor) recordFlush(meta ConnMeta, rootDomain string, up, down in
 	in.mu.Unlock()
 
 	for _, c := range toClose {
-		go func(conn *InterceptedConn) { _ = conn.Close() }(c)
+		go func(conn activeSession) { _ = conn.Close() }(c)
 	}
 	return quotaExceeded
 }
 
-func (in *Interceptor) releaseConn(c *InterceptedConn) {
+func (in *Interceptor) releaseSession(c activeSession) {
 	in.mu.Lock()
 	entry, ok := in.activeConns[c]
 	if ok {
@@ -642,8 +753,8 @@ func (in *Interceptor) releaseConn(c *InterceptedConn) {
 	in.mu.Unlock()
 }
 
-func (in *Interceptor) collectUserConnsLocked(userID string) []*InterceptedConn {
-	var out []*InterceptedConn
+func (in *Interceptor) collectUserConnsLocked(userID string) []activeSession {
+	var out []activeSession
 	for c, e := range in.activeConns {
 		if e.userID == userID {
 			out = append(out, c)
@@ -770,9 +881,88 @@ func (c *InterceptedConn) maybeFlush() {
 func (c *InterceptedConn) Close() error {
 	if c.closed.CompareAndSwap(false, true) {
 		c.Flush()
-		c.in.releaseConn(c)
+		c.in.releaseSession(c)
 		if c.Conn != nil {
 			return c.Conn.Close()
+		}
+	}
+	return nil
+}
+
+// InterceptedSession provides single-layer rate limiting, atomic 64 KiB/2s/close
+// byte accounting, and instant kick support for non-net.Conn streams (Xray links & UDP/QUIC packets).
+type InterceptedSession struct {
+	closer     io.Closer
+	in         *Interceptor
+	meta       ConnMeta
+	pubIP      string
+	rootDomain string
+	limiter    *tokenBucket
+
+	upPending   atomic.Int64
+	downPending atomic.Int64
+	lastFlush   atomic.Int64
+	closed      atomic.Bool
+}
+
+// WaitRateLimit blocks until the user's token bucket permits n bytes (no-op if unlimited).
+func (s *InterceptedSession) WaitRateLimit(ctx context.Context, n int) error {
+	if s == nil || s.limiter == nil || n <= 0 {
+		return nil
+	}
+	return s.limiter.Wait(ctx, n)
+}
+
+// AddUpload records n uploaded bytes (client -> target).
+func (s *InterceptedSession) AddUpload(n int64) {
+	if s == nil || n <= 0 {
+		return
+	}
+	s.upPending.Add(n)
+	s.maybeFlush()
+}
+
+// AddDownload records n downloaded bytes (target -> client).
+func (s *InterceptedSession) AddDownload(n int64) {
+	if s == nil || n <= 0 {
+		return
+	}
+	s.downPending.Add(n)
+	s.maybeFlush()
+}
+
+// Flush atomically transfers pending upload/download counters into the Interceptor ledger.
+func (s *InterceptedSession) Flush() {
+	if s == nil {
+		return
+	}
+	up := s.upPending.Swap(0)
+	down := s.downPending.Swap(0)
+	s.lastFlush.Store(s.in.nowFn().Unix())
+	if up > 0 || down > 0 {
+		s.in.recordFlush(s.meta, s.rootDomain, up, down)
+	}
+}
+
+func (s *InterceptedSession) maybeFlush() {
+	total := s.upPending.Load() + s.downPending.Load()
+	now := s.in.nowFn().Unix()
+	last := s.lastFlush.Load()
+	if total >= FlushByteThreshold || (now-last) >= int64(FlushInterval.Seconds()) {
+		s.Flush()
+	}
+}
+
+// Close flushes remaining counters, releases the user's active IP ref, and closes the underlying stream.
+func (s *InterceptedSession) Close() error {
+	if s == nil {
+		return nil
+	}
+	if s.closed.CompareAndSwap(false, true) {
+		s.Flush()
+		s.in.releaseSession(s)
+		if s.closer != nil {
+			return s.closer.Close()
 		}
 	}
 	return nil

@@ -3,10 +3,14 @@ package wsclient
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"net/url"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,11 +35,72 @@ type Config struct {
 	BearerToken        string
 	CFAccessClientID   string
 	CFAccessSecret     string
+	CACertPath         string
+	TLSServerName      string
 	InsecureSkipVerify bool
+	AllowInsecureWS    bool
 	ReadTimeout        time.Duration
 	PingInterval       time.Duration
 	PendingUsagePath   string
 	Logger             *slog.Logger
+}
+
+// ValidateEndpoint enforces encrypted wss:// endpoints by default unless
+// allowInsecureWS is explicitly enabled (for local unit tests only).
+func ValidateEndpoint(endpoint string, allowInsecureWS bool) error {
+	raw := strings.TrimSpace(endpoint)
+	if raw == "" {
+		return fmt.Errorf("agent endpoint is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid agent endpoint %q: %w", raw, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if u.Host == "" {
+		return fmt.Errorf("invalid agent endpoint %q: missing host", raw)
+	}
+	switch scheme {
+	case "wss":
+		return nil
+	case "ws":
+		if allowInsecureWS {
+			return nil
+		}
+		return fmt.Errorf("plain ws:// endpoint %q is rejected by default; use wss:// or set LITE_AGENT_ALLOW_INSECURE_WS=true for local tests only", raw)
+	default:
+		return fmt.Errorf("unsupported agent endpoint scheme %q (expected wss://)", u.Scheme)
+	}
+}
+
+// BuildTLSConfig constructs a hardened TLS client config supporting a custom
+// Panel CA certificate PEM file (e.g. IP-HTTPS / private PKI), optional ServerName
+// override, and optional InsecureSkipVerify fallback.
+func BuildTLSConfig(cfg Config) (*tls.Config, error) {
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+	if caPath := strings.TrimSpace(cfg.CACertPath); caPath != "" {
+		pemBytes, err := os.ReadFile(caPath)
+		if err != nil {
+			return nil, fmt.Errorf("read CA certificate %q: %w", caPath, err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("CA certificate %q contains no valid PEM certificates", caPath)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	if sni := strings.TrimSpace(cfg.TLSServerName); sni != "" {
+		tlsCfg.ServerName = sni
+	}
+	if cfg.InsecureSkipVerify {
+		tlsCfg.InsecureSkipVerify = true
+	}
+	return tlsCfg, nil
 }
 
 // Handler handles an inbound RPC frame sent by the Panel.
@@ -180,6 +245,15 @@ func (c *Client) handleUsageAck(_ context.Context, frame wsproto.Frame) (*wsprot
 
 // Run connects and stays connected until ctx is cancelled.
 func (c *Client) Run(ctx context.Context) error {
+	if err := ValidateEndpoint(c.cfg.Endpoint, c.cfg.AllowInsecureWS); err != nil {
+		c.queue.Close()
+		return err
+	}
+	if _, err := BuildTLSConfig(c.cfg); err != nil {
+		c.queue.Close()
+		return err
+	}
+
 	attempt := 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -226,6 +300,10 @@ func BackoffWithJitter(attempt int) time.Duration {
 }
 
 func (c *Client) dialAndServe(ctx context.Context) (bool, error) {
+	if err := ValidateEndpoint(c.cfg.Endpoint, c.cfg.AllowInsecureWS); err != nil {
+		return false, err
+	}
+
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.cfg.BearerToken)
 	if c.cfg.CFAccessClientID != "" && c.cfg.CFAccessSecret != "" {
@@ -236,9 +314,13 @@ func (c *Client) dialAndServe(ctx context.Context) (bool, error) {
 	opts := &websocket.DialOptions{
 		HTTPHeader: headers,
 	}
-	if c.cfg.InsecureSkipVerify {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.cfg.Endpoint)), "wss://") {
+		tlsCfg, err := BuildTLSConfig(c.cfg)
+		if err != nil {
+			return false, err
+		}
 		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tr.TLSClientConfig = tlsCfg
 		opts.HTTPClient = &http.Client{Transport: tr}
 	}
 

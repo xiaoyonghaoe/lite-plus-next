@@ -2,8 +2,10 @@ package wsclient
 
 import (
 	"context"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -142,6 +144,7 @@ func TestClientWSSAuthDedupAndUsageAckReplay(t *testing.T) {
 		BearerToken:      "test-secret-token",
 		CFAccessClientID: "cf-id",
 		CFAccessSecret:   "cf-sec",
+		AllowInsecureWS:  true,
 		ReadTimeout:      5 * time.Second,
 		PingInterval:     2 * time.Second,
 		PendingUsagePath: pendingPath,
@@ -220,6 +223,7 @@ func TestClientIdleKeepaliveSurvivesReadTimeout(t *testing.T) {
 	client := New(Config{
 		Endpoint:         wsURL,
 		BearerToken:      "idle-tok",
+		AllowInsecureWS:  true,
 		ReadTimeout:      200 * time.Millisecond,
 		PingInterval:     80 * time.Millisecond,
 		PendingUsagePath: filepath.Join(t.TempDir(), "pending-usage.json"),
@@ -249,4 +253,96 @@ func TestClientIdleKeepaliveSurvivesReadTimeout(t *testing.T) {
 
 	cancel()
 	<-done
+}
+
+func TestWSSEnforcementAndCustomCACertVerification(t *testing.T) {
+	// 1. Plain ws:// must be rejected by default when AllowInsecureWS is false.
+	if err := ValidateEndpoint("ws://127.0.0.1:8080/api/agent/ws", false); err == nil {
+		t.Fatal("expected plain ws:// to be rejected by default")
+	}
+	if err := ValidateEndpoint("ws://127.0.0.1:8080/api/agent/ws", true); err != nil {
+		t.Fatalf("expected plain ws:// allowed when opted in, got: %v", err)
+	}
+	if err := ValidateEndpoint("wss://panel.example.com/api/agent/ws", false); err != nil {
+		t.Fatalf("expected wss:// allowed by default, got: %v", err)
+	}
+
+	plainClient := New(Config{
+		Endpoint:    "ws://127.0.0.1:8080/api/agent/ws",
+		BearerToken: "tok",
+	})
+	if err := plainClient.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "rejected by default") {
+		t.Fatalf("expected Client.Run to reject plain ws:// by default, got: %v", err)
+	}
+
+	// 2. Real TLS wss:// server with custom CA cert verified via CACertPath (InsecureSkipVerify=false).
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "done")
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	caPath := filepath.Join(t.TempDir(), "panel-ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caPath, certPEM, 0o600); err != nil {
+		t.Fatalf("write ca pem: %v", err)
+	}
+
+	wssURL := "wss" + strings.TrimPrefix(srv.URL, "https") + "/api/agent/ws"
+
+	// 2a. Connecting without CACertPath and without InsecureSkipVerify must fail TLS verification.
+	untrusted := New(Config{
+		Endpoint:         wssURL,
+		BearerToken:      "tok",
+		PendingUsagePath: filepath.Join(t.TempDir(), "p1.json"),
+	})
+	if _, err := untrusted.dialAndServe(context.Background()); err == nil {
+		t.Fatal("expected untrusted self-signed wss:// server to fail TLS verification")
+	}
+
+	// 2b. Connecting WITH CACertPath and InsecureSkipVerify=false must succeed over verified TLS!
+	verified := New(Config{
+		Endpoint:           wssURL,
+		BearerToken:        "tok",
+		CACertPath:         caPath,
+		TLSServerName:      "example.com", // matches httptest.NewTLSServer default SAN
+		InsecureSkipVerify: false,
+		ReadTimeout:        3 * time.Second,
+		PingInterval:       1 * time.Second,
+		PendingUsagePath:   filepath.Join(t.TempDir(), "p2.json"),
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- verified.Run(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !verified.IsConnected() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !verified.IsConnected() {
+		t.Fatal("expected verified wss:// client with CACertPath to connect cleanly")
+	}
+	cancel()
+	<-done
+
+	// 2c. Connecting with wrong TLSServerName must fail verification even with valid CACertPath.
+	wrongSNI := New(Config{
+		Endpoint:         wssURL,
+		BearerToken:      "tok",
+		CACertPath:       caPath,
+		TLSServerName:    "wrong-host.invalid",
+		PendingUsagePath: filepath.Join(t.TempDir(), "p3.json"),
+	})
+	if _, err := wrongSNI.dialAndServe(context.Background()); err == nil {
+		t.Fatal("expected mismatched TLSServerName to fail TLS verification")
+	}
 }

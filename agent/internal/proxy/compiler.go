@@ -254,11 +254,13 @@ func expandStacks(stack string) []string {
 func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) ([]byte, bool, error) {
 	var inbounds []map[string]any
 	singTags := make(map[string][]string)
+	var sniffTags []string
 
 	for _, inb := range p.Inbounds {
 		if effectiveCore(inb) != CoreSingBox {
 			continue
 		}
+		sniffOn := boolSetting(inb.Settings, "sniffing", true)
 		addrs := FoldListenAddresses(inb.Listen, inb.Stack, opts.DualStackCanOverlap)
 		for idx, addr := range addrs {
 			tag := inb.Tag
@@ -271,6 +273,9 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 			}
 			inbounds = append(inbounds, compiled)
 			singTags[inb.Tag] = append(singTags[inb.Tag], tag)
+			if sniffOn {
+				sniffTags = append(sniffTags, tag)
+			}
 		}
 	}
 	if len(inbounds) == 0 {
@@ -316,6 +321,13 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 	sort.SliceStable(sortedRoutes, func(i, j int) bool { return sortedRoutes[i].Priority < sortedRoutes[j].Priority })
 
 	var rules []map[string]any
+	if len(sniffTags) > 0 {
+		// sing-box 1.13+/1.14 requires route rule action "sniff" instead of legacy inbound sniff fields.
+		rules = append(rules, map[string]any{
+			"inbound": sniffTags,
+			"action":  "sniff",
+		})
+	}
 	for _, rt := range sortedRoutes {
 		if len(rt.InboundTags) > 0 && !intersectsTagMap(rt.InboundTags, singTags) {
 			continue
@@ -329,6 +341,14 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 		}
 	}
 
+	routeObj := map[string]any{
+		"rules": rules,
+		"final": "direct",
+	}
+	if len(ruleSets) > 0 {
+		routeObj["rule_set"] = ruleSets
+	}
+
 	cfg := map[string]any{
 		"log": map[string]any{"level": "warn"},
 		"dns": map[string]any{
@@ -336,11 +356,7 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 		},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
-		"route": map[string]any{
-			"rules":    rules,
-			"rule_set": ruleSets,
-			"final":    "direct",
-		},
+		"route":     routeObj,
 	}
 
 	raw, err := json.MarshalIndent(cfg, "", "  ")
@@ -354,17 +370,6 @@ func compileSingBoxInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string,
 		"tag":         tag,
 		"listen":      listenAddr,
 		"listen_port": inb.Port,
-	}
-
-	// Sniffing (force route_only=true for reality or vision flow).
-	sniffOn := boolSetting(inb.Settings, "sniffing", true)
-	if sniffOn {
-		m["sniff"] = true
-		routeOnly := boolSetting(inb.Settings, "route_only", true)
-		if strings.EqualFold(inb.Security, "reality") || strings.Contains(strings.ToLower(inb.Flow), "vision") {
-			routeOnly = true
-		}
-		m["sniff_override_destination"] = !routeOnly
 	}
 
 	switch proto {
@@ -424,9 +429,7 @@ func compileSingBoxInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string,
 			method = "2022-blake3-aes-128-gcm"
 		}
 		m["method"] = method
-		if serverKey := strSetting(inb.Settings, "server_password"); serverKey != "" {
-			m["password"] = serverKey
-		}
+		serverKey := strSetting(inb.Settings, "server_password")
 		netw := strings.ToLower(strSetting(inb.Settings, "ss_network"))
 		if netw == "tcp" || netw == "udp" {
 			m["network"] = netw
@@ -434,11 +437,19 @@ func compileSingBoxInbound(inb wsproto.ProxyInboundSpec, tag, listenAddr string,
 		if netw != "tcp" {
 			m["udp_fragment"] = boolSetting(inb.Settings, "udp_fragment", false)
 		}
-		users := make([]map[string]any, 0, len(inb.Credentials))
-		for _, c := range inb.Credentials {
-			users = append(users, map[string]any{"name": c.AuthUser, "password": c.Password})
+		isSS2022 := strings.HasPrefix(strings.ToLower(method), "2022-blake3-")
+		if isSS2022 && serverKey == "" && len(inb.Credentials) == 1 {
+			m["password"] = inb.Credentials[0].Password
+		} else {
+			if serverKey != "" {
+				m["password"] = serverKey
+			}
+			users := make([]map[string]any, 0, len(inb.Credentials))
+			for _, c := range inb.Credentials {
+				users = append(users, map[string]any{"name": c.AuthUser, "password": c.Password})
+			}
+			m["users"] = users
 		}
-		m["users"] = users
 
 	case "hysteria2":
 		users := make([]map[string]any, 0, len(inb.Credentials))
@@ -750,7 +761,14 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 	}
 
 	outbounds := []map[string]any{
-		{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": xrayDomainStrategy(p.DialStack)}},
+		{
+			"tag":      "direct",
+			"protocol": "freedom",
+			"settings": map[string]any{
+				"domainStrategy": xrayDomainStrategy(p.DialStack),
+				"finalRules":     []map[string]any{{"action": "allow"}},
+			},
+		},
 		{"tag": "block", "protocol": "blackhole"},
 	}
 	for _, ob := range p.Outbounds {
@@ -1053,7 +1071,10 @@ func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[st
 		return map[string]any{
 			"tag":      ob.Tag,
 			"protocol": "freedom",
-			"settings": map[string]any{"domainStrategy": xrayDomainStrategy(dialStack)},
+			"settings": map[string]any{
+				"domainStrategy": xrayDomainStrategy(dialStack),
+				"finalRules":     []map[string]any{{"action": "allow"}},
+			},
 		}, nil
 	}
 	if proto == "block" || proto == "blackhole" {

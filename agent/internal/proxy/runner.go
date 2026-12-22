@@ -9,8 +9,8 @@ import (
 )
 
 // CoreRunner abstracts an embedded proxy core (sing-box or xray-core).
-// Default builds use pure-Go ManagedCoreRunner (CGO_ENABLED=0, zero upstream mod);
-// builds with `-tags embed_cores` can wire upstream embedded core factories via RegisterEmbeddedCoreFactory.
+// Production builds use real in-process embedded SingBoxRunner and XrayRunner by default;
+// ManagedCoreRunner remains available for lightweight mock unit tests.
 type CoreRunner interface {
 	Name() string
 	Version() string
@@ -22,37 +22,14 @@ type CoreRunner interface {
 	Running() bool
 }
 
-// EmbeddedCoreFactory allows `-tags embed_cores` builds to inject real upstream sing-box / xray-core runners.
-type EmbeddedCoreFactory func(coreName string) CoreRunner
-
-var (
-	factoryMu             sync.RWMutex
-	embeddedCoreFactories = map[string]EmbeddedCoreFactory{}
-)
-
-// RegisterEmbeddedCoreFactory registers a build-tag-provided embedded core factory.
-func RegisterEmbeddedCoreFactory(coreName string, fn EmbeddedCoreFactory) {
-	factoryMu.Lock()
-	defer factoryMu.Unlock()
-	embeddedCoreFactories[coreName] = fn
-}
-
-// NewCoreRunner returns an embedded runner if registered under `-tags embed_cores`,
-// otherwise returns the pure-Go ManagedCoreRunner.
+// NewCoreRunner returns a real in-process embedded runner for sing-box or xray-core.
 func NewCoreRunner(coreName string) CoreRunner {
-	factoryMu.RLock()
-	fn := embeddedCoreFactories[coreName]
-	factoryMu.RUnlock()
-	if fn != nil {
-		if r := fn(coreName); r != nil {
-			return r
-		}
+	switch coreName {
+	case CoreXray:
+		return NewXrayRunner(nil)
+	default:
+		return NewSingBoxRunner(nil)
 	}
-	ver := "v1.14.3"
-	if coreName == CoreXray {
-		ver = "v26.6.27"
-	}
-	return NewManagedCoreRunner(coreName, ver)
 }
 
 // ManagedCoreRunner is a pure-Go in-process CoreRunner supporting config JSON validation,

@@ -24,7 +24,7 @@ COPY shared/ ./shared/
 COPY agent/ ./agent/
 
 RUN mkdir -p /out \
-    && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/lite-agent ./agent/cmd/lite-agent
+    && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -tags with_utls,with_quic,with_gvisor -ldflags="-s -w -X github.com/sagernet/sing-box/constant.Version=1.14.3" -o /out/lite-agent ./agent/cmd/lite-agent
 
 # -----------------------------------------------------------------------------
 # Stage 2: Minimal non-root Agent runtime image (uid=10002, writable data dir)

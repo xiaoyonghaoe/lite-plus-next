@@ -369,7 +369,15 @@ func (s *Service) VerifyCredential(ctx context.Context, id string) (VerifyResult
 	if err != nil {
 		return VerifyResult{}, err
 	}
-	res, err := s.api.VerifyToken(ctx, token, zoneID)
+	var accountID string
+	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(account_id, '') FROM cf_credentials WHERE id = ?`, id).Scan(&accountID)
+
+	var res VerifyResult
+	if av, ok := s.api.(AccountTokenVerifier); ok {
+		res, err = av.VerifyTokenWithAccount(ctx, token, accountID, zoneID)
+	} else {
+		res, err = s.api.VerifyToken(ctx, token, zoneID)
+	}
 	if err != nil {
 		return VerifyResult{}, err
 	}

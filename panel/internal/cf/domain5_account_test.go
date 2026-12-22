@@ -83,3 +83,36 @@ func TestHTTPClient_ResolveAccountID(t *testing.T) {
 		t.Fatalf("expected acc-http-777, got %q", id)
 	}
 }
+
+func TestHTTPClient_VerifyAccountAPIToken_cfat(t *testing.T) {
+	var hitAccountVerify, hitZoneDNS bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/user/tokens/verify":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":1000,"message":"Invalid access token"}]}`))
+		case "/accounts/acc-123/tokens/verify":
+			hitAccountVerify = true
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"tok1","status":"active"}}`))
+		case "/zones/zone-456/dns_records":
+			hitZoneDNS = true
+			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := cf.NewHTTPClient(srv.URL, srv.Client())
+	res, err := client.VerifyTokenWithAccount(context.Background(), "cfat_example_account_token", "acc-123", "zone-456")
+	if err != nil {
+		t.Fatalf("VerifyTokenWithAccount: %v", err)
+	}
+	if !res.Valid || res.Status != "active" {
+		t.Fatalf("expected valid active account token, got %+v", res)
+	}
+	if !hitAccountVerify || !hitZoneDNS {
+		t.Fatalf("expected both /accounts/{id}/tokens/verify and /zones/{id}/dns_records called, got verify=%v dns=%v", hitAccountVerify, hitZoneDNS)
+	}
+}

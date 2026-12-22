@@ -75,6 +75,13 @@ type AccountResolver interface {
 	ResolveAccountID(ctx context.Context, token string) (string, error)
 }
 
+// AccountTokenVerifier is an optional extension on cf.API that supports verifying
+// Cloudflare Account API Tokens (`cfat_...`) via GET /accounts/{account_id}/tokens/verify
+// in addition to User API Tokens via GET /user/tokens/verify.
+type AccountTokenVerifier interface {
+	VerifyTokenWithAccount(ctx context.Context, token, accountID, zoneID string) (VerifyResult, error)
+}
+
 // ResolveAccountID queries GET /accounts?per_page=1 using the provided CF API token.
 func (c *HTTPClient) ResolveAccountID(ctx context.Context, token string) (string, error) {
 	u := strings.TrimRight(c.BaseURL, "/") + "/accounts?per_page=1"
@@ -176,11 +183,15 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path, token string, bod
 }
 
 func (c *HTTPClient) VerifyToken(ctx context.Context, token, zoneID string) (VerifyResult, error) {
+	return c.VerifyTokenWithAccount(ctx, token, "", zoneID)
+}
+
+func (c *HTTPClient) verifyTokenAtPath(ctx context.Context, path, token string) (VerifyResult, error) {
 	var env cfEnvelope[struct {
 		Status string `json:"status"`
 	}]
-	if err := c.doJSON(ctx, http.MethodGet, "/user/tokens/verify", token, nil, &env); err != nil {
-		return VerifyResult{Valid: false, Status: "invalid", Message: err.Error()}, nil
+	if err := c.doJSON(ctx, http.MethodGet, path, token, nil, &env); err != nil {
+		return VerifyResult{Valid: false, Status: "invalid", Message: err.Error()}, err
 	}
 	if !env.Success || strings.ToLower(env.Result.Status) != "active" {
 		msg := "token is not active"
@@ -189,8 +200,67 @@ func (c *HTTPClient) VerifyToken(ctx context.Context, token, zoneID string) (Ver
 		}
 		return VerifyResult{Valid: false, Status: env.Result.Status, Message: msg}, nil
 	}
+	return VerifyResult{Valid: true, Status: "active"}, nil
+}
+
+// VerifyTokenWithAccount supports both User API Tokens (/user/tokens/verify) and
+// Account API Tokens (cfat_..., verified via /accounts/{account_id}/tokens/verify).
+func (c *HTTPClient) VerifyTokenWithAccount(ctx context.Context, token, accountID, zoneID string) (VerifyResult, error) {
+	token = strings.TrimSpace(token)
+	accountID = strings.TrimSpace(accountID)
+	zoneID = strings.TrimSpace(zoneID)
+
+	isAccountToken := strings.HasPrefix(token, "cfat_")
+	var verifyRes VerifyResult
+	var verifyErr error
+
+	if isAccountToken {
+		if accountID == "" {
+			if resolved, rerr := c.ResolveAccountID(ctx, token); rerr == nil && resolved != "" {
+				accountID = resolved
+			}
+		}
+		if accountID != "" {
+			path := fmt.Sprintf("/accounts/%s/tokens/verify", url.PathEscape(accountID))
+			verifyRes, verifyErr = c.verifyTokenAtPath(ctx, path, token)
+		} else {
+			// Zone-scoped cfat_ token without Account:Read and no account_id provided:
+			// verify directly via zone DNS read below if zoneID is set, else try /user/tokens/verify.
+			if zoneID != "" {
+				verifyRes = VerifyResult{Valid: true, Status: "active"}
+			} else {
+				verifyRes, verifyErr = c.verifyTokenAtPath(ctx, "/user/tokens/verify", token)
+			}
+		}
+	} else {
+		verifyRes, verifyErr = c.verifyTokenAtPath(ctx, "/user/tokens/verify", token)
+		// Fallback to account token verification if /user/tokens/verify returned HTTP error (e.g. 401).
+		if verifyErr != nil {
+			accID := accountID
+			if accID == "" {
+				if resolved, rerr := c.ResolveAccountID(ctx, token); rerr == nil && resolved != "" {
+					accID = resolved
+				}
+			}
+			if accID != "" {
+				path := fmt.Sprintf("/accounts/%s/tokens/verify", url.PathEscape(accID))
+				if accRes, accErr := c.verifyTokenAtPath(ctx, path, token); accErr == nil {
+					verifyRes = accRes
+					verifyErr = nil
+				}
+			}
+		}
+	}
+
+	if verifyErr != nil {
+		return VerifyResult{Valid: false, Status: "invalid", Message: verifyErr.Error()}, nil
+	}
+	if !verifyRes.Valid {
+		return verifyRes, nil
+	}
+
 	// If zoneID is provided, confirm DNS read access to the target zone.
-	if strings.TrimSpace(zoneID) != "" {
+	if zoneID != "" {
 		if _, err := c.ListDNSRecords(ctx, token, zoneID, "A", ""); err != nil {
 			return VerifyResult{Valid: false, Status: "zone_denied", Message: err.Error()}, nil
 		}

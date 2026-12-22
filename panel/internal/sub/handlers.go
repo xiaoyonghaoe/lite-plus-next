@@ -66,7 +66,7 @@ func (s *Service) ServeSubscription(w http.ResponseWriter, r *http.Request, rawT
 
 	if target == TargetLanding {
 		scheme := "https"
-		if r.TLS == nil {
+		if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 			scheme = "http"
 		}
 		origin := ""
@@ -77,15 +77,22 @@ func (s *Service) ServeSubscription(w http.ResponseWriter, r *http.Request, rawT
 		if uCtx.ExpiresAt != nil {
 			expText = uCtx.ExpiresAt.UTC().Format("2006-01-02")
 		}
+		nodesPreview := BuildNodesPreview(uCtx.Nodes)
 		htmlDoc := RenderLandingHTML(LandingPageData{
 			Username:      uCtx.Username,
+			Status:        uCtx.Status,
 			UniversalURL:  uCtx.UniversalURL(origin),
+			UploadBytes:   uCtx.UploadBytes,
+			DownloadBytes: uCtx.DownloadBytes,
 			UsedBytes:     uCtx.UsedBytes,
 			QuotaBytes:    uCtx.QuotaBytes,
+			ExpiresAt:     uCtx.ExpiresAt,
 			ExpiresAtText: expText,
 			NodeCount:     len(uCtx.Nodes),
+			Nodes:         nodesPreview,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(htmlDoc))
 		return

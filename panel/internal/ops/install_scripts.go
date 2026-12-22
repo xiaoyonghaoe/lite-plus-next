@@ -70,9 +70,10 @@ if [ -z "$PANEL_URL" ] || [ -z "$AGENT_TOKEN" ]; then
   exit 2
 fi
 
-WS_ENDPOINT="${PANEL_URL%%/}/api/agent/ws"
-WS_ENDPOINT="${WS_ENDPOINT/#https:\/\//wss:\/\/}"
-WS_ENDPOINT="${WS_ENDPOINT/#http:\/\//ws:\/\/}"
+PANEL_HOST_PATH="${PANEL_URL#*://}"
+PANEL_HOST_PATH="${PANEL_HOST_PATH%%/}"
+PANEL_HOST_PATH="${PANEL_HOST_PATH%%/api/agent/ws}"
+WS_ENDPOINT="wss://${PANEL_HOST_PATH}/api/agent/ws"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -245,9 +246,10 @@ if [ -z "$PANEL_URL" ] || [ -z "$AGENT_TOKEN" ]; then
   exit 2
 fi
 
-WS_ENDPOINT="${PANEL_URL%%/}/api/agent/ws"
-WS_ENDPOINT="${WS_ENDPOINT/#https:\/\//wss:\/\/}"
-WS_ENDPOINT="${WS_ENDPOINT/#http:\/\//ws:\/\/}"
+PANEL_HOST_PATH="${PANEL_URL#*://}"
+PANEL_HOST_PATH="${PANEL_HOST_PATH%%/}"
+PANEL_HOST_PATH="${PANEL_HOST_PATH%%/api/agent/ws}"
+WS_ENDPOINT="wss://${PANEL_HOST_PATH}/api/agent/ws"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -294,7 +296,8 @@ func renderPublicWindowsInstallScript() string {
 		"        [string]$DataDir = \"C:\\ProgramData\\lite-plus-agent\",\n" +
 		"        [string]$DownloadUrl = \"https://github.com/lite-plus/lite-plus-next/releases/latest/download/lite-agent-windows-amd64.exe\"\n" +
 		"    )\n" +
-		"    $WsEndpoint = ($Panel.TrimEnd('/') + \"/api/agent/ws\") -replace '^https://', 'wss://' -replace '^http://', 'ws://'\n" +
+		"    $HostPath = ($Panel -replace '^[a-zA-Z]+://', '').TrimEnd('/') -replace '/api/agent/ws$', ''\n" +
+		"    $WsEndpoint = \"wss://$HostPath/api/agent/ws\"\n" +
 		"    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null\n" +
 		"    $BinPath = Join-Path $DataDir \"lite-agent.exe\"\n" +
 		"    Invoke-WebRequest -Uri $DownloadUrl -OutFile $BinPath\n" +

@@ -398,3 +398,54 @@ func TestEWMALatencyAlertsAndTrafficReportAndInstallScripts(t *testing.T) {
 		t.Fatalf("unexpected traffic report response: %+v", trResp)
 	}
 }
+
+func TestInstallCommandsAndScriptsEnforceWSSOnly(t *testing.T) {
+	env := setupOpsTest(t)
+	ctx := context.Background()
+
+	srv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "WSS-Only-Node", IPv4: "203.0.113.10"})
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+
+	// Even when CustomPanelURL is configured with plain http://, GenerateInstallCommands MUST upgrade to https:// & wss://!
+	prof, err := env.svc.GetDeploymentProfile(ctx, srv.Server.UUID)
+	if err != nil {
+		t.Fatalf("get deployment profile: %v", err)
+	}
+	prof.Config.CustomPanelURL = "http://203.0.113.10:37888"
+	prof.Config.IgnoreCert = true
+	if _, err := env.svc.UpdateDeploymentProfile(ctx, srv.Server.UUID, prof.Config); err != nil {
+		t.Fatalf("update deployment profile: %v", err)
+	}
+
+	cmds, err := env.svc.GenerateInstallCommands(ctx, srv.Server.UUID, "testTok123456789012345")
+	if err != nil {
+		t.Fatalf("GenerateInstallCommands: %v", err)
+	}
+	for plat, cmd := range cmds.Commands {
+		if strings.Contains(cmd, "http://") {
+			t.Fatalf("platform %s emitted insecure http:// URL: %s", plat, cmd)
+		}
+		if strings.Contains(cmd, "ws://") {
+			t.Fatalf("platform %s emitted insecure ws:// URL: %s", plat, cmd)
+		}
+		if !strings.Contains(cmd, "wss://203.0.113.10:37888/api/agent/ws") {
+			t.Fatalf("platform %s missing enforced wss:// endpoint: %s", plat, cmd)
+		}
+	}
+
+	// Verify all 3 rendered public install scripts NEVER emit insecure ws://.
+	for name, body := range map[string]string{
+		"linux":   renderPublicLinuxInstallScript(),
+		"macos":   renderPublicMacOSInstallScript(),
+		"windows": renderPublicWindowsInstallScript(),
+	} {
+		if strings.Contains(body, "ws://") {
+			t.Fatalf("%s install script must never emit insecure ws://", name)
+		}
+		if !strings.Contains(body, "wss://") {
+			t.Fatalf("%s install script must enforce wss://", name)
+		}
+	}
+}

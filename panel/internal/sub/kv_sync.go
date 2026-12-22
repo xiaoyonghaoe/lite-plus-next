@@ -26,11 +26,12 @@ type KVSubPayload struct {
 	QuotaBytes     int64             `json:"quota_bytes"`
 	ExpiresAt      *string           `json:"expires_at"`
 	UpdateInterval int               `json:"update_interval_hours"`
-	NodeCount      int               `json:"node_count"`
-	ContentHash    string            `json:"content_hash"`
-	UpdatedAt      string            `json:"updated_at"`
-	LandingHTML    string            `json:"landing_html"`
-	Targets        map[string]string `json:"targets"`
+	NodeCount      int                `json:"node_count"`
+	NodesPreview   []KVSubNodePreview `json:"nodes_preview"`
+	ContentHash    string             `json:"content_hash"`
+	UpdatedAt      string             `json:"updated_at"`
+	LandingHTML    string             `json:"landing_html"`
+	Targets        map[string]string  `json:"targets"`
 }
 
 type kvDirtyState struct {
@@ -71,13 +72,19 @@ func (s *Service) BuildKVPayload(u *UserSubContext) KVSubPayload {
 		expPtr = &iso
 		expText = u.ExpiresAt.UTC().Format("2006-01-02")
 	}
+	nodesPreview := BuildNodesPreview(u.Nodes)
 	landing := RenderLandingHTML(LandingPageData{
 		Username:      u.Username,
+		Status:        u.Status,
 		UniversalURL:  u.UniversalURL(""),
+		UploadBytes:   u.UploadBytes,
+		DownloadBytes: u.DownloadBytes,
 		UsedBytes:     u.UsedBytes,
 		QuotaBytes:    u.QuotaBytes,
+		ExpiresAt:     u.ExpiresAt,
 		ExpiresAtText: expText,
 		NodeCount:     len(u.Nodes),
+		Nodes:         nodesPreview,
 	})
 
 	return KVSubPayload{
@@ -92,6 +99,7 @@ func (s *Service) BuildKVPayload(u *UserSubContext) KVSubPayload {
 		ExpiresAt:      expPtr,
 		UpdateInterval: 24,
 		NodeCount:      len(u.Nodes),
+		NodesPreview:   nodesPreview,
 		ContentHash:    contentHash,
 		UpdatedAt:      db.FormatUTC(s.now()),
 		LandingHTML:    landing,

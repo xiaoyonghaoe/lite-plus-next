@@ -70,6 +70,43 @@ func (r *dns1111Resolver) LookupTXT(ctx context.Context, name string) ([]string,
 	return r.resolver.LookupTXT(ctx, name)
 }
 
+// AccountResolver is an optional extension on cf.API to auto-discover Cloudflare Account ID from a token.
+type AccountResolver interface {
+	ResolveAccountID(ctx context.Context, token string) (string, error)
+}
+
+// ResolveAccountID queries GET /accounts?per_page=1 using the provided CF API token.
+func (c *HTTPClient) ResolveAccountID(ctx context.Context, token string) (string, error) {
+	u := strings.TrimRight(c.BaseURL, "/") + "/accounts?per_page=1"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("cf accounts lookup status %d", resp.StatusCode)
+	}
+	var out struct {
+		Success bool `json:"success"`
+		Result  []struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", err
+	}
+	if !out.Success || len(out.Result) == 0 || strings.TrimSpace(out.Result[0].ID) == "" {
+		return "", fmt.Errorf("no Cloudflare account accessible by this token")
+	}
+	return strings.TrimSpace(out.Result[0].ID), nil
+}
+
 // HTTPClient implements API against Cloudflare v4 HTTPS endpoints.
 type HTTPClient struct {
 	BaseURL    string

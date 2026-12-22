@@ -196,18 +196,28 @@ export function CfEdgePreviewPage() {
   const totalSpeedDown = visibleServers.reduce((s, n) => s + (n.net_down_bps ?? 0), 0);
   const totalOutBytes = visibleServers.reduce((s, n) => s + (n.net_out_total ?? 0), 0);
   const totalInBytes = visibleServers.reduce((s, n) => s + (n.net_in_total ?? 0), 0);
-  const totalMonthFallback = visibleServers.reduce((s, n) => s + (n.month_used_bytes ?? 0), 0);
-  const displayOutBytes = totalOutBytes > 0 ? totalOutBytes : Math.round(totalMonthFallback * 0.28);
-  const displayInBytes = totalInBytes > 0 ? totalInBytes : Math.round(totalMonthFallback * 0.72);
+  const displayOutBytes = totalOutBytes;
+  const displayInBytes = totalInBytes;
 
   const edge = edgeQuery.data;
   const baseDomain = (edge?.sub_base_url || 'https://status.example.com').replace(/\/+$/, '');
   const adminUuid = edge?.probe_admin_uuid || '<probe_admin_uuid>';
-  const syncClock = new Date().toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  const latestSyncIso = useMemo(() => {
+    const candidates: string[] = [];
+    for (const s of visibleServers) {
+      if (s.last_seen_at) candidates.push(s.last_seen_at);
+    }
+    if (edge?.updated_at) candidates.push(edge.updated_at);
+    candidates.sort();
+    return candidates.length > 0 ? candidates[candidates.length - 1] : null;
+  }, [visibleServers, edge?.updated_at]);
+  const syncClock = latestSyncIso
+    ? new Date(latestSyncIso).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+    : '未同步';
 
   return (
     <section className="space-y-4 text-xs">

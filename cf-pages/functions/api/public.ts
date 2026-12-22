@@ -4,6 +4,15 @@ import { PUBLIC_KV_KEYS, type EdgeEnv } from '../types';
  * Legacy-compatible read-only public probe API (`/api/public`).
  * Reads strictly from PUBLIC_KV (`probe:meta` + `probe:live`), never touches SSH_SECRET_KV.
  */
+function safeParseJson(raw: string | null): unknown {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 export async function handlePublicApi(env: EdgeEnv): Promise<Response> {
   const [metaRaw, liveRaw] = await Promise.all([
     env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta),
@@ -11,8 +20,8 @@ export async function handlePublicApi(env: EdgeEnv): Promise<Response> {
   ]);
 
   const body = JSON.stringify({
-    meta: metaRaw ? (JSON.parse(metaRaw) as unknown) : null,
-    live: liveRaw ? (JSON.parse(liveRaw) as unknown) : null,
+    meta: safeParseJson(metaRaw),
+    live: safeParseJson(liveRaw),
   });
 
   return new Response(body, {

@@ -666,6 +666,16 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 			curPubTokEnc = enc
 		}
 	}
+	// Auto-resolve Public KV Account ID from token when left blank and resolver is available.
+	if curPubAcc == "" && curPubTokEnc != "" {
+		if resolver, ok := s.api.(AccountResolver); ok {
+			if rawTok, derr := s.keys.Decrypt(crypto.PurposeCFToken, curPubTokEnc, edgePublicKVAAD()); derr == nil {
+				if resolved, rerr := resolver.ResolveAccountID(ctx, string(rawTok)); rerr == nil && resolved != "" {
+					curPubAcc = resolved
+				}
+			}
+		}
+	}
 	if in.ProbePushIntervalMin != nil {
 		if *in.ProbePushIntervalMin < 1 || *in.ProbePushIntervalMin > 10 {
 			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "probe_push_interval_min must be between 1 and 10").

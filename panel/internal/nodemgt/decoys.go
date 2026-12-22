@@ -84,6 +84,7 @@ type DecoySiteInput struct {
 	NodeUUID         string `json:"node_uuid"`
 	Domain           string `json:"domain"`
 	CertID           string `json:"cert_id,omitempty"`
+	ClearCert        bool   `json:"clear_cert,omitempty"`
 	CFCredentialID   string `json:"cf_credential_id,omitempty"`
 	DisableCFAuto    bool   `json:"disable_cf_auto,omitempty"`
 	SyncDNS          bool   `json:"sync_dns,omitempty"`
@@ -287,6 +288,9 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 		if derr != nil {
 			return nil, nil, derr
 		}
+		if strings.HasPrefix(d, "*.") {
+			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "decoy site domain cannot be a wildcard").WithField("domain")
+		}
 		domain = d
 	}
 	tmpl := existing.Template
@@ -314,8 +318,13 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 		enabled = *in.Enabled
 	}
 	certID := existing.CertID
-	if in.CertID != "" {
+	if in.ClearCert {
+		certID = ""
+	} else if in.CertID != "" {
 		certID = strings.TrimSpace(in.CertID)
+		if _, err := s.GetCert(ctx, certID); err != nil {
+			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "referenced cert_id not found").WithField("cert_id")
+		}
 	}
 	cfCredID := existing.CFCredentialID
 	if in.DisableCFAuto {
@@ -335,6 +344,14 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 			Summary:       fmt.Sprintf("Update decoy site %s", domain),
 			AffectedNodes: []string{existing.NodeUUID},
 		}, nil
+	}
+
+	if in.SyncDNS && cfCredID != "" && s.cfSvc != nil {
+		if srv, serr := s.loadServer(ctx, existing.NodeUUID); serr == nil {
+			if err := s.cfSvc.SyncNodeDNS(ctx, cfCredID, domain, srv.IPv4, srv.IPv6); err != nil {
+				return nil, nil, fmt.Errorf("sync decoy dns: %w", err)
+			}
+		}
 	}
 
 	var certSQL, cfSQL sql.NullString

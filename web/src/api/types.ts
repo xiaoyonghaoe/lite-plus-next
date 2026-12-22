@@ -667,6 +667,7 @@ export interface CfEdgeConfig {
   ssh_kv_namespace_id: string;
   has_ssh_kv_token: boolean;
   has_ssh_totp_secret: boolean;
+  updated_at?: string;
 }
 
 export interface DashboardSummary {

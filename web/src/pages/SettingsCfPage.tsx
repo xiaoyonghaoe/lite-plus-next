@@ -316,16 +316,11 @@ export function SettingsCfPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--card-border)]">
-                  {creds.map((c, idx) => (
+                  {creds.map((c) => (
                     <tr key={c.id} className="hover:bg-[var(--content)] transition">
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span className="font-medium">{c.name}</span>
-                          {idx === 0 && (
-                            <span className="px-1.5 py-0.5 rounded pill-primary text-[10px]">
-                              默认
-                            </span>
-                          )}
                         </div>
                         <div className="font-mono text-[11px] text-[var(--muted-foreground)] mt-0.5">
                           {c.root_domain}
@@ -661,7 +656,7 @@ export function SettingsCfPage() {
             </label>
             <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-0.5">
               <div className="text-[var(--muted-foreground)]">主控队列轮询策略（固定优化）</div>
-              <div className="font-medium">每 10 秒轮询一次 ssh:cmd_queue（~8,640 读/天，远低于 10 万免费额度）</div>
+              <div className="font-medium">每 12 秒轮询一次 ssh:cmd_queue（~7,200 读/天，远低于 10 万免费额度）</div>
             </div>
             <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-0.5">
               <div className="text-[var(--muted-foreground)]">临时放行 TTL 与自动关门</div>

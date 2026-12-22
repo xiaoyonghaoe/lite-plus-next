@@ -42,6 +42,7 @@ interface DecoyDraft {
   domain: string;
   cert_id: string;
   cf_credential_id: string;
+  sync_dns: boolean;
   template: DecoySiteItem['template'];
   enable_http80: boolean;
   max_conns: number;
@@ -86,6 +87,7 @@ export function DecoyPage() {
     domain: '',
     cert_id: '',
     cf_credential_id: '',
+    sync_dns: false,
     template: 'corporate',
     enable_http80: false,
     max_conns: 128,
@@ -120,12 +122,18 @@ export function DecoyPage() {
   );
 
   const autoMatchCfCred = (domain: string): string => {
-    const clean = domain.trim().toLowerCase().replace(/^\*\./, '');
-    const matched = cfCreds.find(
-      (c) =>
-        clean === c.root_domain.toLowerCase() || clean.endsWith(`.${c.root_domain.toLowerCase()}`),
-    );
-    return matched?.id ?? '';
+    const clean = domain.trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
+    let bestId = '';
+    let bestLen = -1;
+    for (const c of cfCreds) {
+      const root = c.root_domain.trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
+      if (!root) continue;
+      if ((clean === root || clean.endsWith(`.${root}`)) && root.length > bestLen) {
+        bestId = c.id;
+        bestLen = root.length;
+      }
+    }
+    return bestId;
   };
 
   const openNewDecoy = () => {
@@ -134,6 +142,7 @@ export function DecoyPage() {
       domain: '',
       cert_id: '',
       cf_credential_id: cfCreds[0]?.id ?? '',
+      sync_dns: false,
       template: 'corporate',
       enable_http80: false,
       max_conns: 128,
@@ -149,6 +158,7 @@ export function DecoyPage() {
       domain: d.domain,
       cert_id: d.cert_id ?? '',
       cf_credential_id: d.cf_credential_id ?? '',
+      sync_dns: false,
       template: d.template,
       enable_http80: d.enable_http80,
       max_conns: d.max_conns,
@@ -166,7 +176,10 @@ export function DecoyPage() {
         node_uuid: decoyDraft.node_uuid,
         domain: decoyDraft.domain.trim(),
         cert_id: decoyDraft.cert_id || null,
+        clear_cert: !decoyDraft.cert_id,
         cf_credential_id: decoyDraft.cf_credential_id || null,
+        disable_cf_auto: !decoyDraft.cf_credential_id,
+        sync_dns: Boolean(decoyDraft.sync_dns && decoyDraft.cf_credential_id),
         template: decoyDraft.template,
         enable_http80: decoyDraft.enable_http80,
         max_conns: Math.max(16, decoyDraft.max_conns),
@@ -810,6 +823,21 @@ export function DecoyPage() {
               ariaLabel="开启公网 80 跳转"
             />
           </div>
+          <label className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] cursor-pointer">
+            <div>
+              <div className="font-medium">同步 CF A/AAAA 解析记录 (sync_dns)</div>
+              <div className="text-[11px] text-[var(--muted-foreground)]">
+                由主控面板调用 Cloudflare DNS API 自动写入该节点的 A/AAAA 解析（Agent 永不接触 CF Token）
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!decoyDraft.cf_credential_id}
+              checked={Boolean(decoyDraft.sync_dns && decoyDraft.cf_credential_id)}
+              onChange={(e) => setDecoyDraft({ ...decoyDraft, sync_dns: e.target.checked })}
+              className="w-4 h-4 accent-[var(--primary)] disabled:opacity-40"
+            />
+          </label>
         </div>
       </Modal>
 

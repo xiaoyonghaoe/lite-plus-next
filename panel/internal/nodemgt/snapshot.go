@@ -266,10 +266,23 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		if !dc.Enabled {
 			continue
 		}
+		var certPath, keyPath string
+		if dc.CertID != "" {
+			var mode, cp, kp string
+			if err := s.db.QueryRowContext(ctx, `
+				SELECT mode, COALESCE(cert_path, ''), COALESCE(key_path, '')
+				FROM certs WHERE id = ?
+			`, dc.CertID).Scan(&mode, &cp, &kp); err == nil && mode == "file" {
+				certPath = cp
+				keyPath = kp
+			}
+		}
 		payload.Decoys = append(payload.Decoys, wsproto.DecoySiteSpec{
 			ID:           dc.ID,
 			Domain:       dc.Domain,
 			CertID:       dc.CertID,
+			CertPath:     certPath,
+			KeyPath:      keyPath,
 			Template:     normalizeDecoyTemplate(dc.Template),
 			EnableHTTP80: dc.EnableHTTP80,
 			MaxConns:     dc.MaxConns,

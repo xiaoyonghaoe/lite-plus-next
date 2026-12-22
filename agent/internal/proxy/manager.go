@@ -139,10 +139,15 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 		return ApplyResult{}, fmt.Errorf("compile xray config: %w", err)
 	}
 
-	// Register any local file certificates for 1-minute SHA256 hot-watch.
+	// Register any local file certificates (for both inbounds and decoy sites) for 1-minute SHA256 hot-watch.
 	for _, inb := range payload.Inbounds {
 		if cp := strSetting(inb.Settings, "cert_path"); cp != "" {
 			_ = m.certs.WatchLocalFile(strSetting(inb.Settings, "cert_id"), cp, strSetting(inb.Settings, "key_path"))
+		}
+	}
+	for _, dc := range payload.Decoys {
+		if dc.CertPath != "" && dc.CertID != "" {
+			_ = m.certs.WatchLocalFile(dc.CertID, dc.CertPath, dc.KeyPath)
 		}
 	}
 

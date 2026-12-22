@@ -240,14 +240,6 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
     </div>
     <div class="controls">
       <input id="search-input" type="text" placeholder="搜索服务器 / 地区..." />
-      <select id="sort-select">
-        <option value="default">默认排序</option>
-        <option value="online">在线优先</option>
-        <option value="cpu">CPU 从高到低</option>
-        <option value="latency">延迟从低到高</option>
-        <option value="traffic">流量使用率</option>
-      </select>
-      <button type="button" class="btn" id="layout-btn">列表视图</button>
       <button type="button" class="btn" id="theme-btn">暗色</button>
     </div>
   </header>
@@ -269,6 +261,7 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
             <div><div class="muted">服务器</div><div class="kpi-v" id="kpi-total">0</div></div>
             <div><div class="muted">在线</div><div class="kpi-v" style="color:var(--success)" id="kpi-online">0</div></div>
             <div><div class="muted">离线</div><div class="kpi-v" style="color:var(--error)" id="kpi-offline">0</div></div>
+            <div style="grid-column:1 / -1;font-size:11px" class="muted" id="region-count-label">分布 0 个区域</div>
           </div>
         </div>
       </div>
@@ -291,7 +284,16 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
 
     <section class="toolbar">
       <div><strong>全部服务器</strong> <span class="muted" id="node-count-label">0 台</span></div>
-      <div class="muted">严格脱敏边界：已隐藏真实公网 IP、私密备注、Token 与敏感账单</div>
+      <div class="controls">
+        <select id="sort-select">
+          <option value="default">默认排序</option>
+          <option value="online">在线优先</option>
+          <option value="cpu">CPU 从高到低</option>
+          <option value="latency">延迟从低到高</option>
+          <option value="traffic">流量使用率</option>
+        </select>
+        <button type="button" class="btn" id="layout-btn">列表视图</button>
+      </div>
     </section>
 
     <section id="server-grid" class="grid"></section>
@@ -388,6 +390,10 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
           const bars = (t.bars_1h || []).slice(-12).map(s => '<i class="' + escapeHtml(s) + '"></i>').join('');
           return '<div class="net-row"><span style="width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(t.name) + '</span><span class="bars12">' + bars + '</span><span style="width:46px;text-align:right;font-variant-numeric:tabular-nums">' + (t.rtt_ms == null ? '--' : Math.round(t.rtt_ms) + 'ms') + '</span></div>';
         }).join('');
+        const monthUsed = Number(n.month_used_bytes || 0);
+        const monthLim = Number(n.traffic_limit_bytes || 0);
+        const monthPct = monthLim > 0 ? Math.min(100, Math.round((monthUsed / monthLim) * 100)) : 0;
+        const monthBar = '<div style="display:flex;flex-direction:column;gap:4px"><div style="display:flex;justify-content:space-between;font-size:11px"><span class="muted">本月流量</span><span style="font-variant-numeric:tabular-nums">' + fmtBytes(monthUsed) + (monthLim > 0 ? ' / ' + fmtBytes(monthLim) : ' / 不限') + '</span></div>' + (monthLim > 0 ? '<div class="bar-bg"><div class="bar-fill" style="width:' + monthPct + '%;background:var(--primary)"></div></div>' : '') + '</div>';
         return '<article class="node-card" data-node-uuid="' + escapeHtml(n.uuid) + '">' +
           '<div class="node-head"><div><strong>' + escapeHtml(n.name) + '</strong><div class="muted">' + escapeHtml((n.region || '') + ' · ' + (n.os || '') + ' ' + (n.arch || '')) + '</div></div><span class="dot ' + (n.online ? 'on' : 'off') + '"></span></div>' +
           '<div class="speeds"><div><div class="muted">↑ 上传</div><strong>' + fmtSpeed(n.net_up_bps) + '</strong></div><div><div class="muted">↓ 下载</div><strong>' + fmtSpeed(n.net_down_bps) + '</strong></div></div>' +
@@ -397,6 +403,7 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
             '<div><div class="muted">存储 ' + Math.round(n.disk_pct) + '%</div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.min(100,n.disk_pct) + '%;background:var(--warning)"></div></div></div>' +
             '<div><div class="muted">负载 ' + Number(n.load_1 || 0).toFixed(2) + '</div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.min(100,(n.load_1 || 0)*25) + '%;background:var(--success)"></div></div></div>' +
           '</div>' +
+          monthBar +
           (nets ? '<div class="net-box"><div class="muted">网络质量 · 最近 1 小时</div>' + nets + '</div>' : '') +
           renderSshControls(n) +
         '</article>';
@@ -421,7 +428,14 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
         const y = 76 - ((p[key] || 0) / maxVal) * 64;
         return (i === 0 ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1);
       }).join(' ');
+      const toArea = (key) => toPath(key) + ' L600,82 L0,82 Z';
       svg.innerHTML =
+        '<defs>' +
+          '<linearGradient id="gradDown" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--primary)" stop-opacity="0.28"/><stop offset="100%" stop-color="var(--primary)" stop-opacity="0.02"/></linearGradient>' +
+          '<linearGradient id="gradUp" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--success)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--success)" stop-opacity="0.02"/></linearGradient>' +
+        '</defs>' +
+        '<path d="' + toArea('down_bps') + '" fill="url(#gradDown)"/>' +
+        '<path d="' + toArea('up_bps') + '" fill="url(#gradUp)"/>' +
         '<path d="' + toPath('down_bps') + '" fill="none" stroke="var(--primary)" stroke-width="2.2"/>' +
         '<path d="' + toPath('up_bps') + '" fill="none" stroke="var(--success)" stroke-width="2.2"/>';
     }
@@ -442,6 +456,9 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
         document.getElementById('kpi-total').textContent = String(total);
         document.getElementById('kpi-online').textContent = String(online);
         document.getElementById('kpi-offline').textContent = String(total - online);
+        const regions = new Set(nodes.map(n => (n.region || 'Global').trim())).size;
+        const regEl = document.getElementById('region-count-label');
+        if (regEl) regEl.textContent = '分布 ' + regions + ' 个区域';
         document.getElementById('online-pct').textContent = pct + '%';
         document.getElementById('online-arc').setAttribute('stroke-dashoffset', (251.3 * (1 - pct / 100)).toFixed(1));
         const totUp = nodes.reduce((s, n) => s + (n.total_up_bytes || 0), 0);

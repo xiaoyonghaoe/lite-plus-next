@@ -279,6 +279,7 @@ interface BackendCfEdgeConfig {
   has_ssh_kv_token?: boolean;
   ssh_totp_configured?: boolean;
   has_ssh_totp_secret?: boolean;
+  updated_at?: string;
 }
 
 function mapBackendRoute(r: BackendRouteItem): RouteItem {
@@ -335,6 +336,7 @@ function mapCfEdgeConfig(cfg: BackendCfEdgeConfig): CfEdgeConfig {
     ssh_kv_namespace_id: cfg.ssh_kv_namespace_id,
     has_ssh_kv_token: Boolean(cfg.ssh_kv_token_set ?? cfg.has_ssh_kv_token),
     has_ssh_totp_secret: Boolean(cfg.ssh_totp_configured ?? cfg.has_ssh_totp_secret),
+    updated_at: cfg.updated_at,
   };
 }
 
@@ -1185,7 +1187,14 @@ export function useDecoySites() {
 export function useUpsertDecoyMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: Partial<DecoySiteItem> & { id?: string }) =>
+    mutationFn: (
+      payload: Partial<DecoySiteItem> & {
+        id?: string;
+        disable_cf_auto?: boolean;
+        sync_dns?: boolean;
+        clear_cert?: boolean;
+      },
+    ) =>
       payload.id
         ? apiRequest<DecoySiteItem>(`/api/v1/decoys/${encodeURIComponent(payload.id)}`, {
             method: 'PUT',

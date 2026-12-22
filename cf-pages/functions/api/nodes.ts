@@ -4,14 +4,23 @@ import { PUBLIC_KV_KEYS, type EdgeEnv, type ProbeLiveKV, type ProbeMetaKV } from
  * Legacy Lite-Theme compatible `/api/nodes` read-only endpoint.
  * Strictly reads PUBLIC_KV only.
  */
+function safeParse<T>(raw: string | null): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleNodesApi(env: EdgeEnv): Promise<Response> {
   const [metaRaw, liveRaw] = await Promise.all([
     env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta),
     env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeLive),
   ]);
 
-  const meta = metaRaw ? (JSON.parse(metaRaw) as Partial<ProbeMetaKV>) : null;
-  const live = liveRaw ? (JSON.parse(liveRaw) as Partial<ProbeLiveKV>) : null;
+  const meta = safeParse<Partial<ProbeMetaKV>>(metaRaw);
+  const live = safeParse<Partial<ProbeLiveKV>>(liveRaw);
   const liveByUuid = new Map((live?.nodes ?? []).map((n) => [n.uuid, n]));
 
   const nodes = (meta?.nodes ?? []).map((m) => {

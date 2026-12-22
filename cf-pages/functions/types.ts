@@ -40,6 +40,16 @@ export interface EdgeEnv {
   SUB_PATH?: string;
 }
 
+export interface SubNodePreview {
+  name: string;
+  protocol: string;
+  security: string;
+  transport: string;
+  address: string;
+  port: number;
+  uri: string;
+}
+
 export interface SubSnapshotKV {
   username: string;
   upload_bytes?: number;
@@ -50,9 +60,12 @@ export interface SubSnapshotKV {
   node_count?: number;
   userinfo?: string;
   profile_title?: string;
+  nodes_preview?: SubNodePreview[];
   targets?: Partial<Record<SubscriptionTarget, string>>;
   updated_at?: string;
 }
+
+export type KVSubPayload = SubSnapshotKV;
 
 export interface ProbeLatencyTarget {
   id: string;

@@ -47,6 +47,8 @@ export function StatsPage() {
     start: defaultStart,
     end: defaultEnd,
   });
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<unknown>(null);
 
   const customFromIso = useMemo(() => {
     if (domainWindow !== 'custom' || !appliedCustomRange.start) return undefined;
@@ -169,7 +171,15 @@ export function StatsPage() {
               <span className="text-[var(--muted-foreground)]">统计开关</span>
               <Switch
                 checked={statsEnabled}
-                onChange={(next) => toggleStatsMutation.mutate(next)}
+                onChange={(next) =>
+                  toggleStatsMutation.mutate(next, {
+                    onSuccess: () => {
+                      setErrorState(null);
+                      setNotice(next ? '已开启全局流量统计采集' : '已关闭全局流量统计采集');
+                    },
+                    onError: (err) => setErrorState(err),
+                  })
+                }
                 ariaLabel="全局流量统计开关"
               />
               <span
@@ -207,7 +217,14 @@ export function StatsPage() {
         </div>
       </div>
 
-      <FeedbackBanner error={statsQuery.error || toggleStatsMutation.error} />
+      <FeedbackBanner
+        error={errorState || statsQuery.error || toggleStatsMutation.error}
+        success={notice}
+        onDismiss={() => {
+          setErrorState(null);
+          setNotice(null);
+        }}
+      />
 
       {/* Section 1: 节点用量统计 */}
       <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] p-4 space-y-4">

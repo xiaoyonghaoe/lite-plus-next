@@ -404,4 +404,95 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     );
     assert.equal(badRes.status, 404);
   });
+
+  it('renders rich read-only landing page with nodes_preview, execCommand copy fallback, theme toggle, zero-CDN QR modal, and zero write controls', async () => {
+    const { env, publicKv } = createMockEnv('sub');
+    const token = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const snapshot: SubSnapshotKV = {
+      username: 'vip-user',
+      upload_bytes: 512 * 1024 * 1024,
+      download_bytes: 1536 * 1024 * 1024,
+      used_bytes: 2 * 1024 * 1024 * 1024,
+      quota_bytes: 10 * 1024 * 1024 * 1024,
+      expires_at: '2028-06-15T00:00:00Z',
+      nodes_preview: [
+        {
+          name: '美国芝加哥 · AnyTLS',
+          protocol: 'anytls',
+          security: 'reality',
+          transport: 'tcp',
+          address: '203.0.113.10',
+          port: 443,
+          uri: 'anytls://pass123@203.0.113.10:443?sni=example.com#US-Chicago',
+        },
+        {
+          name: '日本东京 · IPv6 VLESS',
+          protocol: 'vless',
+          security: 'tls',
+          transport: 'ws',
+          address: '2001:db8::88',
+          port: 8443,
+          uri: 'vless://11111111-1111-4111-8111-111111111111@[2001:db8::88]:8443?security=tls#JP-Tokyo',
+        },
+      ],
+      targets: {
+        mihomo: 'proxies: []\n',
+        v2ray: 'dGVzdA==',
+      },
+      updated_at: '2026-12-22T00:00:00Z',
+    };
+    await publicKv.put(`${PUBLIC_KV_KEYS.subPrefix}${token}`, JSON.stringify(snapshot));
+
+    const res = await handleEdgeRoute(
+      new Request(`https://sub.example.com/sub/${token}`, {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml',
+          'User-Agent': 'Mozilla/5.0 Chrome/131.0',
+        },
+      }),
+      env,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.equal(res.headers.get('Cache-Control'), 'no-store');
+    const html = await res.text();
+
+    // Rich landing page features: theme toggle, expiry countdown, node count fallback, 6 clients
+    assert.ok(html.includes('id="theme-toggle"'));
+    assert.ok(html.includes('2028-06-15'));
+    assert.ok(html.includes('剩余 '));
+    assert.ok(html.includes('可用节点列表'));
+    assert.ok(html.includes('2 个节点'));
+    assert.ok(html.includes('?target=mihomo'));
+    assert.ok(html.includes('?target=sing-box'));
+    assert.ok(html.includes('?target=v2ray'));
+    assert.ok(html.includes('?target=surge'));
+    assert.ok(html.includes('?target=loon'));
+    assert.ok(html.includes('?target=stash'));
+
+    // Concrete nodes_preview rendering (names, badges, IPv4 & bracketed IPv6 endpoints, Copy URI & QR modal)
+    assert.ok(html.includes('美国芝加哥 · AnyTLS'));
+    assert.ok(html.includes('ANYTLS'));
+    assert.ok(html.includes('REALITY'));
+    assert.ok(html.includes('203.0.113.10:443'));
+    assert.ok(html.includes('[2001:db8::88]:8443'));
+    assert.ok(html.includes('data-copy="anytls://pass123@203.0.113.10:443?sni=example.com#US-Chicago"'));
+    assert.ok(html.includes('data-qr="anytls://pass123@203.0.113.10:443?sni=example.com#US-Chicago"'));
+    assert.ok(html.includes('id="qr-modal"'));
+    assert.ok(html.includes('makeQrSvg'));
+
+    // Safe clipboard copy with execCommand('copy') fallback
+    assert.ok(html.includes("document.execCommand('copy')"));
+    assert.ok(html.includes("createElement('textarea')"));
+
+    // Zero external CDN calls
+    assert.equal(html.includes('<script src='), false);
+    assert.equal(html.includes('<link rel="stylesheet" href='), false);
+
+    // STRICT RED LINE: Read-only — zero token rotation buttons & zero panel callbacks
+    assert.equal(html.includes('轮换 Token'), false);
+    assert.equal(html.includes('换链接'), false);
+    assert.equal(html.includes('fetch('), false);
+    assert.equal(html.includes('/api/v1/'), false);
+  });
 });

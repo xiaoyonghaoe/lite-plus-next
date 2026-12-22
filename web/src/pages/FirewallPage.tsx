@@ -2,10 +2,17 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   useAddSshWhitelistMutation,
+  useCreateProtectionBanMutation,
+  useCreateProtectionGroupMutation,
   useDeleteFirewallRuleMutation,
+  useDeleteProtectionGroupMutation,
   useDeleteSshWhitelistMutation,
   useFirewallNode,
+  useLeaveProtectionGroupMutation,
+  useProtectionBans,
   useProtectionConfig,
+  useProtectionGroups,
+  useRevokeProtectionBanMutation,
   useServers,
   useSshAccessState,
   useSshTempActionMutation,
@@ -14,14 +21,19 @@ import {
   useUpsertFirewallRuleMutation,
   useUpsertServerMutation,
 } from '../api/endpoints';
-import type { FirewallRuleItem } from '../api/types';
+import type {
+  FirewallRuleItem,
+  ProtectionLogSource,
+  ProtectionNodeConfig,
+  ProtectionPolicy,
+} from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, generateUuidV4 } from '../lib/format';
 
-type FwTab = 'rules' | 'ssh';
+type FwTab = 'rules' | 'ssh' | 'protection';
 
 interface ManualRuleDraft {
   id?: string;
@@ -64,6 +76,45 @@ export function FirewallPage() {
   const [tempScope, setTempScope] = useState<'my_ip' | 'all'>('my_ip');
   const [tempTtlSec, setTempTtlSec] = useState(1800);
 
+  // Tab 3 Dynamic Protection state
+  const [protWhitelistInput, setProtWhitelistInput] = useState('');
+  const [showRevokedBans, setShowRevokedBans] = useState(false);
+  const [banIp, setBanIp] = useState('');
+  const [banDurationSec, setBanDurationSec] = useState(600);
+  const [banDetail, setBanDetail] = useState('');
+  const [banGroupId, setBanGroupId] = useState('');
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newPolicyDraft, setNewPolicyDraft] = useState<{
+    name: string;
+    mode: 'observe' | 'enforce';
+    protocol: 'tcp' | 'udp';
+    port: number;
+    syn_rate: number;
+    conn_limit: number;
+    ban_duration_sec: number;
+    log_source_id: string;
+    group_id: string;
+  }>({
+    name: '',
+    mode: 'observe',
+    protocol: 'tcp',
+    port: 443,
+    syn_rate: 60,
+    conn_limit: 80,
+    ban_duration_sec: 600,
+    log_source_id: '',
+    group_id: '',
+  });
+  const [newLogSourceDraft, setNewLogSourceDraft] = useState<{
+    parser: ProtectionLogSource['parser'];
+    path: string;
+    deploy_mode: 'direct' | 'proxy';
+  }>({
+    parser: 'nginx_combined',
+    path: '/var/log/nginx/access.log',
+    deploy_mode: 'direct',
+  });
+
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
@@ -71,10 +122,17 @@ export function FirewallPage() {
     selectedNodeUuid !== 'all' ? selectedNodeUuid : (servers[0]?.uuid ?? null);
   const fwQuery = useFirewallNode(activeNodeUuid);
   const protectionQuery = useProtectionConfig(activeNodeUuid);
+  const protectionBansQuery = useProtectionBans(activeNodeUuid, showRevokedBans);
+  const protectionGroupsQuery = useProtectionGroups();
   const sshQuery = useSshAccessState();
 
   const updatePolicyMutation = useUpdateFirewallPolicyMutation();
   const updateProtectionMutation = useUpdateProtectionConfigMutation();
+  const createBanMutation = useCreateProtectionBanMutation();
+  const revokeBanMutation = useRevokeProtectionBanMutation();
+  const createGroupMutation = useCreateProtectionGroupMutation();
+  const deleteGroupMutation = useDeleteProtectionGroupMutation();
+  const leaveGroupMutation = useLeaveProtectionGroupMutation();
   const upsertRuleMutation = useUpsertFirewallRuleMutation();
   const deleteRuleMutation = useDeleteFirewallRuleMutation();
   const addSshWlMutation = useAddSshWhitelistMutation();
@@ -91,7 +149,32 @@ export function FirewallPage() {
     block_ping_v6: false,
     protection_enabled: false,
   };
-  const protectionEnabled = protectionQuery.data?.enabled ?? Boolean(policy.protection_enabled);
+  const protectionConfig: ProtectionNodeConfig = useMemo(
+    () =>
+      protectionQuery.data ?? {
+        node_uuid: activeNodeUuid ?? '',
+        revision: 1,
+        enabled: Boolean(policy.protection_enabled),
+        runtime_enabled: false,
+        whitelist: [],
+        policies: [],
+        log_sources: [],
+      },
+    [protectionQuery.data, activeNodeUuid, policy.protection_enabled],
+  );
+  const protectionEnabled = protectionConfig.enabled;
+  const protectionBans = useMemo(
+    () => protectionBansQuery.data ?? [],
+    [protectionBansQuery.data],
+  );
+  const protectionGroups = useMemo(
+    () => protectionGroupsQuery.data ?? [],
+    [protectionGroupsQuery.data],
+  );
+  const groupNameMap = useMemo(
+    () => new Map(protectionGroups.map((g) => [g.id, g.name])),
+    [protectionGroups],
+  );
 
   const activeServer = useMemo(
     () => servers.find((s) => s.uuid === activeNodeUuid) ?? null,
@@ -175,28 +258,138 @@ export function FirewallPage() {
     }
   };
 
-  const handleToggleProtection = async (nextEnabled: boolean) => {
+  const saveProtectionPatch = async (
+    patch: Partial<ProtectionNodeConfig>,
+    successMsg: string,
+  ) => {
     if (!activeNodeUuid) return;
     setErrorState(null);
     setNotice(null);
-    const current = protectionQuery.data ?? {
-      node_uuid: activeNodeUuid,
-      revision: 1,
-      enabled: false,
-      runtime_enabled: false,
-      whitelist: [],
-      policies: [],
-      log_sources: [],
-    };
     try {
       await updateProtectionMutation.mutateAsync({
-        ...current,
+        ...protectionConfig,
+        ...patch,
         node_uuid: activeNodeUuid,
-        enabled: nextEnabled,
       });
+      setNotice(successMsg);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleToggleProtection = async (nextEnabled: boolean) => {
+    await saveProtectionPatch(
+      { enabled: nextEnabled },
+      nextEnabled ? '已启用节点动态防护策略 (nftables -200)' : '已关闭节点动态防护策略',
+    );
+  };
+
+  const handleAddProtectionWhitelist = async () => {
+    const cidr = protWhitelistInput.trim();
+    if (!cidr) return;
+    if (protectionConfig.whitelist.includes(cidr)) {
+      setErrorState(new Error(`白名单中已存在 ${cidr}`));
+      return;
+    }
+    await saveProtectionPatch(
+      { whitelist: [...protectionConfig.whitelist, cidr] },
+      `已加入动态防护白名单：${cidr}（命中该网段的现有封禁已自动解封）`,
+    );
+    setProtWhitelistInput('');
+  };
+
+  const handleRemoveProtectionWhitelist = async (cidr: string) => {
+    await saveProtectionPatch(
+      { whitelist: protectionConfig.whitelist.filter((w) => w !== cidr) },
+      `已从动态防护白名单移除 ${cidr}`,
+    );
+  };
+
+  const handleAddProtectionLogSource = async () => {
+    const pathVal = newLogSourceDraft.path.trim();
+    if (!pathVal) return;
+    const item: ProtectionLogSource = {
+      id: generateUuidV4(),
+      parser: newLogSourceDraft.parser,
+      path: pathVal,
+      deploy_mode: newLogSourceDraft.deploy_mode,
+    };
+    await saveProtectionPatch(
+      { log_sources: [...protectionConfig.log_sources, item] },
+      `已新增 L7 日志源 (${item.parser} · ${item.deploy_mode})`,
+    );
+  };
+
+  const handleRemoveProtectionLogSource = async (id: string) => {
+    await saveProtectionPatch(
+      {
+        log_sources: protectionConfig.log_sources.filter((ls) => ls.id !== id),
+        policies: protectionConfig.policies.map((p) =>
+          p.log_source_id === id ? { ...p, log_source_id: '' } : p,
+        ),
+      },
+      '已移除 L7 日志源并同步配置',
+    );
+  };
+
+  const handleAddProtectionPolicy = async () => {
+    const pol: ProtectionPolicy = {
+      id: generateUuidV4(),
+      name: newPolicyDraft.name.trim() || `${newPolicyDraft.protocol.toUpperCase()}:${newPolicyDraft.port}`,
+      mode: newPolicyDraft.mode,
+      protocol: newPolicyDraft.protocol,
+      port: Math.max(1, Math.min(65535, Number(newPolicyDraft.port) || 443)),
+      syn_rate: Math.max(0, Number(newPolicyDraft.syn_rate) || 0),
+      conn_limit: Math.max(0, Number(newPolicyDraft.conn_limit) || 0),
+      ban_duration_sec: Number(newPolicyDraft.ban_duration_sec) || 600,
+      ...(newPolicyDraft.log_source_id ? { log_source_id: newPolicyDraft.log_source_id } : {}),
+      ...(newPolicyDraft.group_id ? { group_id: newPolicyDraft.group_id } : {}),
+    };
+    await saveProtectionPatch(
+      { policies: [...protectionConfig.policies, pol] },
+      `已新增动态防护策略「${pol.name}」并下发节点`,
+    );
+    setNewPolicyDraft((prev) => ({ ...prev, name: '' }));
+  };
+
+  const handleRemoveProtectionPolicy = async (id: string) => {
+    await saveProtectionPatch(
+      { policies: protectionConfig.policies.filter((p) => p.id !== id) },
+      '已删除动态防护策略并同步节点',
+    );
+  };
+
+  const handleCreateManualBan = async () => {
+    if (!activeNodeUuid || !banIp.trim()) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const created = await createBanMutation.mutateAsync({
+        node_uuid: activeNodeUuid,
+        ip: banIp.trim(),
+        duration_sec: banDurationSec,
+        detail: banDetail.trim(),
+        group_id: banGroupId || undefined,
+      });
+      setBanIp('');
+      setBanDetail('');
       setNotice(
-        nextEnabled ? '已启用节点动态防护策略 (nftables -200)' : '已关闭节点动态防护策略',
+        `已封禁 IP ${created.ip}${banDurationSec < 0 ? '（永久封禁）' : `（${Math.round(banDurationSec / 60)} 分钟）`}`,
       );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleCreateProtectionGroup = async () => {
+    const name = newGroupName.trim();
+    if (!name) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const g = await createGroupMutation.mutateAsync(name);
+      setNewGroupName('');
+      setNotice(`已创建跨节点联动防护组「${g.name}」`);
     } catch (err) {
       setErrorState(err);
     }
@@ -321,13 +514,25 @@ export function FirewallPage() {
         tabs={[
           { key: 'rules', label: '端口与入站规则' },
           { key: 'ssh', label: 'SSH 开放规则', badge: `白名单 ${whitelist.length}` },
+          {
+            key: 'protection',
+            label: '动态防护 (nftables)',
+            badge: `封禁 ${protectionBans.filter((b) => !b.revoked_at).length}`,
+          },
         ]}
         active={tab}
         onChange={setTab}
       />
 
       <FeedbackBanner
-        error={errorState || fwQuery.error || sshQuery.error || protectionQuery.error}
+        error={
+          errorState ||
+          fwQuery.error ||
+          sshQuery.error ||
+          protectionQuery.error ||
+          protectionBansQuery.error ||
+          protectionGroupsQuery.error
+        }
         success={notice}
         onDismiss={() => {
           setErrorState(null);
@@ -429,6 +634,13 @@ export function FirewallPage() {
                     (nftables -200)
                   </code>
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setTab('protection')}
+                  className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px] text-[var(--primary)]"
+                >
+                  策略与封禁 →
+                </button>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -788,6 +1000,644 @@ export function FirewallPage() {
               </table>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB 3: Dynamic Protection (/api/v1/protection/*) */}
+      {tab === 'protection' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">
+                动态防护管理（nftables -200 · 节点策略 / 封禁列表 / 跨节点联动组）
+              </h2>
+              <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+                直连主控 <code className="font-mono">/api/v1/protection/*</code>：修改白名单自动解封命中 IP，支持 L4 限流、L7 日志检测与跨节点共享封禁组
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[var(--muted-foreground)]">当前节点：</span>
+              <select
+                value={activeNodeUuid ?? ''}
+                onChange={(e) => setSelectedNodeUuid(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+              >
+                {servers.map((s) => (
+                  <option key={s.uuid} value={s.uuid}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {!activeNodeUuid ? (
+            <EmptyState title="暂无可用节点" description="请先在「服务器管理」添加并上线节点" />
+          ) : (
+            <>
+              {/* Node Protection Config & Whitelist */}
+              <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        checked={protectionConfig.enabled}
+                        disabled={updateProtectionMutation.isPending}
+                        onChange={(next) => void handleToggleProtection(next)}
+                        ariaLabel="启用节点动态防护"
+                      />
+                      <span className="font-semibold">启用动态防护 (enabled)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        checked={protectionConfig.runtime_enabled}
+                        disabled={updateProtectionMutation.isPending}
+                        onChange={(next) =>
+                          void saveProtectionPatch(
+                            { runtime_enabled: next },
+                            next ? '已开启运行时封禁执行 (runtime_enabled)' : '已切换为仅配置不执行',
+                          )
+                        }
+                        ariaLabel="启用运行时封禁"
+                      />
+                      <span>运行时生效 (runtime_enabled)</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Pill variant="muted">rev #{protectionConfig.revision}</Pill>
+                    {protectionConfig.updated_at && (
+                      <span className="text-[11px] text-[var(--muted-foreground)] tabular-nums">
+                        更新于 {formatDateTime(protectionConfig.updated_at)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Whitelist CIDRs */}
+                <div className="space-y-2">
+                  <div className="font-semibold">节点防护白名单（命中网段永不封禁，新增后自动解封）</div>
+                  <div className="flex flex-wrap gap-2">
+                    {protectionConfig.whitelist.length === 0 ? (
+                      <span className="text-[var(--muted-foreground)]">暂无白名单网段</span>
+                    ) : (
+                      protectionConfig.whitelist.map((cidr) => (
+                        <span
+                          key={cidr}
+                          className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] font-mono"
+                        >
+                          {cidr}
+                          <button
+                            type="button"
+                            disabled={updateProtectionMutation.isPending}
+                            onClick={() => void handleRemoveProtectionWhitelist(cidr)}
+                            className="text-[var(--error)] hover:opacity-80"
+                            aria-label={`移除防护白名单 ${cidr}`}
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      ))
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={protWhitelistInput}
+                      onChange={(e) => setProtWhitelistInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleAddProtectionWhitelist();
+                        }
+                      }}
+                      placeholder="输入 IP 或 CIDR（如 203.0.113.10/32）"
+                      className="w-64 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={updateProtectionMutation.isPending || !protWhitelistInput.trim()}
+                      onClick={() => void handleAddProtectionWhitelist()}
+                      className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+                    >
+                      + 添加白名单
+                    </button>
+                  </div>
+                </div>
+
+                {/* L4/L7 Policies & L7 Log Sources */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-[var(--card-border)]">
+                  <div className="space-y-2.5">
+                    <div className="font-semibold">
+                      防护策略 ({protectionConfig.policies.length})
+                    </div>
+                    {protectionConfig.policies.length === 0 ? (
+                      <div className="text-[var(--muted-foreground)]">暂无防护策略</div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {protectionConfig.policies.map((pol) => (
+                          <div
+                            key={pol.id}
+                            className="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--content)] flex items-center justify-between gap-2"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold">{pol.name || pol.id.slice(0, 8)}</span>
+                                <Pill variant={pol.mode === 'enforce' ? 'error' : 'warning'}>
+                                  {pol.mode}
+                                </Pill>
+                                <span className="font-mono text-[11px]">
+                                  {pol.protocol.toUpperCase()} :{pol.port}
+                                </span>
+                                {pol.group_id && (
+                                  <Pill variant="primary">
+                                    组：{groupNameMap.get(pol.group_id) || pol.group_id.slice(0, 8)}
+                                  </Pill>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[var(--muted-foreground)] font-mono">
+                                syn={pol.syn_rate ?? 0}/s · conn={pol.conn_limit ?? 0} · ban=
+                                {(pol.ban_duration_sec ?? 600) < 0
+                                  ? '永久'
+                                  : `${pol.ban_duration_sec ?? 600}s`}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={updateProtectionMutation.isPending}
+                              onClick={() => void handleRemoveProtectionPolicy(pol.id)}
+                              className="shrink-0 px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                            >
+                              删除
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-2">
+                      <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                        新增防护策略
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={newPolicyDraft.name}
+                          onChange={(e) =>
+                            setNewPolicyDraft((p) => ({ ...p, name: e.target.value }))
+                          }
+                          placeholder="策略名称"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                        />
+                        <select
+                          value={newPolicyDraft.mode}
+                          onChange={(e) =>
+                            setNewPolicyDraft((p) => ({
+                              ...p,
+                              mode: e.target.value as 'observe' | 'enforce',
+                            }))
+                          }
+                          className="px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                        >
+                          <option value="observe">observe (仅观察)</option>
+                          <option value="enforce">enforce (自动封禁)</option>
+                        </select>
+                        <select
+                          value={newPolicyDraft.protocol}
+                          onChange={(e) =>
+                            setNewPolicyDraft((p) => ({
+                              ...p,
+                              protocol: e.target.value as 'tcp' | 'udp',
+                            }))
+                          }
+                          className="px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                        >
+                          <option value="tcp">TCP</option>
+                          <option value="udp">UDP</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={newPolicyDraft.port}
+                          onChange={(e) =>
+                            setNewPolicyDraft((p) => ({ ...p, port: Number(e.target.value) }))
+                          }
+                          placeholder="端口"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          value={newPolicyDraft.conn_limit}
+                          onChange={(e) =>
+                            setNewPolicyDraft((p) => ({ ...p, conn_limit: Number(e.target.value) }))
+                          }
+                          placeholder="单 IP 并发上限"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        />
+                        <select
+                          value={newPolicyDraft.group_id}
+                          onChange={(e) =>
+                            setNewPolicyDraft((p) => ({ ...p, group_id: e.target.value }))
+                          }
+                          className="px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                        >
+                          <option value="">不关联联动组</option>
+                          {protectionGroups.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              联动组：{g.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={updateProtectionMutation.isPending}
+                        onClick={() => void handleAddProtectionPolicy()}
+                        className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+                      >
+                        + 添加并下发策略
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="font-semibold">
+                      L7 日志源 ({protectionConfig.log_sources.length})
+                    </div>
+                    {protectionConfig.log_sources.length === 0 ? (
+                      <div className="text-[var(--muted-foreground)]">暂无 L7 日志源</div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {protectionConfig.log_sources.map((ls) => (
+                          <div
+                            key={ls.id}
+                            className="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--content)] flex items-center justify-between gap-2"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <Pill variant="primary">{ls.parser}</Pill>
+                                <Pill variant={ls.deploy_mode === 'proxy' ? 'warning' : 'success'}>
+                                  {ls.deploy_mode}
+                                </Pill>
+                              </div>
+                              <div className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
+                                {ls.path}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={updateProtectionMutation.isPending}
+                              onClick={() => void handleRemoveProtectionLogSource(ls.id)}
+                              className="shrink-0 px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                            >
+                              移除
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-2">
+                      <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                        新增 L7 日志源（proxy 模式严禁关联 enforce 策略，防止误封 CDN）
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <select
+                          value={newLogSourceDraft.parser}
+                          onChange={(e) =>
+                            setNewLogSourceDraft((prev) => ({
+                              ...prev,
+                              parser: e.target.value as ProtectionLogSource['parser'],
+                              path:
+                                e.target.value === 'sshd'
+                                  ? 'journal:sshd'
+                                  : prev.path === 'journal:sshd'
+                                    ? '/var/log/nginx/access.log'
+                                    : prev.path,
+                            }))
+                          }
+                          className="px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                        >
+                          <option value="nginx_combined">nginx_combined</option>
+                          <option value="nginx_json">nginx_json</option>
+                          <option value="caddy_json">caddy_json</option>
+                          <option value="sshd">sshd (每节点最多 1 条)</option>
+                        </select>
+                        <select
+                          value={newLogSourceDraft.deploy_mode}
+                          onChange={(e) =>
+                            setNewLogSourceDraft((prev) => ({
+                              ...prev,
+                              deploy_mode: e.target.value as 'direct' | 'proxy',
+                            }))
+                          }
+                          className="px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                        >
+                          <option value="direct">direct (直连真实 IP)</option>
+                          <option value="proxy">proxy (经反代/CDN · 仅 observe)</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={newLogSourceDraft.path}
+                          onChange={(e) =>
+                            setNewLogSourceDraft((prev) => ({ ...prev, path: e.target.value }))
+                          }
+                          placeholder="/var/log/nginx/access.log 或 journal:sshd"
+                          className="sm:col-span-2 px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={
+                          updateProtectionMutation.isPending || !newLogSourceDraft.path.trim()
+                        }
+                        onClick={() => void handleAddProtectionLogSource()}
+                        className="px-3 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium disabled:opacity-50"
+                      >
+                        + 添加日志源
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Active Bans Table + Manual Ban Form */}
+              <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold">
+                      节点封禁列表（/api/v1/protection/nodes/{activeNodeUuid.slice(0, 8)}.../bans）
+                    </div>
+                    <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                      单节点保留最近 50 条封禁记录；撤销联动组共享封禁将自动向同组全部节点广播解封
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--muted-foreground)]">
+                    <input
+                      type="checkbox"
+                      checked={showRevokedBans}
+                      onChange={(e) => setShowRevokedBans(e.target.checked)}
+                      className="accent-[var(--primary)]"
+                    />
+                    显示已解封历史
+                  </label>
+                </div>
+
+                <div className="p-4 border-b border-[var(--card-border)] bg-[var(--content)]/50 flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={banIp}
+                    onChange={(e) => setBanIp(e.target.value)}
+                    placeholder="封禁 IP（如 198.51.100.25）"
+                    className="w-48 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  />
+                  <select
+                    value={banDurationSec}
+                    onChange={(e) => setBanDurationSec(Number(e.target.value))}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                  >
+                    <option value={600}>10 分钟</option>
+                    <option value={3600}>1 小时</option>
+                    <option value={86400}>24 小时</option>
+                    <option value={-1}>永久封禁</option>
+                  </select>
+                  <select
+                    value={banGroupId}
+                    onChange={(e) => setBanGroupId(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                  >
+                    <option value="">仅本节点</option>
+                    {protectionGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        关联组：{g.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={banDetail}
+                    onChange={(e) => setBanDetail(e.target.value)}
+                    placeholder="封禁原因备注（可选）"
+                    className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={createBanMutation.isPending || !banIp.trim()}
+                    onClick={() => void handleCreateManualBan()}
+                    className="px-3.5 py-1.5 rounded-lg bg-[var(--error)] text-white font-medium disabled:opacity-50"
+                  >
+                    {createBanMutation.isPending ? '封禁中...' : '+ 手动封禁 IP'}
+                  </button>
+                </div>
+
+                {protectionBansQuery.isLoading ? (
+                  <div className="p-4">
+                    <LoadingBar text="正在加载封禁记录..." />
+                  </div>
+                ) : protectionBans.length === 0 ? (
+                  <div className="p-4">
+                    <EmptyState title="当前节点暂无封禁 IP" />
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left border-collapse min-w-[700px]">
+                      <thead>
+                        <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                          <th className="py-2.5 px-4 font-medium">IP 地址</th>
+                          <th className="py-2.5 px-3 font-medium">来源</th>
+                          <th className="py-2.5 px-3 font-medium">说明 / 联动组</th>
+                          <th className="py-2.5 px-3 font-medium">到期时间</th>
+                          <th className="py-2.5 px-3 font-medium">状态</th>
+                          <th className="py-2.5 px-4 font-medium text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--card-border)]">
+                        {protectionBans.map((ban) => {
+                          const revoked = Boolean(ban.revoked_at);
+                          const isPermanent = ban.expires_at.startsWith('9999-');
+                          return (
+                            <tr key={ban.id} className="hover:bg-[var(--content)]">
+                              <td className="py-2.5 px-4 font-mono font-semibold">{ban.ip}</td>
+                              <td className="py-2.5 px-3">
+                                <Pill
+                                  variant={
+                                    ban.reason_type === 'shared'
+                                      ? 'primary'
+                                      : ban.reason_type === 'manual'
+                                        ? 'warning'
+                                        : 'muted'
+                                  }
+                                >
+                                  {ban.reason_type}
+                                </Pill>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span>{ban.detail || '--'}</span>
+                                {ban.group_id && (
+                                  <Pill variant="primary" className="ml-1.5">
+                                    {groupNameMap.get(ban.group_id) || ban.group_id.slice(0, 8)}
+                                  </Pill>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono tabular-nums text-[var(--muted-foreground)]">
+                                {isPermanent ? '永久封禁' : formatDateTime(ban.expires_at)}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <Pill variant={revoked ? 'muted' : 'error'}>
+                                  {revoked ? '已解封' : '封禁中'}
+                                </Pill>
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                {!revoked && (
+                                  <button
+                                    type="button"
+                                    disabled={revokeBanMutation.isPending}
+                                    onClick={() =>
+                                      revokeBanMutation.mutate(
+                                        { node_uuid: activeNodeUuid, id: ban.id },
+                                        {
+                                          onSuccess: () =>
+                                            setNotice(
+                                              ban.group_id
+                                                ? `已全组广播解封 ${ban.ip}`
+                                                : `已解封 ${ban.ip}`,
+                                            ),
+                                          onError: (err) => setErrorState(err),
+                                        },
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
+                                  >
+                                    {ban.group_id ? '全组解封' : '解封'}
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Cross-Node Protection Groups */}
+              <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      跨节点联动防护组（/api/v1/protection/groups）
+                    </h3>
+                    <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                      将策略关联至同一联动组后，成员节点可共享封禁；退组或删组自动清空对应共享封禁快照
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleCreateProtectionGroup();
+                        }
+                      }}
+                      placeholder="联动组名称（如 美西落地联防）"
+                      className="w-56 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={createGroupMutation.isPending || !newGroupName.trim()}
+                      onClick={() => void handleCreateProtectionGroup()}
+                      className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+                    >
+                      + 新建联动组
+                    </button>
+                  </div>
+                </div>
+
+                {protectionGroups.length === 0 ? (
+                  <EmptyState
+                    title="暂无跨节点联动防护组"
+                    description="创建联动组后，可在上方节点策略中关联该组实现攻击 IP 跨机共享封禁"
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {protectionGroups.map((g) => (
+                      <div
+                        key={g.id}
+                        className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold">{g.name}</span>
+                            <Pill variant="muted">rev #{g.revision}</Pill>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={deleteGroupMutation.isPending}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `确认删除联动组「${g.name}」？（将清空所有成员节点的共享封禁）`,
+                                )
+                              ) {
+                                deleteGroupMutation.mutate(g.id, {
+                                  onSuccess: () => setNotice(`联动组「${g.name}」已删除`),
+                                  onError: (err) => setErrorState(err),
+                                });
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                          >
+                            删除组
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {g.members.length === 0 ? (
+                            <span className="text-[11px] text-[var(--muted-foreground)]">
+                              暂无关联成员节点（请在节点策略中选择该组）
+                            </span>
+                          ) : (
+                            g.members.map((mUuid) => (
+                              <span
+                                key={mUuid}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--card)] text-[11px]"
+                              >
+                                {serverNameMap.get(mUuid) || mUuid.slice(0, 8)}
+                                <button
+                                  type="button"
+                                  disabled={leaveGroupMutation.isPending}
+                                  onClick={() =>
+                                    leaveGroupMutation.mutate(
+                                      { group_id: g.id, node_uuid: mUuid },
+                                      {
+                                        onSuccess: () =>
+                                          setNotice(
+                                            `已将节点「${serverNameMap.get(mUuid) || mUuid}」移出联动组「${g.name}」`,
+                                          ),
+                                        onError: (err) => setErrorState(err),
+                                      },
+                                    )
+                                  }
+                                  className="text-[var(--error)] hover:opacity-80"
+                                  title="移出该联动组并清空共享封禁"
+                                >
+                                  ✕
+                                </button>
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 

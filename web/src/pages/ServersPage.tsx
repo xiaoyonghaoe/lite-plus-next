@@ -22,7 +22,7 @@ import {
   MICROS_PER_UNIT,
   parseYmd,
 } from '../lib/billing';
-import { copyToClipboard, formatBytes, formatDateShort, formatSpeed } from '../lib/format';
+import { copyText, formatBytes, formatDateShort, formatSpeed } from '../lib/format';
 
 type EditTab = 'basic' | 'traffic' | 'billing';
 
@@ -128,6 +128,8 @@ export function ServersPage() {
   const [installRawToken, setInstallRawToken] = useState<string | null>(null);
   const [installGraceUntil, setInstallGraceUntil] = useState<string | null>(null);
   const [installPlatform, setInstallPlatform] = useState<'linux' | 'docker'>('linux');
+  const [installCopied, setInstallCopied] = useState(false);
+  const [installCopyErr, setInstallCopyErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
@@ -1011,14 +1013,26 @@ export function ServersPage() {
                       ? installQuery.data?.linux_cmd
                       : installQuery.data?.docker_cmd;
                   if (cmd) {
-                    void copyToClipboard(cmd).then(() => setNotice('已复制安装命令'));
+                    void copyText(cmd).then((ok) => {
+                      if (ok) {
+                        setInstallCopyErr(null);
+                        setInstallCopied(true);
+                        setNotice('已复制安装命令 ✓');
+                        window.setTimeout(() => setInstallCopied(false), 1600);
+                      } else {
+                        setInstallCopyErr('浏览器阻止了剪贴板写入，请直接选中下方命令手动复制');
+                      }
+                    });
                   }
                 }}
                 className="text-[var(--primary)] font-medium hover:underline disabled:opacity-40"
               >
-                复制命令
+                {installCopied ? '已复制 ✓' : '复制命令'}
               </button>
             </div>
+            {installCopyErr && (
+              <div className="text-[11px] text-[var(--error)]">{installCopyErr}</div>
+            )}
             <pre className="p-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all text-[var(--code-foreground)]">
               {installQuery.isLoading
                 ? '正在生成一键安装命令...'

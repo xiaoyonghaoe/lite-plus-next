@@ -16,6 +16,7 @@ import type {
   GeoDataSourceConfig,
   InboundItem,
   InboundUpsertPayload,
+  McpJsonRpcResponse,
   MonitorNodeReading,
   MonitorTargetItem,
   NotifyTelegramConfig,
@@ -23,6 +24,8 @@ import type {
   OutboundItem,
   OutboundProbeNodeResult,
   PingProbeResult,
+  ProtectionBan,
+  ProtectionGroup,
   ProtectionNodeConfig,
   ProxyUserItem,
   RealityProbeResult,
@@ -1648,8 +1651,119 @@ export function useUpdateProtectionConfigMutation() {
         `/api/v1/protection/nodes/${encodeURIComponent(payload.node_uuid)}`,
         { method: 'PUT', body: payload },
       ),
+    onSuccess: (_d, vars) => {
+      void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid] });
+      void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid, 'bans'] });
+      void qc.invalidateQueries({ queryKey: ['protection', 'groups'] });
+    },
+  });
+}
+
+export function useProtectionBans(nodeUuid: string | null, includeRevoked = false) {
+  return useQuery({
+    queryKey: ['protection', nodeUuid, 'bans', includeRevoked],
+    enabled: Boolean(nodeUuid),
+    queryFn: async () =>
+      unwrapList(
+        await apiRequest<ProtectionBan[] | ListWrap<ProtectionBan>>(
+          `/api/v1/protection/nodes/${encodeURIComponent(nodeUuid ?? '')}/bans${includeRevoked ? '?include_revoked=true' : ''}`,
+        ),
+      ),
+    retry: false,
+  });
+}
+
+export function useCreateProtectionBanMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      node_uuid: string;
+      ip: string;
+      duration_sec: number;
+      detail?: string;
+      group_id?: string;
+    }) =>
+      apiRequest<ProtectionBan>(
+        `/api/v1/protection/nodes/${encodeURIComponent(payload.node_uuid)}/bans`,
+        {
+          method: 'POST',
+          body: {
+            ip: payload.ip,
+            duration_sec: payload.duration_sec,
+            detail: payload.detail ?? '',
+            group_id: payload.group_id ?? '',
+          },
+        },
+      ),
     onSuccess: (_d, vars) =>
-      void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid] }),
+      void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid, 'bans'] }),
+  });
+}
+
+export function useRevokeProtectionBanMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { node_uuid: string; id: string }) =>
+      apiRequest<{ ok: boolean }>(
+        `/api/v1/protection/nodes/${encodeURIComponent(payload.node_uuid)}/bans/${encodeURIComponent(payload.id)}`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: (_d, vars) => {
+      void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid, 'bans'] });
+      void qc.invalidateQueries({ queryKey: ['protection', 'groups'] });
+    },
+  });
+}
+
+export function useProtectionGroups() {
+  return useQuery({
+    queryKey: ['protection', 'groups'],
+    queryFn: async () =>
+      unwrapList(
+        await apiRequest<ProtectionGroup[] | ListWrap<ProtectionGroup>>('/api/v1/protection/groups'),
+      ),
+    retry: false,
+  });
+}
+
+export function useCreateProtectionGroupMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) =>
+      apiRequest<ProtectionGroup>('/api/v1/protection/groups', {
+        method: 'POST',
+        body: { name },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['protection', 'groups'] }),
+  });
+}
+
+export function useDeleteProtectionGroupMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<{ ok: boolean }>(`/api/v1/protection/groups/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['protection', 'groups'] });
+      void qc.invalidateQueries({ queryKey: ['protection'] });
+    },
+  });
+}
+
+export function useLeaveProtectionGroupMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { group_id: string; node_uuid: string }) =>
+      apiRequest<{ ok: boolean }>(
+        `/api/v1/protection/groups/${encodeURIComponent(payload.group_id)}/members/${encodeURIComponent(payload.node_uuid)}/leave`,
+        { method: 'POST' },
+      ),
+    onSuccess: (_d, vars) => {
+      void qc.invalidateQueries({ queryKey: ['protection', 'groups'] });
+      void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid] });
+    },
   });
 }
 
@@ -1744,6 +1858,26 @@ export function useAiTools() {
       return Array.isArray(res.tools) ? res.tools : [];
     },
     retry: false,
+  });
+}
+
+export function useMcpToolCallMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { name: string; arguments: Record<string, unknown> }) =>
+      apiRequest<McpJsonRpcResponse>('/api/v1/ai/mcp', {
+        method: 'POST',
+        body: {
+          jsonrpc: '2.0',
+          id: Date.now(),
+          method: 'tools/call',
+          params: {
+            name: payload.name,
+            arguments: payload.arguments,
+          },
+        },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['audit-logs'] }),
   });
 }
 
@@ -1887,6 +2021,40 @@ export function useSaveCfEdgeConfigMutation() {
       return mapCfEdgeConfig(raw);
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['cf', 'edge-config'] }),
+  });
+}
+
+export function useGenerateProbeUuidMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (): Promise<CfEdgeConfig> =>
+      mapCfEdgeConfig(
+        await apiRequest<BackendCfEdgeConfig>('/api/v1/cf/edge-config/probe-uuid', {
+          method: 'POST',
+        }),
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['cf', 'edge-config'] }),
+  });
+}
+
+export function usePushSshTotpMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiRequest<{ ok: boolean }>('/api/v1/cf/edge-config/ssh-totp/push', {
+        method: 'POST',
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['cf', 'edge-config'] }),
+  });
+}
+
+export function useSyncSubKvMutation() {
+  return useMutation({
+    mutationFn: (userId?: string) =>
+      apiRequest<{ pushed?: boolean; pushed_count?: number }>('/api/v1/sub/sync-kv', {
+        method: 'POST',
+        body: userId ? { user_id: userId } : {},
+      }),
   });
 }
 

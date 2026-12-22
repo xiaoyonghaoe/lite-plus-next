@@ -20,6 +20,7 @@ import {
 } from './inboundRules';
 import { BUILTIN_GEO_RULES, checkCrossCoreRouteConflict } from './routeRules';
 import { generateQrMatrix } from './qrcode';
+import { copyText } from './format';
 import { ALL_ZSTATIC_TARGETS, searchZstaticTargets, ZSTATIC_PROVINCES } from './zstaticcdn';
 
 describe('Billing micro-units, end-of-month clamping, and PricePerTBCNY', () => {
@@ -319,5 +320,86 @@ describe('Pure-TS QR code matrix generator for TOTP otpauth URIs', () => {
     expect(matrix[n - 1]?.[0]).toBe(true);
     // Mandatory dark module at (size - 8, 8)
     expect(matrix[n - 8]?.[8]).toBe(true);
+  });
+});
+
+describe('Safe universal clipboard copyText helper', () => {
+  it('uses navigator.clipboard in secure context and falls back to textarea execCommand when unavailable or throwing', async () => {
+    const origWindow = globalThis.window;
+    const origNavigator = globalThis.navigator;
+    const origDocument = globalThis.document;
+
+    try {
+      // 1. Secure context with working navigator.clipboard.writeText
+      let written = '';
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { isSecureContext: true },
+      });
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          clipboard: {
+            writeText: async (txt: string) => {
+              written = txt;
+            },
+          },
+        },
+      });
+      expect(await copyText('https://sub.example.com/s/token123')).toBe(true);
+      expect(written).toBe('https://sub.example.com/s/token123');
+
+      // 2. Non-secure HTTP IP context -> textarea + document.execCommand('copy') fallback
+      let appendedEl: Record<string, unknown> | null = null;
+      let removedEl: Record<string, unknown> | null = null;
+      let execCmdCalled = '';
+      let rangeArgs: [number, number] | null = null;
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { isSecureContext: false },
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          activeElement: null,
+          createElement: () => {
+            const el: Record<string, unknown> = {
+              value: '',
+              readOnly: false,
+              style: {},
+              setAttribute: () => undefined,
+              focus: () => undefined,
+              select: () => undefined,
+              setSelectionRange: (start: number, end: number) => {
+                rangeArgs = [start, end];
+              },
+            };
+            return el;
+          },
+          body: {
+            appendChild: (el: Record<string, unknown>) => {
+              appendedEl = el;
+            },
+            removeChild: (el: Record<string, unknown>) => {
+              removedEl = el;
+            },
+          },
+          execCommand: (cmd: string) => {
+            execCmdCalled = cmd;
+            return true;
+          },
+        },
+      });
+      expect(await copyText('vless://test-fallback')).toBe(true);
+      expect(execCmdCalled).toBe('copy');
+      expect(rangeArgs).toEqual([0, 'vless://test-fallback'.length]);
+      expect(appendedEl).not.toBeNull();
+      expect(removedEl).toBe(appendedEl);
+      expect(await copyText('')).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: origWindow });
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNavigator });
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: origDocument });
+    }
   });
 });

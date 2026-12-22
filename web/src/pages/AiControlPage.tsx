@@ -1,54 +1,86 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   useAiTools,
   useApiTokens,
   useAuditLogs,
   useCreateApiTokenMutation,
+  useMcpToolCallMutation,
   useRevokeApiTokenMutation,
+  useServers,
   type CreateTokenRequest,
 } from '../api/endpoints';
+import type { McpJsonRpcResponse } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
-import { copyToClipboard, formatDateTime } from '../lib/format';
+import { copyText, formatDateTime } from '../lib/format';
 
 type AiTab = 'tokens' | 'cli_mcp' | 'audit';
 
-const DRY_RUN_PRESETS = [
+interface DryRunToolPreset {
+  tool: string;
+  label: string;
+  mutating: boolean;
+  buildArgs: (firstNodeUuid: string) => Record<string, unknown>;
+}
+
+const DRY_RUN_TOOLS: readonly DryRunToolPreset[] = [
   {
-    cmd: `lite-ctl inbound upsert --node resiux --name "芝加哥家宽" \\
-  --protocol shadowsocks --port 47879 \\
-  --firewall-allow-nodes ppfmi-1,ppfs2-1,ppfs2-2 \\
-  --dry-run --json`,
-    output: {
+    tool: 'upsert_inbound',
+    label: 'upsert_inbound (dry_run 预演新建入站)',
+    mutating: true,
+    buildArgs: (nodeUuid) => ({
+      node_uuid: nodeUuid,
+      name: 'dryrun-preview-anytls',
+      protocol: 'anytls',
+      core: 'sing-box',
+      port: 47879,
+      security: 'reality',
+      transport: 'tcp',
+      firewall_allow: true,
       dry_run: true,
-      planned_actions: [
-        "CREATE inbound '芝加哥家宽' (sing-box, ss-2022, :47879)",
-        'FIREWALL ALLOW 68.164.13.208/32, 68.164.22.241/32, 68.164.23.113/32 -> :47879',
-        'FIREWALL DENY 0.0.0.0/0 -> :47879 [deny-others]',
-      ],
-      auto_guardrails: [
-        '检测到 firewall_allow_nodes 非空，已自动将 max_conns_per_ip 设为 0（防止误拦中转机）',
-      ],
-    },
+    }),
   },
   {
-    cmd: `lite-ctl route upsert --name "AI 服务走芝加哥落地" \\
-  --priority 15 --domain geosite:openai,geosite:claude \\
-  --outbound 芝加哥家宽 --backup 美国家宽 --dry-run --json`,
-    output: {
+    tool: 'upsert_route',
+    label: 'upsert_route (dry_run 预演分流规则)',
+    mutating: true,
+    buildArgs: (nodeUuid) => ({
+      name: 'dryrun-preview-ai-route',
+      priority: 15,
+      enabled: true,
+      node_uuids: nodeUuid ? [nodeUuid] : [],
+      domains: ['geosite:openai', 'geosite:anthropic'],
+      target_outbound_tag: 'direct',
+      failover_policy: 'none',
       dry_run: true,
-      planned_actions: [
-        "UPSERT route 'AI 服务走芝加哥落地' (priority=15, outbound=芝加哥家宽, failover=美国家宽)",
-        'VERIFY cross-core parity: all matched source inbounds run sing-box (PASS)',
-        'PUSH sing-box & xray compiled routing config to 3 bound nodes',
-      ],
-      auto_guardrails: [
-        '跨内核校验通过 · 无 Xray 入站拨号 AnyTLS/Hysteria2/TUIC 冲突',
-      ],
-    },
+    }),
   },
-] as const;
+  {
+    tool: 'list_servers',
+    label: 'list_servers (只读拉取节点列表)',
+    mutating: false,
+    buildArgs: () => ({}),
+  },
+  {
+    tool: 'list_inbounds',
+    label: 'list_inbounds (只读拉取入站列表)',
+    mutating: false,
+    buildArgs: () => ({}),
+  },
+  {
+    tool: 'list_active_alerts',
+    label: 'list_active_alerts (只读拉取告警与规则)',
+    mutating: false,
+    buildArgs: () => ({ limit: 20 }),
+  },
+  {
+    tool: 'get_billing_renewal_plan',
+    label: 'get_billing_renewal_plan (只读拉取本月续费计划)',
+    mutating: false,
+    buildArgs: () => ({ currency: 'CNY' }),
+  },
+];
 
 export function AiControlPage() {
   const [tab, setTab] = useState<AiTab>('tokens');
@@ -57,20 +89,67 @@ export function AiControlPage() {
   const [tokenName, setTokenName] = useState('');
   const [tokenScope, setTokenScope] = useState<CreateTokenRequest['scope']>('ai:read');
   const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
-  const [dryRunIdx, setDryRunIdx] = useState(0);
-  const [dryRunRunCount, setDryRunRunCount] = useState(0);
+
+  // Real MCP dry_run runner state
+  const [selectedTool, setSelectedTool] = useState<string>('upsert_inbound');
+  const [customArgsText, setCustomArgsText] = useState<string | null>(null);
+  const [mcpResult, setMcpResult] = useState<{
+    tool: string;
+    latencyMs: number;
+    executedAt: string;
+    response: McpJsonRpcResponse;
+  } | null>(null);
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [secretCopyErr, setSecretCopyErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
   const tokensQuery = useApiTokens();
   const auditQuery = useAuditLogs(actorFilter);
   const aiToolsQuery = useAiTools();
+  const serversQuery = useServers();
   const createTokenMutation = useCreateApiTokenMutation();
   const revokeTokenMutation = useRevokeApiTokenMutation();
+  const mcpCallMutation = useMcpToolCallMutation();
 
   const tokens = tokensQuery.data ?? [];
   const auditEntries = auditQuery.data?.items ?? [];
   const mcpTools = aiToolsQuery.data ?? [];
+  const firstServerUuid = serversQuery.data?.[0]?.uuid ?? '';
+
+  const activePreset = useMemo(
+    () => DRY_RUN_TOOLS.find((t) => t.tool === selectedTool) ?? DRY_RUN_TOOLS[0]!,
+    [selectedTool],
+  );
+
+  const defaultArgsText = useMemo(
+    () => JSON.stringify(activePreset.buildArgs(firstServerUuid), null, 2),
+    [activePreset, firstServerUuid],
+  );
+
+  const effectiveArgsText = customArgsText ?? defaultArgsText;
+
+  const handleCopy = async (text: string, key: string, label: string, inSecretModal = false) => {
+    const ok = await copyText(text);
+    if (ok) {
+      setErrorState(null);
+      setSecretCopyErr(null);
+      setNotice(`已复制 ${label} ✓`);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1600);
+    } else {
+      const msg = '浏览器阻止了剪贴板写入，请直接选中文本手动复制';
+      if (inSecretModal) {
+        setSecretCopyErr(msg);
+      } else {
+        setNotice(null);
+        setErrorState(new Error(msg));
+      }
+    }
+  };
 
   const handleCreateToken = async () => {
     if (!tokenName.trim()) return;
@@ -83,7 +162,58 @@ export function AiControlPage() {
       });
       setCreateOpen(false);
       setTokenName('');
+      setSecretCopyErr(null);
       setOneTimeSecret(res.token);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleRunRealMcpDryRun = async () => {
+    setErrorState(null);
+    setNotice(null);
+    let parsedArgs: Record<string, unknown>;
+    try {
+      const raw = JSON.parse(effectiveArgsText) as unknown;
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        setErrorState(new Error('MCP arguments 必须为合法 JSON 对象'));
+        return;
+      }
+      parsedArgs = { ...(raw as Record<string, unknown>) };
+    } catch {
+      setErrorState(new Error('参数 JSON 解析失败，请检查语法后重试'));
+      return;
+    }
+
+    // Safety guardrail: always enforce dry_run: true for mutating tools in the preview runner
+    if (activePreset.mutating) {
+      parsedArgs['dry_run'] = true;
+    }
+
+    const t0 = performance.now();
+    try {
+      const response = await mcpCallMutation.mutateAsync({
+        name: activePreset.tool,
+        arguments: parsedArgs,
+      });
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+      setMcpResult({
+        tool: activePreset.tool,
+        latencyMs,
+        executedAt: new Date().toISOString(),
+        response,
+      });
+      if (response.error) {
+        setErrorState(new Error(`MCP 返回错误 (${response.error.code}): ${response.error.message}`));
+      } else if (response.result?.isError) {
+        setNotice(
+          `已向真实 POST /api/v1/ai/mcp 执行 ${activePreset.tool}（${latencyMs} ms，服务端返回自解释校验详情）`,
+        );
+      } else {
+        setNotice(
+          `已向真实 POST /api/v1/ai/mcp 完成 ${activePreset.tool}${activePreset.mutating ? ' (dry_run: true 零落库)' : ''} 调用（${latencyMs} ms）`,
+        );
+      }
     } catch (err) {
       setErrorState(err);
     }
@@ -115,20 +245,27 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
     2,
   );
 
-  const activeDryRun = DRY_RUN_PRESETS[dryRunIdx % DRY_RUN_PRESETS.length]!;
-  const dryRunJsonText = JSON.stringify(
-    {
-      ...activeDryRun.output,
-      ...(dryRunRunCount > 0
-        ? {
-            simulated_at: new Date().toISOString(),
-            idempotency_key: `dryrun_${String(dryRunRunCount).padStart(3, '0')}`,
-          }
-        : {}),
-    },
-    null,
-    2,
-  );
+  const mcpRequestPreview = useMemo(() => {
+    let parsed: unknown = {};
+    try {
+      parsed = JSON.parse(effectiveArgsText) as unknown;
+    } catch {
+      parsed = effectiveArgsText;
+    }
+    return JSON.stringify(
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: activePreset.tool,
+          arguments: parsed,
+        },
+      },
+      null,
+      2,
+    );
+  }, [activePreset.tool, effectiveArgsText]);
 
   return (
     <section className="space-y-4 text-xs">
@@ -291,32 +428,103 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
         </div>
       )}
 
-      {/* TAB 2: Interactive Dry-Run Previewer + CLI & MCP Snippets */}
+      {/* TAB 2: Live MCP dry_run Runner + CLI & MCP Snippets */}
       {tab === 'cli_mcp' && (
         <div className="space-y-4">
-          {/* Interactive dry_run sandbox (1:1 Prototype L1660-1680) */}
           <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">
-                AI <code className="font-mono">dry_run</code> 预演与 CLI 调用演示
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setDryRunIdx((i) => i + 1);
-                  setDryRunRunCount((c) => c + 1);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-              >
-                模拟 dry_run 预演
-              </button>
+              <div>
+                <h3 className="text-sm font-semibold">
+                  真实 MCP <code className="font-mono">POST /api/v1/ai/mcp</code>{' '}
+                  <code className="font-mono">dry_run</code> 预演测试器
+                </h3>
+                <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                  直接调用主控真实 JSON-RPC <code className="font-mono">tools/call</code> 接口；写操作强制注入{' '}
+                  <code className="font-mono">dry_run: true</code>（零落库、零推送，同步记录审计日志）
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedTool}
+                  onChange={(e) => {
+                    setSelectedTool(e.target.value);
+                    setCustomArgsText(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-mono"
+                >
+                  {DRY_RUN_TOOLS.map((item) => (
+                    <option key={item.tool} value={item.tool}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={mcpCallMutation.isPending}
+                  onClick={() => void handleRunRealMcpDryRun()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition disabled:opacity-50"
+                >
+                  {mcpCallMutation.isPending ? '正在调用后端 MCP...' : '运行真实 dry_run 预演'}
+                </button>
+              </div>
             </div>
-            <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
-              {activeDryRun.cmd}
-            </pre>
-            <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
-              {dryRunJsonText}
-            </pre>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                  <span>
+                    工具参数 <code className="font-mono">arguments</code> (可编辑 JSON)
+                  </span>
+                  {customArgsText !== null && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomArgsText(null)}
+                      className="text-[var(--primary)] hover:underline"
+                    >
+                      重置默认参数
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={10}
+                  value={effectiveArgsText}
+                  onChange={(e) => setCustomArgsText(e.target.value)}
+                  spellCheck={false}
+                  className="w-full p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed"
+                />
+                <details className="text-[11px] text-[var(--muted-foreground)]">
+                  <summary className="cursor-pointer hover:text-[var(--foreground)]">
+                    查看完整 JSON-RPC 2.0 请求体
+                  </summary>
+                  <pre className="mt-1.5 p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+                    {mcpRequestPreview}
+                  </pre>
+                </details>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                  <span>后端真实返回（POST /api/v1/ai/mcp）</span>
+                  {mcpResult && (
+                    <span className="tabular-nums">
+                      {mcpResult.tool} · {mcpResult.latencyMs} ms ·{' '}
+                      {formatDateTime(mcpResult.executedAt).slice(11, 19)}
+                    </span>
+                  )}
+                </div>
+                <pre className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-auto max-h-[260px] font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+                  {mcpCallMutation.isPending
+                    ? '// 正在向 POST /api/v1/ai/mcp 发送真实 JSON-RPC tools/call 请求...'
+                    : mcpResult
+                      ? JSON.stringify(
+                          mcpResult.response.result?.structuredContent ?? mcpResult.response,
+                          null,
+                          2,
+                        )
+                      : '// 点击右上角「运行真实 dry_run 预演」查看后端实时校验与规划结果'}
+                </pre>
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -325,12 +533,10 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                 <h3 className="text-sm font-semibold">专用 CLI (lite-ctl --json)</h3>
                 <button
                   type="button"
-                  onClick={() =>
-                    void copyToClipboard(cliSnippet).then(() => setNotice('已复制 CLI 示例'))
-                  }
+                  onClick={() => void handleCopy(cliSnippet, 'cli', 'CLI 示例')}
                   className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
                 >
-                  复制
+                  {copiedKey === 'cli' ? '已复制 ✓' : '复制'}
                 </button>
               </div>
               <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
@@ -343,12 +549,10 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                 <h3 className="text-sm font-semibold">MCP Server (Streamable HTTP / SSE)</h3>
                 <button
                   type="button"
-                  onClick={() =>
-                    void copyToClipboard(mcpSnippet).then(() => setNotice('已复制 MCP 配置'))
-                  }
+                  onClick={() => void handleCopy(mcpSnippet, 'mcp', 'MCP 配置')}
                   className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
                 >
-                  复制 JSON
+                  {copiedKey === 'mcp' ? '已复制 ✓' : '复制 JSON'}
                 </button>
               </div>
               <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
@@ -542,16 +746,19 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
           <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--border)] font-mono break-all select-all text-[var(--code-foreground)]">
             {oneTimeSecret}
           </div>
+          {secretCopyErr && (
+            <div className="text-[11px] text-[var(--error)]">{secretCopyErr}</div>
+          )}
           <button
             type="button"
             onClick={() => {
               if (oneTimeSecret) {
-                void copyToClipboard(oneTimeSecret).then(() => setNotice('已复制明文 Token'));
+                void handleCopy(oneTimeSecret, 'secret', '明文 Token', true);
               }
             }}
             className="w-full py-2 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium"
           >
-            一键复制 Token
+            {copiedKey === 'secret' ? '已复制 ✓' : '一键复制 Token'}
           </button>
         </div>
       </Modal>

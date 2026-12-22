@@ -511,15 +511,78 @@ export interface AiToolDefinition {
   mutating: boolean;
 }
 
+export interface McpJsonRpcResponse {
+  jsonrpc: string;
+  id?: number | string | null;
+  result?: {
+    content?: Array<{ type: string; text: string }>;
+    structuredContent?: unknown;
+    isError?: boolean;
+  };
+  error?: {
+    code: number;
+    message: string;
+    data?: unknown;
+  };
+}
+
+export interface ProtectionLogSource {
+  id: string;
+  parser: 'caddy_json' | 'nginx_combined' | 'nginx_json' | 'sshd';
+  path: string;
+  deploy_mode: 'direct' | 'proxy';
+}
+
+export interface ProtectionPolicy {
+  id: string;
+  name?: string;
+  mode: 'observe' | 'enforce';
+  protocol: 'tcp' | 'udp';
+  port: number;
+  syn_rate?: number;
+  syn_burst?: number;
+  conn_limit?: number;
+  log_source_id?: string;
+  request_threshold?: number;
+  request_window_sec?: number;
+  paths?: string[];
+  path_status?: number[];
+  path_threshold?: number;
+  path_window_sec?: number;
+  ban_duration_sec?: number;
+  group_id?: string;
+}
+
 export interface ProtectionNodeConfig {
   node_uuid: string;
   revision: number;
   enabled: boolean;
   runtime_enabled: boolean;
   whitelist: string[];
-  policies: Array<Record<string, unknown>>;
-  log_sources: Array<Record<string, unknown>>;
+  policies: ProtectionPolicy[];
+  log_sources: ProtectionLogSource[];
   updated_at?: string;
+}
+
+export interface ProtectionBan {
+  id: string;
+  node_uuid: string;
+  group_id?: string | null;
+  ip: string;
+  reason_type: 'local' | 'shared' | 'manual' | string;
+  detail: string;
+  expires_at: string;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface ProtectionGroup {
+  id: string;
+  name: string;
+  revision: number;
+  members: string[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface FirewallNodePolicy {

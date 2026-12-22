@@ -1051,6 +1051,7 @@ func (s *Service) ApplyDeploymentProfile(ctx context.Context, uuid string) (*Dep
 
 	payload := wsproto.AgentConfigApplyPayload{
 		Revision:          prof.Revision,
+		IntervalMode:      s.CurrentIntervalMode(),
 		ReportIntervalSec: prof.Config.ReportIntervalSec,
 		MemIncludeCache:   prof.Config.MemIncludeCache,
 		EnableGPU:         prof.Config.EnableGPU,

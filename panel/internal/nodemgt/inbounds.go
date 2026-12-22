@@ -48,6 +48,9 @@ type Inbound struct {
 	MaxConnsPerIP      int              `json:"max_conns_per_ip"`
 	Settings           InboundSettings  `json:"settings"`
 	VirtualInbounds    []VirtualInbound `json:"virtual_inbounds"`
+	AccountsCount      int              `json:"accounts_count,omitempty"`
+	HasSSServerKey     bool             `json:"has_ss_server_key,omitempty"`
+	RealityPublicKey   string           `json:"reality_public_key,omitempty"`
 	CreatedAt          string           `json:"created_at"`
 	UpdatedAt          string           `json:"updated_at"`
 }
@@ -74,7 +77,8 @@ type InboundInput struct {
 	FirewallAllowNodes []string        `json:"firewall_allow_nodes,omitempty"`
 	MaxConnsPerIP      *int            `json:"max_conns_per_ip,omitempty"`
 	Settings           InboundSettings `json:"settings"`
-	Accounts           []StaticAccount `json:"accounts,omitempty"` // optional static accounts for http/socks
+	SSServerKey        string          `json:"ss_server_key,omitempty"` // optional custom SS-2022 server key (base64 16B/32B)
+	Accounts           []StaticAccount `json:"accounts,omitempty"`      // optional static accounts for http/socks (nil preserves existing on edit)
 	DryRun             bool            `json:"dry_run,omitempty"`
 }
 
@@ -120,7 +124,7 @@ func (s *Service) ListInbounds(ctx context.Context, nodeUUID, protocol string) (
 	q := `
 		SELECT id, node_uuid, name, enabled, sort_index, protocol, core, listen, stack, port,
 		       transport, security, cert_id, flow, share_strategy, public_host, public_port,
-		       firewall_allow, firewall_allow_nodes_json, max_conns_per_ip, settings_json, created_at, updated_at
+		       firewall_allow, firewall_allow_nodes_json, max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
 		FROM inbounds`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -135,7 +139,7 @@ func (s *Service) ListInbounds(ctx context.Context, nodeUUID, protocol string) (
 
 	out := make([]Inbound, 0)
 	for rows.Next() {
-		inb, err := scanInboundRow(rows)
+		inb, err := s.scanInboundRow(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -159,10 +163,10 @@ func (s *Service) GetInbound(ctx context.Context, id string) (*Inbound, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, node_uuid, name, enabled, sort_index, protocol, core, listen, stack, port,
 		       transport, security, cert_id, flow, share_strategy, public_host, public_port,
-		       firewall_allow, firewall_allow_nodes_json, max_conns_per_ip, settings_json, created_at, updated_at
+		       firewall_allow, firewall_allow_nodes_json, max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
 		FROM inbounds WHERE id = ?
 	`, id)
-	inb, err := scanInboundRow(row)
+	inb, err := s.scanInboundRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, apierr.NotFound(apierr.CodeNotFound, "inbound not found")
@@ -181,16 +185,16 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanInboundRow(sc rowScanner) (Inbound, error) {
+func (s *Service) scanInboundRow(sc rowScanner) (Inbound, error) {
 	var inb Inbound
 	var enabledInt, fwAllowInt int
 	var certID sql.NullString
-	var fwNodesJSON, settingsJSON string
+	var fwNodesJSON, settingsJSON, secretsEnc string
 	err := sc.Scan(
 		&inb.ID, &inb.NodeUUID, &inb.Name, &enabledInt, &inb.SortIndex, &inb.Protocol, &inb.Core,
 		&inb.Listen, &inb.Stack, &inb.Port, &inb.Transport, &inb.Security, &certID, &inb.Flow,
 		&inb.ShareStrategy, &inb.PublicHost, &inb.PublicPort,
-		&fwAllowInt, &fwNodesJSON, &inb.MaxConnsPerIP, &settingsJSON, &inb.CreatedAt, &inb.UpdatedAt,
+		&fwAllowInt, &fwNodesJSON, &inb.MaxConnsPerIP, &settingsJSON, &secretsEnc, &inb.CreatedAt, &inb.UpdatedAt,
 	)
 	if err != nil {
 		return Inbound{}, err
@@ -205,6 +209,13 @@ func scanInboundRow(sc rowScanner) (Inbound, error) {
 		inb.FirewallAllowNodes = []string{}
 	}
 	_ = json.Unmarshal([]byte(settingsJSON), &inb.Settings)
+	inb.RealityPublicKey = inb.Settings.RealityPublicKey
+	if secretsEnc != "" {
+		if sec, derr := s.decryptInboundSecrets(inb.ID, secretsEnc); derr == nil {
+			inb.AccountsCount = len(sec.Accounts)
+			inb.HasSSServerKey = sec.SSServerKey != ""
+		}
+	}
 	inb.VirtualInbounds = []VirtualInbound{}
 	return inb, nil
 }
@@ -272,7 +283,7 @@ func (s *Service) CreateInbound(ctx context.Context, in InboundInput) (*Inbound,
 	}
 
 	// Generate protocol-level secrets (REALITY X25519 + shortId, SS-2022 server key, HTTP/SOCKS static accounts).
-	sec, err := s.ensureInboundSecrets(in.Protocol, in.Security, &in.Settings, in.Accounts, InboundSecrets{}, "")
+	sec, err := s.ensureInboundSecrets(in.Protocol, in.Security, &in.Settings, in.SSServerKey, in.Accounts, InboundSecrets{}, "", false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -465,7 +476,7 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 	var existingSecEnc string
 	_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM inbounds WHERE id = ?`, id).Scan(&existingSecEnc)
 	existingSec, _ := s.decryptInboundSecrets(id, existingSecEnc)
-	sec, err := s.ensureInboundSecrets(in.Protocol, in.Security, &in.Settings, in.Accounts, existingSec, existing.Settings.SSMethod)
+	sec, err := s.ensureInboundSecrets(in.Protocol, in.Security, &in.Settings, in.SSServerKey, in.Accounts, existingSec, existing.Settings.SSMethod, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -487,7 +498,13 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 	}
 	nowStr := db.FormatUTC(s.now())
 
-	_, err = s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin update inbound tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
 		UPDATE inbounds
 		SET node_uuid = ?, name = ?, enabled = ?, sort_index = ?, protocol = ?, core = ?,
 		    listen = ?, stack = ?, port = ?, transport = ?, security = ?, cert_id = ?, flow = ?,
@@ -502,6 +519,17 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 		string(settingsJSON), secretsEnc, nowStr, id)
 	if err != nil {
 		return nil, nil, fmt.Errorf("update inbound: %w", err)
+	}
+
+	// Regenerate all user_inbound_credentials in the same DB transaction when SS-2022 key length changes (16B <-> 32B or legacy <-> SS-2022).
+	if in.Protocol == "shadowsocks" && ss2022KeyByteLen(existing.Settings.SSMethod) != ss2022KeyByteLen(in.Settings.SSMethod) {
+		if err := s.regenerateInboundUserCredentialsTx(ctx, tx, id, in.Protocol, in.Settings.SSMethod, nowStr); err != nil {
+			return nil, nil, fmt.Errorf("regenerate shadowsocks user credentials: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, fmt.Errorf("commit update inbound tx: %w", err)
 	}
 
 	updated, err := s.GetInbound(ctx, id)
@@ -799,7 +827,61 @@ func (s *Service) DeleteVirtualInbound(ctx context.Context, inboundID string, vi
 	return nil
 }
 
-func (s *Service) ensureInboundSecrets(protocol, security string, st *InboundSettings, accounts []StaticAccount, existing InboundSecrets, prevSSMethod string) (InboundSecrets, error) {
+func (s *Service) regenerateInboundUserCredentialsTx(ctx context.Context, tx *sql.Tx, inboundID, protocol, ssMethod, nowStr string) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, user_id, virtual_inbound_id
+		FROM user_inbound_credentials
+		WHERE inbound_id = ?
+	`, inboundID)
+	if err != nil {
+		return err
+	}
+	type credRow struct {
+		id     int64
+		userID string
+		vidPtr *int64
+	}
+	var creds []credRow
+	for rows.Next() {
+		var r credRow
+		var vid sql.NullInt64
+		if err := rows.Scan(&r.id, &r.userID, &vid); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if vid.Valid {
+			v := vid.Int64
+			r.vidPtr = &v
+		}
+		creds = append(creds, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	for _, c := range creds {
+		uidVal, newSecret, err := generateRandomCredentialForProtocol(protocol, ssMethod)
+		if err != nil {
+			return err
+		}
+		enc, err := s.keys.Encrypt(crypto.PurposeUserCreds, []byte(newSecret), userCredAAD(c.userID, inboundID, c.vidPtr))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE user_inbound_credentials
+			SET uuid = ?, secret_enc = ?, rotated_at = ?
+			WHERE id = ?
+		`, uidVal, enc, nowStr, c.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) ensureInboundSecrets(protocol, security string, st *InboundSettings, ssServerKeyInput string, accounts []StaticAccount, existing InboundSecrets, prevSSMethod string, isUpdate bool) (InboundSecrets, error) {
 	sec := existing
 
 	// REALITY X25519 keypair + shortId auto-gen
@@ -821,9 +903,15 @@ func (s *Service) ensureInboundSecrets(protocol, security string, st *InboundSet
 		}
 	}
 
-	// Shadowsocks-2022 server key auto-gen & cipher 128<->256 regeneration
+	// Shadowsocks-2022 server key: custom validated key, or auto-gen & cipher 128<->256 regeneration
 	if protocol == "shadowsocks" && strings.HasPrefix(st.SSMethod, "2022-blake3-") {
-		if sec.SSServerKey == "" || (prevSSMethod != "" && prevSSMethod != st.SSMethod) {
+		if strings.TrimSpace(ssServerKeyInput) != "" {
+			validated, err := validateSSServerKey(st.SSMethod, ssServerKeyInput)
+			if err != nil {
+				return sec, err
+			}
+			sec.SSServerKey = validated
+		} else if sec.SSServerKey == "" || ss2022KeyByteLen(prevSSMethod) != ss2022KeyByteLen(st.SSMethod) {
 			k, err := crypto.RandomSS2022Key(st.SSMethod)
 			if err != nil {
 				return sec, err
@@ -832,9 +920,12 @@ func (s *Service) ensureInboundSecrets(protocol, security string, st *InboundSet
 		}
 	}
 
-	// HTTP / SOCKS static accounts auto-gen (8-char user / 12-char pass)
+	// HTTP / SOCKS static accounts:
+	// - On Update, if accounts == nil (omitted), PRESERVE existing stored accounts unchanged.
+	// - If accounts != nil, replace with validated cleaned accounts.
+	// - On Create with no accounts supplied, auto-generate 1 default account (8-char user / 12-char pass).
 	if protocol == "http" || protocol == "socks" {
-		if len(accounts) > 0 {
+		if accounts != nil {
 			cleaned := make([]StaticAccount, 0, len(accounts))
 			for _, a := range accounts {
 				u := strings.TrimSpace(a.User)
@@ -856,7 +947,7 @@ func (s *Service) ensureInboundSecrets(protocol, security string, st *InboundSet
 				cleaned = append(cleaned, StaticAccount{User: u, Pass: p})
 			}
 			sec.Accounts = cleaned
-		} else if len(sec.Accounts) == 0 {
+		} else if !isUpdate && len(sec.Accounts) == 0 {
 			u, err := crypto.RandomBase62(8)
 			if err != nil {
 				return sec, err

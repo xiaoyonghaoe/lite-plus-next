@@ -916,6 +916,69 @@ func (s *Service) pushCertApplyToNode(ctx context.Context, nodeUUID, certID, dom
 	})
 }
 
+// PushNodeCerts replays all issued/bound root & node-local ACME certificates to nodeUUID upon reconnect.
+// Dispatches asynchronously via PriorityQueue (RequestID == "") prior to PushNodeSnapshot so cert files
+// are present on Agent before proxy.config.apply reloads cores.
+func (s *Service) PushNodeCerts(ctx context.Context, nodeUUID string) error {
+	if s.hub == nil || !s.isNodeOnline(nodeUUID) {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, mode, domain, share_domain, cert_pem, key_pem_enc, fingerprint_sha256, expires_at
+		FROM certs
+		WHERE node_uuid = ? AND status = 'issued' AND cert_pem != '' AND mode IN ('root', 'acme')
+		ORDER BY created_at ASC
+	`, nodeUUID)
+	if err != nil {
+		return fmt.Errorf("query node certs for reconnect: %w", err)
+	}
+	type certRow struct {
+		id, mode, domain, shareDomain, certPEM, keyEnc, fp, expStr string
+	}
+	var list []certRow
+	for rows.Next() {
+		var r certRow
+		var exp sql.NullString
+		if rows.Scan(&r.id, &r.mode, &r.domain, &r.shareDomain, &r.certPEM, &r.keyEnc, &r.fp, &exp) == nil {
+			r.expStr = exp.String
+			list = append(list, r)
+		}
+	}
+	_ = rows.Close()
+
+	for _, r := range list {
+		keyPEM := ""
+		if r.mode == "root" && r.keyEnc != "" {
+			plain, err := s.keys.Decrypt(crypto.PurposeCertPrivKey, r.keyEnc, certKeyAAD(r.id))
+			if err != nil {
+				continue
+			}
+			keyPEM = string(plain)
+		}
+		dom := r.shareDomain
+		if dom == "" {
+			dom = r.domain
+		}
+		var expUnix int64
+		if t, err := db.ParseUTC(r.expStr); err == nil {
+			expUnix = t.Unix()
+		}
+		frame, err := wsproto.NewFrame(wsproto.TypeProxyCertApply, "", 0, wsproto.ProxyCertApplyPayload{
+			CertID:    r.id,
+			Domain:    dom,
+			CertPEM:   r.certPEM,
+			KeyPEM:    keyPEM,
+			SHA256:    r.fp,
+			ExpiresAt: expUnix,
+		})
+		if err != nil {
+			continue
+		}
+		_ = s.hub.SendFrame(nodeUUID, frame)
+	}
+	return nil
+}
+
 // DeleteCert enforces delete protection (returns 409 CERT_IN_USE if referenced by any inbound, decoy, or child node cert).
 func (s *Service) DeleteCert(ctx context.Context, id string) error {
 	if _, err := s.GetCert(ctx, id); err != nil {

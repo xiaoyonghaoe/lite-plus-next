@@ -42,6 +42,7 @@ type AgentRuntime struct {
 	Ledger               *probe.TrafficLedger
 	Logger               *slog.Logger
 	DisablePublicIPProbe bool
+	metricsWake          chan struct{}
 }
 
 // NewAgentRuntime constructs and wires all Agent subsystems and RPC handlers.
@@ -89,10 +90,10 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 		}
 		_ = proxyMgr.ReloadLastGood(context.Background())
 		_ = client.SendEvent(wsproto.EventCertReloaded, "certificate reloaded", map[string]any{
-			"cert_id":    meta.CertID,
-			"sha256":     meta.SHA256,
-			"issuer":     meta.Issuer,
-			"expires_at": meta.ExpiresAt,
+			"cert_id":            meta.CertID,
+			"fingerprint_sha256": meta.SHA256,
+			"issuer":             meta.Issuer,
+			"expires_at":         meta.ExpiresAtRFC3339(),
 		})
 	})
 
@@ -148,16 +149,17 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 	})
 
 	rt := &AgentRuntime{
-		Layout:     layout,
-		Client:     client,
-		Decoy:      decoyMgr,
-		Proxy:      proxyMgr,
-		Firewall:   fwMgr,
-		Protection: protMgr,
-		LogWatcher: logWatcher,
-		Collector:  collector,
-		Ledger:     ledger,
-		Logger:     cfg.Logger,
+		Layout:      layout,
+		Client:      client,
+		Decoy:       decoyMgr,
+		Proxy:       proxyMgr,
+		Firewall:    fwMgr,
+		Protection:  protMgr,
+		LogWatcher:  logWatcher,
+		Collector:   collector,
+		Ledger:      ledger,
+		Logger:      cfg.Logger,
+		metricsWake: make(chan struct{}, 1),
 	}
 	rt.registerHandlers()
 	return rt, nil
@@ -437,17 +439,48 @@ func (a *AgentRuntime) registerHandlers() {
 		if err := f.DecodePayload(&p); err != nil {
 			return nil, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid agent.config.apply payload")
 		}
-		a.Collector.ApplyAgentConfig(p)
-		if p.TrafficResetDay > 0 || p.TrafficResetTime != "" || p.TrafficResetTZ != "" {
-			a.Ledger.UpdateSchedule(probe.ResetSchedule{
-				ResetDay:  p.TrafficResetDay,
-				ResetTime: p.TrafficResetTime,
-				Timezone:  p.TrafficResetTZ,
-			})
+		isIntervalModeOnly := p.IntervalMode != "" &&
+			p.Revision == 0 &&
+			p.ReportIntervalSec == 0 &&
+			!p.MemIncludeCache &&
+			!p.EnableGPU &&
+			len(p.NICAllowlist) == 0 &&
+			len(p.NICDenylist) == 0 &&
+			len(p.MountAllowlist) == 0 &&
+			p.TrafficResetDay == 0 &&
+			p.TrafficResetTime == "" &&
+			p.TrafficResetTZ == ""
+		if isIntervalModeOnly {
+			a.Collector.SetIntervalMode(p.IntervalMode)
+		} else {
+			a.Collector.ApplyAgentConfig(p)
+			if p.IntervalMode != "" {
+				a.Collector.SetIntervalMode(p.IntervalMode)
+			}
+			if p.TrafficResetDay > 0 || p.TrafficResetTime != "" || p.TrafficResetTZ != "" {
+				a.Ledger.UpdateSchedule(probe.ResetSchedule{
+					ResetDay:  p.TrafficResetDay,
+					ResetTime: p.TrafficResetTime,
+					Timezone:  p.TrafficResetTZ,
+				})
+			}
+		}
+		if p.IntervalMode != "" || p.ReportIntervalSec > 0 {
+			a.wakeMetricsLoop()
 		}
 		rep, err := wsproto.NewReply(f.Type, f.RequestID, 0, wsproto.GenericAckResponse{OK: true, Detail: "agent config applied"})
 		return &rep, err
 	})
+}
+
+func (a *AgentRuntime) wakeMetricsLoop() {
+	if a.metricsWake == nil {
+		return
+	}
+	select {
+	case a.metricsWake <- struct{}{}:
+	default:
+	}
 }
 
 // StartBackgroundLoops starts all periodic collectors, expiry kicks, cert watch,
@@ -519,6 +552,17 @@ func (a *AgentRuntime) StartBackgroundLoops(ctx context.Context) {
 			case <-ctx.Done():
 				timer.Stop()
 				return
+			case <-a.metricsWake:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				if a.Client.IsConnected() && a.Collector.IntervalMode() == wsproto.IntervalModeFast {
+					metrics := a.Collector.Collect(ctx)
+					_ = a.Client.Enqueue(wsproto.TypeMetricsSystem, metrics)
+				}
 			case <-timer.C:
 				if a.Client.IsConnected() {
 					metrics := a.Collector.Collect(ctx)

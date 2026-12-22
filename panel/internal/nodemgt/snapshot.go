@@ -375,12 +375,11 @@ func (s *Service) PushNodeSnapshot(ctx context.Context, nodeUUID string) error {
 	if err != nil {
 		return err
 	}
-	reqID, _ := crypto.NewUUIDv4()
-	frame, err := wsproto.NewFrame(wsproto.TypeProxyConfigApply, reqID, 0, payload)
+	frame, err := wsproto.NewFrame(wsproto.TypeProxyConfigApply, "", 0, payload)
 	if err != nil {
 		return err
 	}
-	// Send asynchronously via PriorityQueue (full-state snapshots coalesce automatically).
+	// Send asynchronously via PriorityQueue (RequestID == "" enables snapshot coalescing).
 	_ = s.hub.SendFrame(nodeUUID, frame)
 	_ = time.Now()
 	return nil

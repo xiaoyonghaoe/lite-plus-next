@@ -376,10 +376,7 @@ type protectionApplyWire struct {
 	LogSources     []ProtectionLogSource  `json:"log_sources,omitempty"`
 }
 
-func (s *Service) pushProtectionApply(ctx context.Context, cfg *ProtectionNodeConfig) {
-	if s.hub == nil || !s.isNodeConnected(cfg.NodeUUID) {
-		return
-	}
+func buildProtectionApplyWire(cfg *ProtectionNodeConfig) protectionApplyWire {
 	specs := make([]protectionPolicyWire, 0, len(cfg.Policies))
 	for _, p := range cfg.Policies {
 		specs = append(specs, protectionPolicyWire{
@@ -403,14 +400,21 @@ func (s *Service) pushProtectionApply(ctx context.Context, cfg *ProtectionNodeCo
 			PathWindowSec:    p.PathWindowSec,
 		})
 	}
-	_, _ = s.hub.CallRPC(ctx, cfg.NodeUUID, wsproto.TypeProtectionApply, protectionApplyWire{
+	return protectionApplyWire{
 		Revision:       cfg.Revision,
 		Enabled:        cfg.Enabled,
 		RuntimeEnabled: cfg.RuntimeEnabled,
 		WhitelistCIDRs: cfg.Whitelist,
 		Policies:       specs,
 		LogSources:     cfg.LogSources,
-	})
+	}
+}
+
+func (s *Service) pushProtectionApply(ctx context.Context, cfg *ProtectionNodeConfig) {
+	if s.hub == nil || !s.isNodeConnected(cfg.NodeUUID) {
+		return
+	}
+	_, _ = s.hub.CallRPC(ctx, cfg.NodeUUID, wsproto.TypeProtectionApply, buildProtectionApplyWire(cfg))
 }
 
 // CreateProtectionBan records a ban (respecting whitelist, permanent <0 duration, and 50-ban retention cap).
@@ -710,6 +714,9 @@ func (s *Service) LeaveProtectionGroup(ctx context.Context, groupID, nodeUUID st
 			Revision: rev,
 			Bans:     []wsproto.ProtectionBanPayload{},
 		}))
+		s.clearPendingGroupLeave(ctx, nodeUUID, groupID)
+	} else {
+		s.recordPendingGroupLeave(ctx, nodeUUID, groupID, rev)
 	}
 	return nil
 }

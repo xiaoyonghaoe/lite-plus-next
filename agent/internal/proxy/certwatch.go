@@ -31,6 +31,14 @@ type CertMeta struct {
 	DNSNames  []string
 }
 
+// ExpiresAtRFC3339 formats ExpiresAt as a canonical UTC RFC3339 timestamp string.
+func (m CertMeta) ExpiresAtRFC3339() string {
+	if m.ExpiresAt <= 0 {
+		return ""
+	}
+	return time.Unix(m.ExpiresAt, 0).UTC().Format(time.RFC3339)
+}
+
 // CertReloadHook is invoked whenever a managed or watched local certificate changes.
 type CertReloadHook func(meta CertMeta, certPEM, keyPEM []byte)
 

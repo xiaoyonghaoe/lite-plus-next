@@ -110,11 +110,13 @@ func (q *PriorityQueue) PushWithPriority(f Frame, prio Priority) error {
 		}
 	}
 
-	// 2. Coalescable full-state snapshots replace older unsent frames of the same type.
-	if IsCoalescableSnapshot(f.Type) {
+	// 2. Coalescable full-state snapshots replace older unsent frames of the same type
+	// ONLY for fire-and-forget async pushes (RequestID == ""). Never overwrite a pending
+	// synchronous CallRPC frame (RequestID != "") that has a waiting caller.
+	if IsCoalescableSnapshot(f.Type) && f.RequestID == "" {
 		list := q.queues[prio]
 		for i := range list {
-			if list[i].Type == f.Type {
+			if list[i].Type == f.Type && list[i].RequestID == "" {
 				list[i] = f
 				q.signalLocked()
 				return nil

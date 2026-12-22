@@ -24,6 +24,7 @@ const (
 	pingInterval   = 15 * time.Second
 	offlineGrace   = 15 * time.Second
 	defaultRPCTime = 15 * time.Second
+	maxWSReadLimit = 8 * 1024 * 1024 // 8 MiB matching Agent wsclient.Client
 )
 
 // FrameHandler handles an incoming frame from an authenticated Agent connection.
@@ -33,14 +34,22 @@ type FrameHandler func(ctx context.Context, nodeUUID string, frame wsproto.Frame
 type NodeStateHook func(ctx context.Context, nodeUUID string, online bool)
 
 type agentConn struct {
-	nodeUUID string
-	ws       *websocket.Conn
-	queue    *wsproto.PriorityQueue
-	seq      atomic.Uint64
-	cancel   context.CancelFunc
+	nodeUUID  string
+	ws        *websocket.Conn
+	queue     *wsproto.PriorityQueue
+	seq       atomic.Uint64
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closeOnce sync.Once
 
 	pendingMu sync.Mutex
 	pending   map[string]chan wsproto.Frame
+}
+
+func (ac *agentConn) markClosed() {
+	ac.closeOnce.Do(func() {
+		close(ac.done)
+	})
 }
 
 // Hub manages multiplexed WSS connections from VPS Agents at /api/agent/ws.
@@ -157,6 +166,8 @@ func (h *Hub) CallRPC(ctx context.Context, nodeUUID, frameType string, payload a
 			return resp, resp.Error
 		}
 		return resp, nil
+	case <-ac.done:
+		return wsproto.Frame{}, apierr.New(http.StatusServiceUnavailable, apierr.CodeAgentOffline, "target agent disconnected")
 	case <-ctx.Done():
 		return wsproto.Frame{}, apierr.New(http.StatusGatewayTimeout, apierr.CodeAgentRPCTimeout, "agent RPC timed out")
 	}
@@ -183,6 +194,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logger.Warn("agent websocket accept failed", "node_uuid", nodeUUID, "err", err)
 		return
 	}
+	conn.SetReadLimit(maxWSReadLimit)
 
 	ctx, cancel := context.WithCancel(r.Context())
 	ac := &agentConn{
@@ -190,14 +202,24 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ws:       conn,
 		queue:    wsproto.NewPriorityQueue(256),
 		cancel:   cancel,
+		done:     make(chan struct{}),
 		pending:  make(map[string]chan wsproto.Frame),
 	}
 
-	h.registerConn(nodeUUID, ac)
+	hooks := h.registerConn(nodeUUID, ac)
 	defer h.unregisterConn(nodeUUID, ac)
 
+	// Start writeLoop and pingLoop BEFORE invoking OnNodeState(online=true) hooks asynchronously
+	// so reconnect hooks performing SendFrame or CallRPC never deadlock waiting on readLoop/writeLoop.
 	go h.writeLoop(ctx, ac)
 	go h.pingLoop(ctx, ac)
+	if len(hooks) > 0 {
+		go func(hookList []NodeStateHook) {
+			for _, fn := range hookList {
+				fn(ctx, nodeUUID, true)
+			}
+		}(hooks)
+	}
 	h.readLoop(ctx, ac)
 }
 
@@ -256,13 +278,14 @@ func (h *Hub) authenticateAgent(ctx context.Context, rawToken string) (string, e
 	return uuid, nil
 }
 
-func (h *Hub) registerConn(nodeUUID string, ac *agentConn) {
+func (h *Hub) registerConn(nodeUUID string, ac *agentConn) []NodeStateHook {
 	h.mu.Lock()
 	if timer, ok := h.grace[nodeUUID]; ok {
 		timer.Stop()
 		delete(h.grace, nodeUUID)
 	}
 	if old, exists := h.conns[nodeUUID]; exists {
+		old.markClosed()
 		old.cancel()
 		old.queue.Close()
 		_ = old.ws.Close(websocket.StatusGoingAway, "superseded by newer connection")
@@ -273,12 +296,11 @@ func (h *Hub) registerConn(nodeUUID string, ac *agentConn) {
 
 	nowStr := db.FormatUTC(db.NowUTC())
 	_, _ = h.db.Exec(`UPDATE servers SET online = 1, last_seen_at = ?, updated_at = ? WHERE uuid = ?`, nowStr, nowStr, nodeUUID)
-	for _, fn := range hooks {
-		fn(context.Background(), nodeUUID, true)
-	}
+	return hooks
 }
 
 func (h *Hub) unregisterConn(nodeUUID string, ac *agentConn) {
+	ac.markClosed()
 	ac.cancel()
 	ac.queue.Close()
 	_ = ac.ws.Close(websocket.StatusNormalClosure, "closing")

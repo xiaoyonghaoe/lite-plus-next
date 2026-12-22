@@ -519,6 +519,146 @@ func TestCertCSRApplyAndLocalFileHotWatch(t *testing.T) {
 	}
 }
 
+func TestCompilerFixesDestOverridePaddingLegacySSAndRealitySNI(t *testing.T) {
+	payload := wsproto.ProxyConfigApplyPayload{
+		Revision:  10,
+		DialStack: "dual",
+		Inbounds: []wsproto.ProxyInboundSpec{
+			{
+				ID: "x-vless-slice", Tag: "x-vless-slice", Core: "xray", Protocol: "vless", Listen: "0.0.0.0", Stack: "ipv4", Port: 21001,
+				Transport: "tcp", Security: "none",
+				Settings: map[string]any{
+					"sniffing":      true,
+					"dest_override": []any{"http", "tls"},
+					"route_only":    false,
+				},
+				Credentials: []wsproto.ExplicitCredential{{UserID: "u1", AuthUser: "u1", UUID: "11111111-1111-4111-8111-111111111111"}},
+			},
+			{
+				ID: "x-vless-csv", Tag: "x-vless-csv", Core: "xray", Protocol: "vless", Listen: "0.0.0.0", Stack: "ipv4", Port: 21002,
+				Transport: "tcp", Security: "none",
+				Settings: map[string]any{
+					"sniffing":      true,
+					"dest_override": "http,fakedns",
+				},
+				Credentials: []wsproto.ExplicitCredential{{UserID: "u1", AuthUser: "u1", UUID: "22222222-2222-4222-8222-222222222222"}},
+			},
+			{
+				ID: "x-ss-legacy", Tag: "x-ss-legacy", Core: "xray", Protocol: "shadowsocks", Listen: "0.0.0.0", Stack: "ipv4", Port: 21003,
+				Settings: map[string]any{
+					"method":     "aes-256-gcm",
+					"ss_network": "tcp,udp",
+				},
+				Credentials: []wsproto.ExplicitCredential{
+					{UserID: "u1", AuthUser: "u1", Password: "legacy-user-pass-1"},
+					{UserID: "u2", AuthUser: "u2", Password: "legacy-user-pass-2"},
+				},
+			},
+			{
+				ID: "sb-anytls-str", Tag: "sb-anytls-str", Core: "sing-box", Protocol: "anytls", Listen: "0.0.0.0", Stack: "ipv4", Port: 21004,
+				Transport: "tcp", Security: "reality",
+				Settings: map[string]any{
+					"sni":                 "first.example.com, second.example.com",
+					"reality_target":      "127.0.0.1:8443",
+					"reality_private_key": "pk-anytls",
+					"reality_short_id":    "aabbccdd",
+					"padding_scheme":      "stop=8\r\n0=30-30\n\n1=100-400\n",
+				},
+				Credentials: []wsproto.ExplicitCredential{{UserID: "u1", AuthUser: "u1", Password: "anytls-pass"}},
+			},
+			{
+				ID: "sb-anytls-slice", Tag: "sb-anytls-slice", Core: "sing-box", Protocol: "anytls", Listen: "0.0.0.0", Stack: "ipv4", Port: 21005,
+				Transport: "tcp", Security: "reality",
+				Settings: map[string]any{
+					"sni":                 " , alpha.example.com , beta.example.com ",
+					"reality_target":      "127.0.0.1:8443",
+					"reality_private_key": "pk-anytls-2",
+					"reality_short_id":    "11223344",
+					"padding_scheme":      []string{"stop=4", "0=10-20"},
+				},
+				Credentials: []wsproto.ExplicitCredential{{UserID: "u1", AuthUser: "u1", Password: "anytls-pass-2"}},
+			},
+		},
+	}
+
+	opts := CompileOptions{CertsDir: "/tmp/certs", GeodataDir: "/tmp/geo", DualStackCanOverlap: true}
+
+	// Verify Xray fixes: custom dest_override ([]any & CSV string) + legacy SS multi-user clients[].method.
+	xrayRaw, hasXray, err := CompileXrayConfig(payload, opts)
+	if err != nil || !hasXray {
+		t.Fatalf("compile xray failed: has=%v err=%v", hasXray, err)
+	}
+	var xrayObj map[string]any
+	if err := json.Unmarshal(xrayRaw, &xrayObj); err != nil {
+		t.Fatalf("unmarshal xray: %v", err)
+	}
+	xInbs := xrayObj["inbounds"].([]any)
+
+	// 1a. dest_override as []any -> ["http", "tls"]
+	sniff0 := xInbs[0].(map[string]any)["sniffing"].(map[string]any)
+	dest0 := sniff0["destOverride"].([]any)
+	if len(dest0) != 2 || dest0[0] != "http" || dest0[1] != "tls" {
+		t.Fatalf("expected custom []string destOverride [http tls], got %v", dest0)
+	}
+	// 1b. dest_override as CSV string -> ["http", "fakedns"]
+	sniff1 := xInbs[1].(map[string]any)["sniffing"].(map[string]any)
+	dest1 := sniff1["destOverride"].([]any)
+	if len(dest1) != 2 || dest1[0] != "http" || dest1[1] != "fakedns" {
+		t.Fatalf("expected CSV destOverride [http fakedns], got %v", dest1)
+	}
+	// 2. Legacy Xray SS multi-user: top-level method omitted, clients[].method set!
+	ssSettings := xInbs[2].(map[string]any)["settings"].(map[string]any)
+	if _, hasTopMethod := ssSettings["method"]; hasTopMethod {
+		t.Fatalf("expected top-level method omitted for legacy Xray multi-user SS, got %v", ssSettings["method"])
+	}
+	ssClients := ssSettings["clients"].([]any)
+	if len(ssClients) != 2 {
+		t.Fatalf("expected 2 legacy SS clients, got %d", len(ssClients))
+	}
+	for i, c := range ssClients {
+		cm := c.(map[string]any)
+		if cm["method"] != "aes-256-gcm" {
+			t.Fatalf("client %d expected method=aes-256-gcm, got %v", i, cm["method"])
+		}
+	}
+
+	// Verify sing-box fixes: AnyTLS padding_scheme -> []string AND REALITY server_name takes first CSV domain.
+	singRaw, hasSing, err := CompileSingBoxConfig(payload, opts)
+	if err != nil || !hasSing {
+		t.Fatalf("compile sing-box failed: has=%v err=%v", hasSing, err)
+	}
+	var singObj map[string]any
+	if err := json.Unmarshal(singRaw, &singObj); err != nil {
+		t.Fatalf("unmarshal sing-box: %v", err)
+	}
+	sbInbs := singObj["inbounds"].([]any)
+
+	sb0 := sbInbs[0].(map[string]any)
+	pad0, ok := sb0["padding_scheme"].([]any)
+	if !ok || len(pad0) != 3 || pad0[0] != "stop=8" || pad0[1] != "0=30-30" || pad0[2] != "1=100-400" {
+		t.Fatalf("expected newline padding_scheme split into []string, got %#v", sb0["padding_scheme"])
+	}
+	tls0 := sb0["tls"].(map[string]any)
+	if tls0["server_name"] != "first.example.com" {
+		t.Fatalf("expected sing-box REALITY server_name=first.example.com, got %v", tls0["server_name"])
+	}
+
+	sb1 := sbInbs[1].(map[string]any)
+	pad1, ok := sb1["padding_scheme"].([]any)
+	if !ok || len(pad1) != 2 || pad1[0] != "stop=4" || pad1[1] != "0=10-20" {
+		t.Fatalf("expected slice padding_scheme preserved, got %#v", sb1["padding_scheme"])
+	}
+	tls1 := sb1["tls"].(map[string]any)
+	if tls1["server_name"] != "alpha.example.com" {
+		t.Fatalf("expected sing-box REALITY server_name=alpha.example.com, got %v", tls1["server_name"])
+	}
+
+	// Sanity check TCP + UDP dual-stack probes execute cleanly without panic.
+	_ = DetectDualStackOverlapTCP()
+	_ = DetectDualStackOverlapUDP()
+	_ = DetectDualStackOverlap()
+}
+
 func writeSelfSigned(t *testing.T, certPath, keyPath, dns string, serial int64) {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

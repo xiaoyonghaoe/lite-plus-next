@@ -81,6 +81,7 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 				ClientName: clientName,
 				Scope:      tok.Scope,
 			}
+			s.notifyActivity()
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalContextKey, p)))
 			return
 		}
@@ -105,6 +106,7 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 			Scope:            ScopeSession,
 			StepUpVerifiedAt: sess.StepUpVerifiedAt,
 		}
+		s.notifyActivity()
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalContextKey, p)))
 	})
 }

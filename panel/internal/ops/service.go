@@ -43,23 +43,25 @@ type Service struct {
 	now           func() time.Time
 
 	// In-memory telemetry, traffic glitch tracker, alert machines, deleted-node guard, and CF sync state.
-	mu             sync.RWMutex
-	deletedNodes   map[string]struct{}
-	telemetry      map[string]*nodeTelemetry
-	trafficTrack   map[string]*trafficSampleState
-	offlineAlerts  map[string]*offlineNodeState
-	loadAlerts     map[string]*loadAlertState
-	trafficAlerts  map[string]*steppedTrafficState
-	pingLossAlerts map[string]*pingLossState
-	ewmaMachines   map[string]*EWMAStateMachine
-	reachability   map[string]*reachabilityGroupState
-	lastProbeAt    map[string]time.Time
-	lastPruneAt    map[string]time.Time
-	sshDedup       map[string]time.Time
-	lastProbeLive  time.Time
-	lastProbeHist  time.Time
-	lastProbeMetaH string
-	panelShutdown  bool
+	mu                 sync.RWMutex
+	deletedNodes       map[string]struct{}
+	telemetry          map[string]*nodeTelemetry
+	trafficTrack       map[string]*trafficSampleState
+	offlineAlerts      map[string]*offlineNodeState
+	loadAlerts         map[string]*loadAlertState
+	trafficAlerts      map[string]*steppedTrafficState
+	pingLossAlerts     map[string]*pingLossState
+	ewmaMachines       map[string]*EWMAStateMachine
+	reachability       map[string]*reachabilityGroupState
+	lastProbeAt        map[string]time.Time
+	lastPruneAt        map[string]time.Time
+	sshDedup           map[string]time.Time
+	pendingGroupLeaves map[string]map[string]int64
+	activity           *ActivityTracker
+	lastProbeLive      time.Time
+	lastProbeHist      time.Time
+	lastProbeMetaH     string
+	panelShutdown      bool
 }
 
 // Option customizes ops.Service.
@@ -140,9 +142,11 @@ func NewService(
 		pingLossAlerts: make(map[string]*pingLossState),
 		ewmaMachines:   make(map[string]*EWMAStateMachine),
 		reachability:   make(map[string]*reachabilityGroupState),
-		lastProbeAt:    make(map[string]time.Time),
-		lastPruneAt:    make(map[string]time.Time),
-		sshDedup:       make(map[string]time.Time),
+		lastProbeAt:        make(map[string]time.Time),
+		lastPruneAt:        make(map[string]time.Time),
+		sshDedup:           make(map[string]time.Time),
+		pendingGroupLeaves: make(map[string]map[string]int64),
+		activity:           NewActivityTracker(hub, defaultAdminActiveWindow),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -155,6 +159,9 @@ func (s *Service) SetPanelShuttingDown(v bool) {
 	s.mu.Lock()
 	s.panelShutdown = v
 	s.mu.Unlock()
+	if v && s.activity != nil {
+		s.activity.Stop()
+	}
 }
 
 // RegisterWSHandlers attaches ops WSS frame handlers and online/offline hooks onto hub.
@@ -163,6 +170,9 @@ func (s *Service) RegisterWSHandlers(hub *ws.Hub) {
 		return
 	}
 	s.hub = hub
+	if s.activity != nil {
+		s.activity.SetHub(hub)
+	}
 	hub.RegisterHandler(wsproto.TypeMetricsSystem, s.HandleMetricsSystem)
 	hub.RegisterHandler(wsproto.TypeEventNotify, s.HandleEventNotify)
 	hub.OnNodeState(s.HandleNodeStateChange)

@@ -427,6 +427,7 @@ type NetTracerouteResponse struct {
 
 type AgentConfigApplyPayload struct {
 	Revision            int64    `json:"revision"`
+	IntervalMode        string   `json:"interval_mode,omitempty"` // "fast" | "idle"
 	ReportIntervalSec   int      `json:"report_interval_sec"`
 	MemIncludeCache     bool     `json:"mem_include_cache"`
 	EnableGPU           bool     `json:"enable_gpu"`

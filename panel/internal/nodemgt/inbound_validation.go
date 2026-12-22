@@ -609,6 +609,24 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 		st.RouteOnly = &forced
 	}
 
+	// Strip self-node UUID and duplicates from firewall_allow_nodes (e.g. when moving an inbound to another node).
+	if len(in.FirewallAllowNodes) > 0 {
+		cleaned := make([]string, 0, len(in.FirewallAllowNodes))
+		seen := make(map[string]struct{}, len(in.FirewallAllowNodes))
+		for _, nid := range in.FirewallAllowNodes {
+			nid = strings.TrimSpace(nid)
+			if nid == "" || nid == in.NodeUUID {
+				continue
+			}
+			if _, dup := seen[nid]; dup {
+				continue
+			}
+			seen[nid] = struct{}{}
+			cleaned = append(cleaned, nid)
+		}
+		in.FirewallAllowNodes = cleaned
+	}
+
 	// MaxConnsPerIP & relay anti-throttle protection
 	if in.MaxConnsPerIP != nil && *in.MaxConnsPerIP < 0 {
 		zero := 0

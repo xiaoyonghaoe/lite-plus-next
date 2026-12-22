@@ -131,3 +131,49 @@ func TestCreateRouteAutoDerivesNodeUUIDs(t *testing.T) {
 		t.Fatalf("expected direct route to bind all servers (>=2), got %v", rtDirect.NodeUUIDs)
 	}
 }
+
+func TestMoveInboundStripsSelfNodeFromFirewallAllowNodes(t *testing.T) {
+	sqlDB, _, _, _, svc := setupTestEnv(t)
+	ctx := context.Background()
+
+	fwOn := true
+	inb, _, err := svc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID:           "node-land",
+		Name:               "Landing-SS",
+		Protocol:           "shadowsocks",
+		Core:               "xray",
+		Port:               24680,
+		FirewallAllow:      &fwOn,
+		FirewallAllowNodes: []string{"node-relay"},
+		Settings:           nodemgt.InboundSettings{SSMethod: "2022-blake3-aes-128-gcm", SSNetwork: "tcp"},
+	})
+	if err != nil {
+		t.Fatalf("CreateInbound: %v", err)
+	}
+
+	// Move inbound from node-land -> node-relay while stale node-relay is still in FirewallAllowNodes alongside node-land.
+	moved, _, err := svc.UpdateInbound(ctx, inb.ID, nodemgt.InboundInput{
+		NodeUUID:           "node-relay",
+		Name:               "Landing-SS",
+		Protocol:           "shadowsocks",
+		Core:               "xray",
+		Port:               24680,
+		FirewallAllow:      &fwOn,
+		FirewallAllowNodes: []string{"node-relay", "node-land"},
+		Settings:           nodemgt.InboundSettings{SSMethod: "2022-blake3-aes-128-gcm", SSNetwork: "tcp"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateInbound move node: %v", err)
+	}
+	if len(moved.FirewallAllowNodes) != 1 || moved.FirewallAllowNodes[0] != "node-land" {
+		t.Fatalf("expected self node-relay stripped, got %v", moved.FirewallAllowNodes)
+	}
+
+	// Verify old node-land has 0 inbound rules left, and node-relay has exactly 1 allow + 1 deny-others (2 total, not 3).
+	var oldCnt, newAllowCnt int
+	_ = sqlDB.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM firewall_rules WHERE node_uuid = 'node-land' AND inbound_id = ?`, inb.ID).Scan(&oldCnt)
+	_ = sqlDB.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM firewall_rules WHERE node_uuid = 'node-relay' AND inbound_id = ? AND action = 'allow'`, inb.ID).Scan(&newAllowCnt)
+	if oldCnt != 0 || newAllowCnt != 1 {
+		t.Fatalf("expected oldCnt=0 and newAllowCnt=1, got oldCnt=%d newAllowCnt=%d", oldCnt, newAllowCnt)
+	}
+}

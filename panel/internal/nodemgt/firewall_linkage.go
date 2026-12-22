@@ -104,6 +104,9 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 	}
 	allowNodes := make([]allowNodeInfo, 0, len(inb.FirewallAllowNodes))
 	for _, nid := range inb.FirewallAllowNodes {
+		if nid == "" || nid == inb.NodeUUID {
+			continue
+		}
 		var info allowNodeInfo
 		err := tx.QueryRowContext(ctx, `SELECT uuid, name, ipv4, ipv6 FROM servers WHERE uuid = ?`, nid).
 			Scan(&info.UUID, &info.Name, &info.IPv4, &info.IPv6)

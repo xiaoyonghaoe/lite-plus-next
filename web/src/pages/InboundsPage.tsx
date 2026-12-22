@@ -271,7 +271,7 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     public_host: item.public_host ?? '',
     public_port: item.public_port ?? 0,
     firewall_allow: item.firewall_allow,
-    firewall_allow_nodes: [...(item.firewall_allow_nodes ?? [])],
+    firewall_allow_nodes: (item.firewall_allow_nodes ?? []).filter((u) => u && u !== item.node_uuid),
     max_conns_per_ip: item.max_conns_per_ip ?? 50,
     ss_method: item.settings.ss_method ?? SS_2022_MULTIUSER_CIPHERS[0],
     ss_network: item.settings.ss_network ?? 'tcp,udp',
@@ -983,7 +983,9 @@ export function InboundsPage() {
         public_host: draft.public_host.trim(),
         public_port: draft.public_port,
         firewall_allow: draft.firewall_allow,
-        firewall_allow_nodes: draft.firewall_allow_nodes,
+        firewall_allow_nodes: draft.firewall_allow
+          ? draft.firewall_allow_nodes.filter((u) => u && u !== draft.node_uuid)
+          : [],
         max_conns_per_ip: cap.supportsTcpConnLimit ? Math.max(0, draft.max_conns_per_ip) : 0,
         ss_server_key:
           draft.protocol === 'shadowsocks' && draft.ss_server_key.trim()
@@ -1702,7 +1704,14 @@ export function InboundsPage() {
                   <select
                     value={draft.node_uuid}
                     onChange={(e) => {
-                      setDraft({ ...draft, node_uuid: e.target.value });
+                      const nextNode = e.target.value;
+                      setDraft((prev) => ({
+                        ...prev,
+                        node_uuid: nextNode,
+                        firewall_allow_nodes: prev.firewall_allow_nodes.filter(
+                          (u) => u && u !== nextNode,
+                        ),
+                      }));
                       if (modalError) setModalError(null);
                     }}
                     className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"

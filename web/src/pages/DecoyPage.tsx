@@ -28,7 +28,6 @@ import {
 import type { CertItem, DecoySiteItem } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   CardContent,
@@ -119,6 +118,8 @@ export function DecoyPage() {
 
   const [tab, setTab] = useState<DecoyTab>('sites');
   const [decoyOpen, setDecoyOpen] = useState(false);
+  const [deleteDecoyTarget, setDeleteDecoyTarget] = useState<DecoySiteItem | null>(null);
+  const [deleteDecoyDNS, setDeleteDecoyDNS] = useState(true);
   const [certOpen, setCertOpen] = useState(false);
   const [bindCertTarget, setBindCertTarget] = useState<CertItem | null>(null);
   const [bindNodeUuid, setBindNodeUuid] = useState('');
@@ -192,6 +193,30 @@ export function DecoyPage() {
       enabled: true,
     });
     setDecoyOpen(true);
+  };
+
+  const openDeleteDecoy = (d: DecoySiteItem) => {
+    setDeleteDecoyTarget(d);
+    setDeleteDecoyDNS(Boolean(d.cf_credential_id));
+  };
+
+  const handleConfirmDeleteDecoy = async () => {
+    if (!deleteDecoyTarget) return;
+    const target = deleteDecoyTarget;
+    const withDNS = Boolean(target.cf_credential_id && deleteDecoyDNS);
+    setErrorState(null);
+    setNotice(null);
+    try {
+      await deleteDecoyMutation.mutateAsync({ id: target.id, delete_dns: withDNS });
+      setDeleteDecoyTarget(null);
+      setNotice(
+        withDNS
+          ? `伪装站「${target.domain}」已删除，后台正在异步清理 Cloudflare DNS 解析并同步节点`
+          : `伪装站「${target.domain}」已删除，后台正在同步节点`,
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
   };
 
   const openEditDecoy = (d: DecoySiteItem) => {
@@ -529,19 +554,7 @@ export function DecoyPage() {
                                 variant="ghost"
                                 size="icon"
                                 className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                                onClick={() => {
-                                  void confirmAction({
-                                    title: '删除伪装站',
-                                    description: `确认删除伪装站「${d.domain}」？`,
-                                    confirmText: '删除',
-                                  }).then((ok) => {
-                                    if (!ok) return;
-                                    deleteDecoyMutation.mutate(d.id, {
-                                      onSuccess: () => setNotice(`伪装站「${d.domain}」已删除`),
-                                      onError: (err) => setErrorState(err),
-                                    });
-                                  });
-                                }}
+                                onClick={() => openDeleteDecoy(d)}
                                 title="删除伪装站"
                                 aria-label={`删除伪装站 ${d.domain}`}
                               >
@@ -657,19 +670,7 @@ export function DecoyPage() {
                             variant="ghost"
                             size="sm"
                             className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                            onClick={() => {
-                              void confirmAction({
-                                title: '删除伪装站',
-                                description: `确认删除伪装站「${d.domain}」？`,
-                                confirmText: '删除',
-                              }).then((ok) => {
-                                if (!ok) return;
-                                deleteDecoyMutation.mutate(d.id, {
-                                  onSuccess: () => setNotice(`伪装站「${d.domain}」已删除`),
-                                  onError: (err) => setErrorState(err),
-                                });
-                              });
-                            }}
+                            onClick={() => openDeleteDecoy(d)}
                             aria-label={`删除伪装站 ${d.domain}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1352,6 +1353,51 @@ export function DecoyPage() {
               onCheckedChange={(next) => setDecoyDraft({ ...decoyDraft, sync_dns: next === true })}
             />
           </label>
+        </div>
+      </Modal>
+
+      {/* Delete Decoy Site Modal (.modal-sm) */}
+      <Modal
+        open={Boolean(deleteDecoyTarget)}
+        size="sm"
+        title="删除伪装站"
+        subtitle={deleteDecoyTarget ? `确认删除伪装站「${deleteDecoyTarget.domain}」？` : undefined}
+        onClose={() => setDeleteDecoyTarget(null)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setDeleteDecoyTarget(null)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteDecoyMutation.isPending}
+              onClick={() => void handleConfirmDeleteDecoy()}
+            >
+              {deleteDecoyMutation.isPending ? '删除中...' : '确认删除'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="text-muted-foreground leading-relaxed">
+            删除后将自动下发最新配置至节点，停止该域名的内置双回环伪装服务。
+          </div>
+          {deleteDecoyTarget?.cf_credential_id && (
+            <label className="flex items-start justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border cursor-pointer">
+              <div className="min-w-0">
+                <div className="font-medium text-foreground">
+                  同步删除 Cloudflare DNS 解析 (A/AAAA)
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  后台异步删除 <span className="font-mono">{deleteDecoyTarget.domain}</span> 的 A/AAAA 记录；若面板或其他服务仍在使用此域名，请取消勾选
+                </div>
+              </div>
+              <Checkbox
+                checked={deleteDecoyDNS}
+                onCheckedChange={(next) => setDeleteDecoyDNS(next === true)}
+              />
+            </label>
+          )}
         </div>
       </Modal>
 

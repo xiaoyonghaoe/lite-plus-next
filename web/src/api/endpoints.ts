@@ -1313,9 +1313,19 @@ export function useUpsertDecoyMutation() {
 export function useDeleteDecoyMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) =>
-      apiRequest<{ ok: boolean }>(`/api/v1/decoys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['decoys'] }),
+    mutationFn: (payload: string | { id: string; delete_dns?: boolean }) => {
+      const id = typeof payload === 'string' ? payload : payload.id;
+      const deleteDNS = typeof payload === 'string' ? false : Boolean(payload.delete_dns);
+      const qs = deleteDNS ? '?delete_dns=true' : '';
+      return apiRequest<{ ok: boolean; delete_dns?: boolean }>(
+        `/api/v1/decoys/${encodeURIComponent(id)}${qs}`,
+        { method: 'DELETE' },
+      );
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['decoys'] });
+      void qc.invalidateQueries({ queryKey: ['certs'] });
+    },
   });
 }
 

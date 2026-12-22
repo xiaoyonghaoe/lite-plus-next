@@ -602,16 +602,41 @@ func (s *Service) autoIssueAndBindDecoyCert(ctx context.Context, nodeUUID, domai
 }
 
 func (s *Service) DeleteDecoySite(ctx context.Context, id string, deleteDNS bool) error {
+	return s.deleteDecoySite(ctx, id, deleteDNS, false)
+}
+
+func (s *Service) DeleteDecoySiteAsync(ctx context.Context, id string, deleteDNS bool) error {
+	return s.deleteDecoySite(ctx, id, deleteDNS, true)
+}
+
+func (s *Service) deleteDecoySite(ctx context.Context, id string, deleteDNS, async bool) error {
 	existing, err := s.GetDecoySite(ctx, id)
 	if err != nil {
 		return err
 	}
-	if deleteDNS && existing.CFCredentialID != "" && s.cfSvc != nil {
-		_ = s.cfSvc.DeleteNodeDNS(ctx, existing.CFCredentialID, existing.Domain)
-	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM decoy_sites WHERE id = ?`, id); err != nil {
 		return err
 	}
-	_ = s.PushNodeSnapshot(ctx, existing.NodeUUID)
+	shouldDeleteDNS := false
+	if deleteDNS && existing.CFCredentialID != "" && s.cfSvc != nil {
+		var otherCount int
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM decoy_sites WHERE LOWER(domain) = LOWER(?)`, existing.Domain).Scan(&otherCount)
+		shouldDeleteDNS = otherCount == 0
+	}
+	cleanup := func(cctx context.Context) {
+		if shouldDeleteDNS {
+			_ = s.cfSvc.DeleteNodeDNS(cctx, existing.CFCredentialID, existing.Domain)
+		}
+		_ = s.PushNodeSnapshot(cctx, existing.NodeUUID)
+	}
+	if async {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cleanup(bgCtx)
+		}()
+		return nil
+	}
+	cleanup(ctx)
 	return nil
 }

@@ -540,12 +540,18 @@ func (s *Service) handleDeleteDecoy(auditSvc *audit.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		delDNS := strings.EqualFold(r.URL.Query().Get("delete_dns"), "true")
-		if err := s.DeleteDecoySite(r.Context(), id, delDNS); err != nil {
+		var err error
+		if r.URL.Query().Get("sync") == "1" {
+			err = s.DeleteDecoySite(r.Context(), id, delDNS)
+		} else {
+			err = s.DeleteDecoySiteAsync(r.Context(), id, delDNS)
+		}
+		if err != nil {
 			apierr.WriteError(w, err)
 			return
 		}
-		recordAudit(r, auditSvc, "nodemgt.decoy.delete", "decoy_site", id, nil)
-		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+		recordAudit(r, auditSvc, "nodemgt.decoy.delete", "decoy_site", id, map[string]any{"delete_dns": delDNS})
+		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "delete_dns": delDNS})
 	}
 }
 

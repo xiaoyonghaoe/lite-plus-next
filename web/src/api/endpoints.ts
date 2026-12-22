@@ -31,6 +31,7 @@ import type {
   ProxyUserItem,
   RealityProbeResult,
   RealityScanTargetResult,
+  RealitySniCatalog,
   RenewalPlanResponse,
   RouteHitTestResult,
   RouteItem,
@@ -695,6 +696,28 @@ export function useCheckInboundMutation() {
         rtt_ms: rtt,
         detail: first.ok ? `egress=${first.egress_ip || 'ok'}` : first.error_detail || first.error_category,
       };
+    },
+  });
+}
+
+export function useRealitySniCatalog() {
+  return useQuery({
+    queryKey: ['inbounds', 'reality-sni-catalog'],
+    queryFn: () => apiRequest<RealitySniCatalog>('/api/v1/inbounds/reality-sni-catalog'),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+export function useRefreshRealitySniCatalogMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiRequest<RealitySniCatalog>('/api/v1/inbounds/reality-sni-catalog/refresh', {
+        method: 'POST',
+      }),
+    onSuccess: (data) => {
+      qc.setQueryData(['inbounds', 'reality-sni-catalog'], data);
     },
   });
 }

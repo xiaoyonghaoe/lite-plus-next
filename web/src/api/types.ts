@@ -203,6 +203,26 @@ export interface RealityProbeResult {
   error?: string;
 }
 
+export interface RealitySniItem {
+  domain: string;
+  desc: string;
+}
+
+export interface RealitySniGroup {
+  code: string;
+  label: string;
+  items: RealitySniItem[];
+}
+
+export interface RealitySniCatalog {
+  source_url: string;
+  synced_at?: string;
+  sync_interval_hours: number;
+  from_remote: boolean;
+  last_error?: string;
+  groups: RealitySniGroup[];
+}
+
 export interface OutboundItem {
   id: string;
   tag: string;

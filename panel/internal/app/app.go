@@ -269,6 +269,7 @@ func (i *Instance) Start(ctx context.Context) {
 		i.Ops.StartTrafficReportScheduler(bgCtx)
 		i.NodeMgt.StartCertRenewScheduler(bgCtx)
 		i.NodeMgt.StartGeoManifestScheduler(bgCtx)
+		i.NodeMgt.StartSNICatalogScheduler(bgCtx)
 
 		// Offline-grace evaluator (180s), 15s user monthly traffic reset check, periodic CF probe KV sync,
 		// 5m 3-tier stats rollup pruning, traffic flush, and SQLite WAL checkpoint.

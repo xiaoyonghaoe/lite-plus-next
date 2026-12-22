@@ -9,6 +9,8 @@ import {
   useInbounds,
   useRealityBatchProbeMutation,
   useRealityProbeMutation,
+  useRealitySniCatalog,
+  useRefreshRealitySniCatalogMutation,
   useRenameVirtualInboundMutation,
   useReorderInboundsMutation,
   useServers,
@@ -26,10 +28,9 @@ import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedbac
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
-import { copyText } from '../lib/format';
+import { copyText, formatDateTime } from '../lib/format';
 import {
   ALL_PROTOCOLS,
-  DEFAULT_REALITY_SCAN_TARGETS,
   evaluateInboundCapabilities,
   findPortConflict,
   getDefaultCore,
@@ -327,6 +328,8 @@ export function InboundsPage() {
   const checkMutation = useCheckInboundMutation();
   const realityProbeMutation = useRealityProbeMutation();
   const realityBatchProbeMutation = useRealityBatchProbeMutation();
+  const sniCatalogQuery = useRealitySniCatalog();
+  const refreshSniCatalogMutation = useRefreshRealitySniCatalogMutation();
   const createVirtMutation = useCreateVirtualInboundMutation();
   const renameVirtMutation = useRenameVirtualInboundMutation();
   const deleteVirtMutation = useDeleteVirtualInboundMutation();
@@ -343,8 +346,14 @@ export function InboundsPage() {
   const [editingVirtId, setEditingVirtId] = useState<number | null>(null);
   const [editingVirtVal, setEditingVirtVal] = useState('');
   const [pendingDeleteVirt, setPendingDeleteVirt] = useState<VirtualInboundItem | null>(null);
+  const [realityProbeModalOpen, setRealityProbeModalOpen] = useState(false);
+  const [probeInput, setProbeInput] = useState('');
+  const [probeSelectedSni, setProbeSelectedSni] = useState('');
+  const [probeTargetTested, setProbeTargetTested] = useState('');
+  const [probeModalError, setProbeModalError] = useState<unknown>(null);
+  const [activeSniRegion, setActiveSniRegion] = useState('GLOBAL');
   const [realityProbeRes, setRealityProbeRes] = useState<RealityProbeResult | null>(null);
-  const [realityScanRes, setRealityScanRes] = useState<RealityScanTargetResult[] | null>(null);
+  const [realityScanMap, setRealityScanMap] = useState<Record<string, RealityScanTargetResult>>({});
   const [realityAutofillMsg, setRealityAutofillMsg] = useState<string | null>(null);
   const [copiedPubKey, setCopiedPubKey] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -530,24 +539,53 @@ export function InboundsPage() {
     }));
   };
 
-  const handleAutofillReality = () => {
-    const raw = draft.reality_dest.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-    if (!raw) return;
-    const hasPort = /:\d+$/.test(raw);
-    const host = hasPort ? raw.replace(/:\d+$/, '') : raw;
-    const normalizedDest = hasPort ? raw : `${host}:443`;
+  const normalizeRealityTarget = (rawInput: string): { host: string; dest: string } => {
+    const cleaned = rawInput
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '')
+      .trim();
+    if (!cleaned) return { host: '', dest: '' };
+    const hasPort = /:\d+$/.test(cleaned);
+    const host = (hasPort ? cleaned.replace(/:\d+$/, '') : cleaned).toLowerCase();
+    const dest = hasPort ? `${host}:${cleaned.split(':').pop()}` : `${host}:443`;
+    return { host, dest };
+  };
+
+  const applyRealityTarget = (rawTarget: string, preferredSni?: string, summaryNote?: string) => {
+    const { host, dest } = normalizeRealityTarget(rawTarget);
+    if (!dest) return;
     const isLoopback = host === '127.0.0.1' || host === 'localhost';
-    const nextSni = isLoopback ? (draft.reality_sni || nodeDecoys[0]?.domain || '') : host;
+    const nextSni =
+      (preferredSni && preferredSni.trim()) ||
+      (isLoopback ? draft.reality_sni || nodeDecoys[0]?.domain || '' : host);
     const nextShortId = draft.reality_short_id.trim() || randomHex(8);
     setDraft((prev) => ({
       ...prev,
-      reality_dest: normalizedDest,
+      reality_dest: dest,
       reality_sni: nextSni,
       reality_fingerprint: prev.reality_fingerprint || 'edge',
       reality_short_id: nextShortId,
       reality_spider_x: prev.reality_spider_x || '/',
     }));
-    setRealityAutofillMsg(`已自动补全目标 ${normalizedDest} · SNI=${nextSni || '(保留)'} · ShortID=${nextShortId}`);
+    setRealityAutofillMsg(
+      summaryNote ||
+        `已应用目标 ${dest} · SNI=${nextSni || '(保留)'} · ShortID=${nextShortId}`,
+    );
+  };
+
+  const openRealityProbeModal = (initialTarget?: string) => {
+    const startVal = (initialTarget ?? draft.reality_dest).trim();
+    setProbeInput(startVal);
+    setProbeModalError(null);
+    setProbeSelectedSni('');
+    const sniGroups = sniCatalogQuery.data?.groups ?? [];
+    const srvRegion = (selectedServer?.region_override || selectedServer?.region || '').toUpperCase();
+    const matchedGroup = sniGroups.find(
+      (g) => srvRegion && (srvRegion === g.code || srvRegion.includes(g.code)),
+    );
+    setActiveSniRegion(matchedGroup?.code || sniGroups[0]?.code || 'GLOBAL');
+    setRealityProbeModalOpen(true);
   };
 
   const openNew = () => {
@@ -562,8 +600,9 @@ export function InboundsPage() {
     setVirtErr(null);
     setVirtOk(null);
     setModalError(null);
+    setRealityProbeModalOpen(false);
     setRealityProbeRes(null);
-    setRealityScanRes(null);
+    setRealityScanMap({});
     setRealityAutofillMsg(null);
     setCopiedPubKey(false);
     setPendingDeleteVirt(null);
@@ -577,8 +616,9 @@ export function InboundsPage() {
     setVirtErr(null);
     setVirtOk(null);
     setModalError(null);
+    setRealityProbeModalOpen(false);
     setRealityProbeRes(null);
-    setRealityScanRes(null);
+    setRealityScanMap({});
     setRealityAutofillMsg(null);
     setCopiedPubKey(false);
     setPendingDeleteVirt(null);
@@ -994,32 +1034,58 @@ export function InboundsPage() {
     }
   };
 
-  const handleRealityProbe = async () => {
-    if (!draft.node_uuid || !draft.reality_dest) return;
-    setModalError(null);
+  const handleRealityProbe = async (rawOverride?: string) => {
+    const { host, dest } = normalizeRealityTarget(rawOverride ?? probeInput);
+    if (!draft.node_uuid) {
+      setProbeModalError(new Error('请先在「基础」页签选择所属服务器节点'));
+      return;
+    }
+    if (!dest) {
+      setProbeModalError(new Error('请输入要探测的目标域名或网址（如 www.kernel.org 或 https://www.apple.com）'));
+      return;
+    }
+    setProbeInput(dest);
+    setProbeTargetTested(dest);
+    setProbeModalError(null);
     try {
       const res = await realityProbeMutation.mutateAsync({
         node_uuid: draft.node_uuid,
-        target: draft.reality_dest,
-        server_name: draft.reality_sni || undefined,
+        target: dest,
+        server_name: host || undefined,
       });
       setRealityProbeRes(res);
+      setProbeSelectedSni(host);
+      setRealityScanMap((prev) => ({
+        ...prev,
+        [host]: { ...res, target: dest, host },
+      }));
     } catch (err) {
-      setModalError(err);
+      setProbeModalError(err);
     }
   };
 
-  const handleRealityBatchScan = async () => {
-    if (!draft.node_uuid) return;
-    setModalError(null);
+  const handleRealityGroupSpeedtest = async (domains: readonly string[]) => {
+    if (!draft.node_uuid) {
+      setProbeModalError(new Error('请先在「基础」页签选择所属服务器节点'));
+      return;
+    }
+    if (domains.length === 0) return;
+    setProbeModalError(null);
     try {
+      const targets = domains.map((d) => (d.includes(':') ? d : `${d}:443`));
       const res = await realityBatchProbeMutation.mutateAsync({
         node_uuid: draft.node_uuid,
-        targets: DEFAULT_REALITY_SCAN_TARGETS,
+        targets,
       });
-      setRealityScanRes(res);
+      setRealityScanMap((prev) => {
+        const next = { ...prev };
+        for (const item of res) {
+          next[item.host.toLowerCase()] = item;
+        }
+        return next;
+      });
     } catch (err) {
-      setModalError(err);
+      setProbeModalError(err);
     }
   };
 
@@ -1379,7 +1445,9 @@ export function InboundsPage() {
         size="lg"
         title={draft.id ? `编辑入站 · ${draft.name}` : '新建入站'}
         subtitle="双内核协议精准联动 · 固定高度无跳动 · 权密分离与防火墙联动"
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          if (!realityProbeModalOpen) setModalOpen(false);
+        }}
         tabs={
           <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs -mb-px">
             {visibleTabs.map((t) => {
@@ -2595,84 +2663,16 @@ export function InboundsPage() {
               <div className="p-4 rounded-xl soft-primary-box space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">REALITY 偷域名 / 本机伪装站回落</span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={realityBatchProbeMutation.isPending || !draft.node_uuid}
-                      onClick={() => void handleRealityBatchScan()}
-                      className="px-2.5 py-1 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--primary)] font-medium hover:opacity-85 disabled:opacity-50"
-                    >
-                      {realityBatchProbeMutation.isPending ? '⏳ 扫描中...' : '🔍 扫描常用目标'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={realityProbeMutation.isPending || !draft.node_uuid}
-                      onClick={() => void handleRealityProbe()}
-                      className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-                    >
-                      {realityProbeMutation.isPending ? '⏳ 探测中...' : '⚡ 节点实地探测目标'}
-                    </button>
-                  </div>
+                  <span className="text-[11px] text-[var(--muted-foreground)]">
+                    强制要求目标支持 <code className="font-mono">TLS 1.3 + h2</code>
+                  </span>
                 </div>
-
-                {realityScanRes && (
-                  <div className="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium">
-                        常用目标并行探测结果（点击可用项一键应用）
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setRealityScanRes(null)}
-                        className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                      >
-                        收起
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {realityScanRes.map((r) => (
-                        <button
-                          key={r.target}
-                          type="button"
-                          disabled={!r.ok}
-                          onClick={() => {
-                            setDraft((prev) => ({
-                              ...prev,
-                              reality_dest: r.target,
-                              reality_sni: r.host,
-                              reality_short_id: prev.reality_short_id.trim() || randomHex(8),
-                            }));
-                            setRealityAutofillMsg(
-                              `已应用扫描目标 ${r.target}（RTT ${r.rtt_ms}ms · ${r.alpn || 'h2'}）`,
-                            );
-                          }}
-                          className={`px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 transition ${
-                            r.ok
-                              ? 'border-[var(--border)] hover:border-[var(--primary)] bg-[var(--background)] cursor-pointer'
-                              : 'border-[var(--card-border)] opacity-60 cursor-not-allowed bg-[var(--content)]'
-                          }`}
-                        >
-                          <span className="font-mono truncate">{r.host}</span>
-                          {r.ok ? (
-                            <span className="shrink-0 text-[var(--success)] tabular-nums">
-                              {r.rtt_ms}ms · {r.alpn || (r.tls13 ? 'TLS1.3' : 'OK')}
-                            </span>
-                          ) : (
-                            <span className="shrink-0 text-[var(--error)] truncate max-w-[110px]">
-                              {r.error || '不可用'}
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[var(--muted-foreground)]">本机已部署伪装站：</span>
                   {nodeDecoys.length === 0 ? (
                     <span className="text-[11px] text-[var(--muted-foreground)]">
-                      当前节点暂无本机伪装站，可直接填写公网 TLS1.3 目标域名
+                      当前节点暂无本机伪装站，点击下方「探测」测试任意域名或从 CatEacc 推荐池优选
                     </span>
                   ) : (
                     nodeDecoys.map((d) => (
@@ -2708,23 +2708,24 @@ export function InboundsPage() {
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            handleAutofillReality();
+                            openRealityProbeModal(draft.reality_dest);
                           }
                         }}
-                        placeholder="输入要偷的域名（如 www.apple.com）或点击上方本机伪装站"
+                        placeholder="如 www.kernel.org:443，或点击右侧「探测」实时检测/挑选推荐站点"
                         className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                       />
                       <button
                         type="button"
-                        onClick={handleAutofillReality}
-                        className="shrink-0 px-3 py-1.5 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--primary)] font-medium hover:opacity-85"
+                        disabled={!draft.node_uuid}
+                        onClick={() => openRealityProbeModal(draft.reality_dest)}
+                        className="shrink-0 px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 disabled:opacity-50"
                       >
-                        ✨ 一键带出 SNI 等
+                        🔍 探测
                       </button>
                     </div>
                     <div className="text-[11px] text-[var(--muted-foreground)]">
                       {realityAutofillMsg ||
-                        '输入任意域名后点击「一键带出」，自动补齐 :443 端口、SNI、uTLS 指纹、ShortID 与 SpiderX。'}
+                        '点击「探测」打开 REALITY 探测弹窗：支持自定义网址实时检测 TLS 1.3 / h2 / SAN，或从 CatEacc 推荐池一键优选。'}
                     </div>
                   </div>
                   <label className="space-y-1">
@@ -2802,20 +2803,6 @@ export function InboundsPage() {
                     </div>
                   )}
                 </div>
-
-                {realityProbeRes && (
-                  <div
-                    className={`p-2.5 rounded-lg bg-[var(--card)] border text-[11px] ${
-                      realityProbeRes.ok
-                        ? 'border-[var(--success)] text-[var(--success)]'
-                        : 'border-[var(--error)] text-[var(--error)]'
-                    }`}
-                  >
-                    {realityProbeRes.ok
-                      ? `proxy.reality.probe 通过：RTT ${realityProbeRes.rtt_ms}ms · TLS1.3=${String(realityProbeRes.tls13)} · ALPN=${realityProbeRes.alpn} · SAN=${realityProbeRes.san.join(', ')}`
-                      : `探测失败：${realityProbeRes.error || '目标不满足 TLS1.3 + H2'}`}
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -2935,6 +2922,343 @@ export function InboundsPage() {
             )}
           </div>
         )}
+      </Modal>
+
+      {/* REALITY Target Probe & CatEacc Curated SNI Picker Modal (.modal-md, 3x-ui style) */}
+      <Modal
+        open={realityProbeModalOpen}
+        size="md"
+        title="REALITY 目标探测与优选"
+        subtitle={
+          selectedServer
+            ? `在节点「${selectedServer.name}」实时检验 TLS 1.3 / ALPN h2 / 证书 SAN，支持一键填入 SNI`
+            : '请先选择所属服务器节点'
+        }
+        onClose={() => setRealityProbeModalOpen(false)}
+        footer={
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRealityProbeModalOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--content)]"
+            >
+              关闭
+            </button>
+            {realityProbeRes?.ok && probeTargetTested && (
+              <button
+                type="button"
+                onClick={() => {
+                  applyRealityTarget(
+                    probeTargetTested,
+                    probeSelectedSni || normalizeRealityTarget(probeTargetTested).host,
+                    `✓ 已应用探测通过的目标 ${probeTargetTested}（${realityProbeRes.tls_version || 'TLS 1.3'} · ${realityProbeRes.alpn || 'h2'} · ${realityProbeRes.rtt_ms} ms）`,
+                  );
+                  setRealityProbeModalOpen(false);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
+              >
+                ✅ 应用此目标并带出 SNI
+              </button>
+            )}
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <FeedbackBanner
+            error={probeModalError}
+            onDismiss={() => setProbeModalError(null)}
+          />
+
+          {/* 3x-ui style target input + instant probe */}
+          <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-2.5">
+            <div className="font-medium">自定义网址 / 域名探测</div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={probeInput}
+                onChange={(e) => setProbeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleRealityProbe();
+                  }
+                }}
+                placeholder="输入网址或域名，如 www.apple.com / https://www.kernel.org"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+              />
+              <button
+                type="button"
+                disabled={realityProbeMutation.isPending || !draft.node_uuid}
+                onClick={() => void handleRealityProbe()}
+                className="shrink-0 px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 disabled:opacity-50"
+              >
+                {realityProbeMutation.isPending ? '⏳ 探测中...' : '⚡ 开始探测'}
+              </button>
+            </div>
+            <div className="text-[11px] text-[var(--muted-foreground)]">
+              自动清洗 <code className="font-mono">https://</code> 与路径并补全{' '}
+              <code className="font-mono">:443</code>；REALITY 必须满足{' '}
+              <strong>TLS 1.3 + ALPN h2</strong> 才可正常代理。
+            </div>
+          </div>
+
+          {/* 3x-ui style probe result card */}
+          {realityProbeRes && (
+            <div
+              className={`p-3.5 rounded-xl border space-y-3 ${
+                realityProbeRes.ok && realityProbeRes.alpn === 'h2'
+                  ? 'border-[var(--success)] bg-[var(--card)]'
+                  : realityProbeRes.ok
+                    ? 'border-[var(--warning)] bg-[var(--card)]'
+                    : 'border-[var(--error)] bg-[var(--card)]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Pill
+                    variant={
+                      realityProbeRes.ok && realityProbeRes.alpn === 'h2'
+                        ? 'success'
+                        : realityProbeRes.ok
+                          ? 'warning'
+                          : 'error'
+                    }
+                  >
+                    {realityProbeRes.ok && realityProbeRes.alpn === 'h2'
+                      ? '✅ 适合 REALITY'
+                      : realityProbeRes.ok
+                        ? '⚠️ 仅 TLS 1.3 (非 h2)'
+                        : '❌ 不适合 / 探测失败'}
+                  </Pill>
+                  <span className="font-mono font-semibold">{probeTargetTested}</span>
+                </div>
+                {realityProbeRes.ok && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyRealityTarget(
+                        probeTargetTested,
+                        probeSelectedSni || normalizeRealityTarget(probeTargetTested).host,
+                        `✓ 已应用探测目标 ${probeTargetTested}（${realityProbeRes.tls_version || 'TLS 1.3'} · ${realityProbeRes.alpn || 'h2'} · ${realityProbeRes.rtt_ms} ms）`,
+                      );
+                      setRealityProbeModalOpen(false);
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-[var(--primary)] text-[var(--primary)] hover:bg-[var(--primary-soft)] font-medium"
+                  >
+                    应用目标 + SNI
+                  </button>
+                )}
+              </div>
+
+              {realityProbeRes.ok ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="p-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                      <div className="text-[11px] text-[var(--muted-foreground)]">TLS 版本</div>
+                      <div className="font-mono font-semibold mt-0.5 text-[var(--success)]">
+                        {realityProbeRes.tls_version || (realityProbeRes.tls13 ? 'TLS 1.3' : '未知')}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                      <div className="text-[11px] text-[var(--muted-foreground)]">ALPN 协议</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          realityProbeRes.alpn === 'h2'
+                            ? 'text-[var(--success)]'
+                            : 'text-[var(--warning)]'
+                        }`}
+                      >
+                        {realityProbeRes.alpn || 'none'}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                      <div className="text-[11px] text-[var(--muted-foreground)]">节点握手延迟</div>
+                      <div className="font-mono font-semibold mt-0.5 tabular-nums">
+                        {realityProbeRes.rtt_ms} ms
+                      </div>
+                    </div>
+                  </div>
+
+                  {realityProbeRes.san.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        证书 SAN 域名（点击可切换要填入的 SNI，当前选中：
+                        <code className="font-mono text-[var(--foreground)] ml-1">
+                          {probeSelectedSni || normalizeRealityTarget(probeTargetTested).host}
+                        </code>
+                        ）
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                        {realityProbeRes.san.slice(0, 16).map((san) => {
+                          const cleanSan = san.replace(/^\*\./, '');
+                          const active = (probeSelectedSni || '') === cleanSan;
+                          return (
+                            <button
+                              key={san}
+                              type="button"
+                              onClick={() => setProbeSelectedSni(cleanSan)}
+                              className={`px-2 py-0.5 rounded font-mono text-[11px] border transition ${
+                                active
+                                  ? 'pill-primary'
+                                  : 'border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                              }`}
+                            >
+                              {san}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="text-[11px] text-[var(--error)] font-mono break-all">
+                  {realityProbeRes.error || 'TLS 1.3 握手失败，该域名不能用于 REALITY'}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* CatEacc 9-region + Global curated SNI pool (24h auto-synced) */}
+          <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold flex items-center gap-2">
+                  <span>CatEacc 非 CF 优选 SNI 推荐池</span>
+                  <Pill variant={sniCatalogQuery.data?.from_remote ? 'success' : 'muted'}>
+                    每 {sniCatalogQuery.data?.sync_interval_hours ?? 24}h 自动拉取
+                  </Pill>
+                </div>
+                <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                  来源：<code className="font-mono">CatEacc/vps-linux-tuning/scripts/sni-check.sh</code>
+                  {sniCatalogQuery.data?.synced_at
+                    ? ` · 上次同步 ${formatDateTime(sniCatalogQuery.data.synced_at)}`
+                    : ' · 内置镜像基线'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={refreshSniCatalogMutation.isPending}
+                  onClick={() => {
+                    setProbeModalError(null);
+                    refreshSniCatalogMutation.mutate(undefined, {
+                      onError: (err) => setProbeModalError(err),
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[11px] disabled:opacity-50"
+                >
+                  {refreshSniCatalogMutation.isPending ? '⏳ 拉取中...' : '↻ 刷新推荐池'}
+                </button>
+                <button
+                  type="button"
+                  disabled={realityBatchProbeMutation.isPending || !draft.node_uuid}
+                  onClick={() => {
+                    const grp = (sniCatalogQuery.data?.groups ?? []).find(
+                      (g) => g.code === activeSniRegion,
+                    );
+                    void handleRealityGroupSpeedtest((grp?.items ?? []).map((x) => x.domain));
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--primary)] hover:opacity-85 text-[11px] font-medium disabled:opacity-50"
+                >
+                  {realityBatchProbeMutation.isPending ? '⏳ 测速中...' : '⚡ 并发测速本组'}
+                </button>
+              </div>
+            </div>
+
+            {sniCatalogQuery.isLoading ? (
+              <LoadingBar text="正在加载推荐 SNI 池..." />
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-1.5">
+                  {(sniCatalogQuery.data?.groups ?? []).map((grp) => {
+                    const active = grp.code === activeSniRegion;
+                    return (
+                      <button
+                        key={grp.code}
+                        type="button"
+                        onClick={() => setActiveSniRegion(grp.code)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] border transition ${
+                          active
+                            ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)] font-medium'
+                            : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]'
+                        }`}
+                      >
+                        {grp.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                  {((sniCatalogQuery.data?.groups ?? []).find((g) => g.code === activeSniRegion)
+                    ?.items ?? []
+                  ).map((item) => {
+                    const scan = realityScanMap[item.domain.toLowerCase()];
+                    return (
+                      <div
+                        key={item.domain}
+                        className="px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-medium truncate">{item.domain}</div>
+                          <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                            {item.desc}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {scan &&
+                            (scan.ok ? (
+                              <span
+                                className={`text-[11px] font-mono tabular-nums ${
+                                  scan.alpn === 'h2'
+                                    ? 'text-[var(--success)]'
+                                    : 'text-[var(--warning)]'
+                                }`}
+                              >
+                                {scan.rtt_ms}ms · {scan.alpn || 'TLS1.3'}
+                              </span>
+                            ) : (
+                              <span
+                                className="text-[11px] text-[var(--error)] max-w-[110px] truncate"
+                                title={scan.error}
+                              >
+                                不可用
+                              </span>
+                            ))}
+                          <button
+                            type="button"
+                            disabled={realityProbeMutation.isPending || !draft.node_uuid}
+                            onClick={() => void handleRealityProbe(item.domain)}
+                            className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px] disabled:opacity-50"
+                          >
+                            探测
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              applyRealityTarget(
+                                item.domain,
+                                item.domain,
+                                scan?.ok
+                                  ? `✓ 已选用推荐目标 ${item.domain}:443（${scan.rtt_ms} ms · ${scan.alpn || 'h2'}）`
+                                  : `✓ 已选用 CatEacc 推荐目标 ${item.domain}:443（${item.desc}）`,
+                              );
+                              setRealityProbeModalOpen(false);
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-[var(--primary-soft)] text-[var(--primary)] hover:opacity-85 text-[11px] font-medium"
+                          >
+                            选用
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       </Modal>
     </section>
   );

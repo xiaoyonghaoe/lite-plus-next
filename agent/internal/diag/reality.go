@@ -15,6 +15,10 @@ import (
 // ALPN h2/http/1.1 negotiation + leaf certificate SAN extraction + RTT measurement.
 func RunRealityProbe(ctx context.Context, req wsproto.ProxyRealityProbeRequest) wsproto.ProxyRealityProbeResponse {
 	target := strings.TrimSpace(req.Target)
+	target = strings.TrimPrefix(strings.TrimPrefix(target, "https://"), "http://")
+	if slash := strings.IndexByte(target, '/'); slash >= 0 {
+		target = target[:slash]
+	}
 	if target == "" {
 		return wsproto.ProxyRealityProbeResponse{OK: false, Error: "target is required"}
 	}

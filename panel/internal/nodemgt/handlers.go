@@ -32,6 +32,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("POST /api/v1/inbounds", operateScoped(s.handleCreateInbound(deps.Audit)))
 	mux.Handle("POST /api/v1/inbounds/reorder", operateScoped(s.handleReorderInbounds(deps.Audit)))
 	mux.Handle("POST /api/v1/inbounds/reality-probe", readScoped(s.handleRealityProbe))
+	mux.Handle("GET /api/v1/inbounds/reality-sni-catalog", readScoped(s.handleGetRealitySNICatalog))
+	mux.Handle("POST /api/v1/inbounds/reality-sni-catalog/refresh", operateScoped(s.handleRefreshRealitySNICatalog(deps.Audit)))
 	mux.Handle("GET /api/v1/inbounds/{id}", readScoped(s.handleGetInbound))
 	mux.Handle("PUT /api/v1/inbounds/{id}", operateScoped(s.handleUpdateInbound(deps.Audit)))
 	mux.Handle("DELETE /api/v1/inbounds/{id}", operateScoped(s.handleDeleteInbound(deps.Audit)))
@@ -259,6 +261,26 @@ func (s *Service) handleRealityProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, res)
+}
+
+func (s *Service) handleGetRealitySNICatalog(w http.ResponseWriter, r *http.Request) {
+	cat := s.GetRealitySNICatalog(r.Context())
+	apierr.WriteJSON(w, http.StatusOK, cat)
+}
+
+func (s *Service) handleRefreshRealitySNICatalog(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cat, err := s.RefreshRealitySNICatalog(r.Context())
+		if err != nil && len(cat.Groups) == 0 {
+			apierr.WriteError(w, apierr.Internal("failed refreshing SNI catalog: "+err.Error()))
+			return
+		}
+		recordAudit(r, auditSvc, "nodemgt.reality_sni_catalog.refresh", "system", "reality_sni_catalog", map[string]any{
+			"from_remote": cat.FromRemote,
+			"groups":      len(cat.Groups),
+		})
+		apierr.WriteJSON(w, http.StatusOK, cat)
+	}
 }
 
 func (s *Service) handleListVirtualInbounds(w http.ResponseWriter, r *http.Request) {

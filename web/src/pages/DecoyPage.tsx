@@ -1010,11 +1010,12 @@ export function DecoyPage() {
             ) : (
               <>
                 <div className="hidden md:block">
-                  <Table className="min-w-[720px]">
+                  <Table className="min-w-[820px]">
                     <TableHeader>
                       <TableRow>
                         <TableHead className="px-4">所属节点</TableHead>
-                        <TableHead className="px-3">绑定域名 / 本地路径</TableHead>
+                        <TableHead className="px-3">绑定域名</TableHead>
+                        <TableHead className="px-3">本地路径</TableHead>
                         <TableHead className="px-3">模式</TableHead>
                         <TableHead className="px-3">到期时间</TableHead>
                         <TableHead className="px-3">引用关系</TableHead>
@@ -1031,6 +1032,8 @@ export function DecoyPage() {
                           ...refDecoys.map((d) => `伪装:${d.domain}`),
                         ];
                         const locked = refNames.length > 0;
+                        const boundDomain = c.share_domain || c.domain || '—';
+                        const localPath = c.mode === 'file' ? c.cert_path || '—' : '—';
 
                         return (
                           <TableRow key={c.id}>
@@ -1038,7 +1041,21 @@ export function DecoyPage() {
                               {c.node_name || (c.node_uuid ? serverNameMap.get(c.node_uuid) : '--')}
                             </TableCell>
                             <TableCell className="px-3 font-mono whitespace-nowrap">
-                              {c.mode === 'file' ? c.cert_path : c.share_domain || c.domain}
+                              {boundDomain}
+                            </TableCell>
+                            <TableCell
+                              className={`px-3 font-mono whitespace-nowrap max-w-[240px] truncate ${
+                                localPath === '—' ? 'text-muted-foreground' : ''
+                              }`}
+                              title={
+                                c.mode === 'file' && c.cert_path
+                                  ? c.key_path
+                                    ? `${c.cert_path} / ${c.key_path}`
+                                    : c.cert_path
+                                  : undefined
+                              }
+                            >
+                              {localPath}
                             </TableCell>
                             <TableCell className="px-3 whitespace-nowrap">
                               <Pill variant={c.mode === 'root' ? 'primary' : 'muted'}>
@@ -1112,8 +1129,8 @@ export function DecoyPage() {
                     const locked = refNames.length > 0;
                     const nodeLabel =
                       c.node_name || (c.node_uuid ? serverNameMap.get(c.node_uuid) : '--');
-                    const displayTarget =
-                      c.mode === 'file' ? c.cert_path : c.share_domain || c.domain;
+                    const boundDomain = c.share_domain || c.domain || '—';
+                    const localPath = c.mode === 'file' ? c.cert_path || '—' : '—';
 
                     return (
                       <div
@@ -1123,7 +1140,7 @@ export function DecoyPage() {
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="font-mono font-semibold text-xs text-foreground break-all">
-                              {displayTarget}
+                              {boundDomain}
                             </div>
                             <div className="text-[11px] text-muted-foreground truncate">
                               节点：{nodeLabel}
@@ -1135,6 +1152,12 @@ export function DecoyPage() {
                         </div>
 
                         <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 text-[11px]">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-muted-foreground shrink-0">本地路径</span>
+                            <span className="font-mono text-foreground text-right break-all">
+                              {localPath}
+                            </span>
+                          </div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-muted-foreground shrink-0">到期 / 状态</span>
                             <span className="tabular-nums text-foreground">

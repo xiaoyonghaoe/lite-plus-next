@@ -54,27 +54,28 @@ type ManagerConfig struct {
 	OnInboundsChg func(activeInbounds int)
 }
 
-// NewManager creates a dual-core Proxy Manager.
+// NewManager creates a dual-core Proxy Manager wired to real embedded sing-box and xray-core runners by default.
 func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	if cfg.SingRunner == nil {
-		cfg.SingRunner = NewCoreRunner(CoreSingBox)
-	}
-	if cfg.XrayRunner == nil {
-		cfg.XrayRunner = NewCoreRunner(CoreXray)
-	}
 	layout := cfg.Layout
 	if layout == nil {
 		layout = agentrt.NewLayout("")
+	}
+	interceptor := NewInterceptor(layout)
+	if cfg.SingRunner == nil {
+		cfg.SingRunner = NewSingBoxRunner(interceptor)
+	}
+	if cfg.XrayRunner == nil {
+		cfg.XrayRunner = NewXrayRunner(interceptor)
 	}
 	m := &Manager{
 		layout:        layout,
 		logger:        cfg.Logger,
 		singRunner:    cfg.SingRunner,
 		xrayRunner:    cfg.XrayRunner,
-		interceptor:   NewInterceptor(layout),
+		interceptor:   interceptor,
 		geo:           NewGeoManager(layout.GeodataDir(), cfg.Logger),
 		certs:         NewCertManager(layout.CertsDir()),
 		canOverlap:    DetectDualStackOverlap(),
@@ -161,6 +162,11 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 		}
 	}
 
+	// Pre-populate interceptor policies & tag/auth_user maps before cores start accepting connections.
+	// On reload failure, rollbackLocked restores lastGood credentials cleanly.
+	m.interceptor.SetStatsEnabled(payload.StatsOn)
+	m.interceptor.ApplyCredentials(payload.Inbounds)
+
 	// Apply sing-box core.
 	var applyErr error
 	if hasSing {
@@ -187,10 +193,6 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 			RolledBack:    rolledBack,
 		}, fmt.Errorf("apply proxy config failed (rolled_back=%v): %w", rolledBack, applyErr)
 	}
-
-	// Update unified interceptor credentials & stats toggle.
-	m.interceptor.SetStatsEnabled(payload.StatsOn)
-	m.interceptor.ApplyCredentials(payload.Inbounds)
 
 	// Reconcile built-in decoy web server sites if wired.
 	if m.onDecoyApply != nil {

@@ -50,6 +50,15 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if strings.TrimSpace(cfg.Endpoint) != "" {
+		if err := wsclient.ValidateEndpoint(cfg.Endpoint, cfg.AllowInsecureWS); err != nil {
+			return nil, err
+		}
+	}
+	tlsCfg, err := wsclient.BuildTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
 	layout := agentrt.NewLayout(dataDir)
 	if err := layout.EnsureDirs(); err != nil {
 		return nil, fmt.Errorf("init AGENT_DATA_DIR: %w", err)
@@ -99,7 +108,7 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 
 	fwMgr := firewall.NewManager(firewall.Config{
 		Layout:        layout,
-		WatchdogProbe: buildPanelConnectivityProbe(cfg.Endpoint, cfg.BearerToken, cfg.InsecureSkipVerify),
+		WatchdogProbe: buildPanelConnectivityProbe(cfg.Endpoint, cfg.BearerToken, tlsCfg),
 		OnTamper: func(detail string) {
 			_ = client.SendEvent(wsproto.EventFirewallTampered, detail, nil)
 		},
@@ -598,7 +607,7 @@ func (a *AgentRuntime) Shutdown(ctx context.Context) {
 	_ = a.LogWatcher.FlushCursors()
 }
 
-func buildPanelConnectivityProbe(wsEndpoint, bearer string, insecureTLS bool) firewall.ConnectivityProbe {
+func buildPanelConnectivityProbe(wsEndpoint, bearer string, tlsCfg *tls.Config) firewall.ConnectivityProbe {
 	httpURL := strings.Replace(wsEndpoint, "wss://", "https://", 1)
 	httpURL = strings.Replace(httpURL, "ws://", "http://", 1)
 	if idx := strings.Index(httpURL, "/api/agent/ws"); idx > 0 {
@@ -613,8 +622,8 @@ func buildPanelConnectivityProbe(wsEndpoint, bearer string, insecureTLS bool) fi
 		MaxIdleConnsPerHost: 2,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	if insecureTLS {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	if tlsCfg != nil {
+		tr.TLSClientConfig = tlsCfg.Clone()
 	}
 	client := &http.Client{
 		Timeout:   2500 * time.Millisecond,
@@ -645,7 +654,10 @@ func main() {
 		endpoint             = flag.String("endpoint", os.Getenv("LITE_AGENT_ENDPOINT"), "Panel WSS endpoint (e.g. wss://panel.example.com/api/agent/ws)")
 		token                = flag.String("token", os.Getenv("LITE_AGENT_TOKEN"), "Agent Bearer token")
 		dataDir              = flag.String("data-dir", firstEnv(agentrt.DefaultDataDir, "LITE_AGENT_DATA_DIR", "AGENT_DATA_DIR"), "Agent state directory")
-		insecureTLS          = flag.Bool("insecure-tls", false, "Skip TLS verification when connecting to Panel")
+		caCert               = flag.String("ca-cert", os.Getenv("LITE_AGENT_CA_CERT"), "PEM CA certificate path for verifying Panel TLS")
+		tlsServerName        = flag.String("tls-server-name", os.Getenv("LITE_AGENT_TLS_SERVER_NAME"), "TLS SNI/ServerName override when connecting to Panel")
+		insecureTLS          = flag.Bool("insecure-tls", envBool("LITE_AGENT_INSECURE_TLS"), "Skip TLS verification when connecting to Panel")
+		allowInsecureWS      = flag.Bool("allow-insecure-ws", envBool("LITE_AGENT_ALLOW_INSECURE_WS"), "Allow unencrypted ws:// endpoint (local tests only)")
 		disablePublicIPProbe = flag.Bool("disable-public-ip-probe", envBool("LITE_AGENT_DISABLE_PUBLIC_IP_PROBE"), "Disable outbound public IP probing")
 		showVersion          = flag.Bool("version", false, "Print version and exit")
 		printSystemd         = flag.Bool("print-systemd", false, "Print hardened non-root systemd unit and exit")
@@ -671,6 +683,10 @@ func main() {
 		logger.Error("both --endpoint and --token (or LITE_AGENT_ENDPOINT/LITE_AGENT_TOKEN) are required")
 		os.Exit(2)
 	}
+	if err := wsclient.ValidateEndpoint(*endpoint, *allowInsecureWS); err != nil {
+		logger.Error("invalid agent endpoint", "err", err)
+		os.Exit(2)
+	}
 
 	// Apply low-memory GC=50 and Linux PR_SET_THP_DISABLE immediately on startup.
 	probeInit := probe.NewCollector(probe.Config{AgentVersion: agentVersion})
@@ -686,7 +702,10 @@ func main() {
 		BearerToken:        *token,
 		CFAccessClientID:   os.Getenv("CF_ACCESS_CLIENT_ID"),
 		CFAccessSecret:     os.Getenv("CF_ACCESS_CLIENT_SECRET"),
+		CACertPath:         *caCert,
+		TLSServerName:      *tlsServerName,
 		InsecureSkipVerify: *insecureTLS,
+		AllowInsecureWS:    *allowInsecureWS,
 		Logger:             logger,
 	}, *dataDir)
 	if err != nil {

@@ -339,23 +339,28 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 		}
 		targetTag := rt.OutboundTag
 		if strings.EqualFold(rt.FailoverPolicy, "failover") && rt.BackupOutbound != "" && rt.BackupOutbound != rt.OutboundTag {
-			if _, okPrimary := outboundTags[rt.OutboundTag]; okPrimary {
-				if _, okBackup := outboundTags[rt.BackupOutbound]; okBackup {
-					foTag := fmt.Sprintf("failover-%s-%d", sanitizeCode(rt.ID), idx)
-					if _, exists := outboundTags[foTag]; !exists {
-						outbounds = append(outbounds, map[string]any{
-							"type":      "urltest",
-							"tag":       foTag,
-							"outbounds": []string{rt.OutboundTag, rt.BackupOutbound},
-							"url":       "https://www.gstatic.com/generate_204",
-							"interval":  "3m",
-							"tolerance": 150,
-						})
-						outboundTags[foTag] = struct{}{}
-					}
-					targetTag = foTag
+			_, okPrimary := outboundTags[rt.OutboundTag]
+			_, okBackup := outboundTags[rt.BackupOutbound]
+			if okPrimary && okBackup {
+				foTag := fmt.Sprintf("failover-%s-%d", sanitizeCode(rt.ID), idx)
+				if _, exists := outboundTags[foTag]; !exists {
+					outbounds = append(outbounds, map[string]any{
+						"type":      "urltest",
+						"tag":       foTag,
+						"outbounds": []string{rt.OutboundTag, rt.BackupOutbound},
+						"url":       "https://www.gstatic.com/generate_204",
+						"interval":  "3m",
+						"tolerance": 150,
+					})
+					outboundTags[foTag] = struct{}{}
 				}
+				targetTag = foTag
+			} else if !okPrimary && okBackup {
+				targetTag = rt.BackupOutbound
 			}
+		}
+		if _, exists := outboundTags[targetTag]; !exists {
+			continue
 		}
 		rtCopy := rt
 		rtCopy.OutboundTag = targetTag
@@ -670,8 +675,12 @@ func compileSingBoxOutbound(ob wsproto.ProxyOutboundSpec) (map[string]any, error
 		if method != "" {
 			m["method"] = method
 		}
-		if v := strSetting(ob.Settings, "password"); v != "" {
-			m["password"] = v
+		pass := strSetting(ob.Settings, "password")
+		if pass == "" {
+			pass = strSetting(ob.Settings, "server_key")
+		}
+		if pass != "" {
+			m["password"] = pass
 		}
 	case "hysteria2":
 		if v := strSetting(ob.Settings, "password"); v != "" {
@@ -995,23 +1004,31 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 		if len(rt.InboundTags) > 0 && !intersectsTagMap(rt.InboundTags, xrayTags) {
 			continue
 		}
+		rtCopy := rt
 		balancerTag := ""
 		if strings.EqualFold(rt.FailoverPolicy, "failover") && rt.BackupOutbound != "" && rt.BackupOutbound != rt.OutboundTag {
-			if _, okPrimary := xrayOutboundTags[rt.OutboundTag]; okPrimary {
-				if _, okBackup := xrayOutboundTags[rt.BackupOutbound]; okBackup {
-					balancerTag = fmt.Sprintf("failover-%s-%d", sanitizeCode(rt.ID), idx)
-					balancers = append(balancers, map[string]any{
-						"tag":         balancerTag,
-						"selector":    []string{rt.OutboundTag, rt.BackupOutbound},
-						"fallbackTag": rt.BackupOutbound,
-						"strategy":    map[string]any{"type": "leastPing"},
-					})
-					observatoryTags[rt.OutboundTag] = struct{}{}
-					observatoryTags[rt.BackupOutbound] = struct{}{}
-				}
+			_, okPrimary := xrayOutboundTags[rt.OutboundTag]
+			_, okBackup := xrayOutboundTags[rt.BackupOutbound]
+			if okPrimary && okBackup {
+				balancerTag = fmt.Sprintf("failover-%s-%d", sanitizeCode(rt.ID), idx)
+				balancers = append(balancers, map[string]any{
+					"tag":         balancerTag,
+					"selector":    []string{rt.OutboundTag, rt.BackupOutbound},
+					"fallbackTag": rt.BackupOutbound,
+					"strategy":    map[string]any{"type": "leastPing"},
+				})
+				observatoryTags[rt.OutboundTag] = struct{}{}
+				observatoryTags[rt.BackupOutbound] = struct{}{}
+			} else if !okPrimary && okBackup {
+				rtCopy.OutboundTag = rt.BackupOutbound
 			}
 		}
-		rule, err := compileXrayRoute(rt, xrayTags, balancerTag)
+		if balancerTag == "" {
+			if _, exists := xrayOutboundTags[rtCopy.OutboundTag]; !exists {
+				continue
+			}
+		}
+		rule, err := compileXrayRoute(rtCopy, xrayTags, balancerTag)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1348,8 +1365,12 @@ func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[st
 		if method == "" {
 			method = strSetting(ob.Settings, "ss_method")
 		}
+		pass := strSetting(ob.Settings, "password")
+		if pass == "" {
+			pass = strSetting(ob.Settings, "server_key")
+		}
 		m["settings"] = map[string]any{
-			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "method": method, "password": strSetting(ob.Settings, "password")}},
+			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "method": method, "password": pass}},
 		}
 	case "http", "socks":
 		srv := map[string]any{"address": ob.Address, "port": ob.Port}

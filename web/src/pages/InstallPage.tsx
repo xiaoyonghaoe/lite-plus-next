@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Loader2 } from 'lucide-react';
+import { Check, ChevronDown, Loader2, Moon, Palette, Sun } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
@@ -9,11 +9,30 @@ import { InstallSetupSchema, type InstallSetupInput } from '@/api/schemas';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label } from '@/components/ui/input';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/overlays';
+import { useTheme } from '@/lib/theme';
+import { cn } from '@/lib/utils';
 
 export function InstallPage() {
   const navigate = useNavigate();
   const setupMutation = useInstallSetupMutation();
   const [serverError, setServerError] = useState<string | null>(null);
+  const {
+    colorTheme,
+    darkMode,
+    themeOption,
+    activeSwatch,
+    themes,
+    setColorTheme,
+    toggleDarkMode,
+  } = useTheme();
 
   const {
     register,
@@ -46,7 +65,64 @@ export function InstallPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
+    <div className="min-h-screen auth-backdrop flex flex-col items-center justify-center p-4 relative">
+      <div className="fixed top-4 right-4 z-20 flex items-center gap-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="default"
+              className="h-8 gap-2 px-2.5 bg-card/90 backdrop-blur"
+              title="切换主题配色"
+              aria-label="切换主题配色"
+            >
+              <Palette className="h-3.5 w-3.5 text-muted-foreground" />
+              <span
+                className="h-2.5 w-2.5 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                style={{ backgroundColor: activeSwatch }}
+              />
+              <span>{themeOption.name}</span>
+              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuLabel>主题配色</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {themes.map((t) => {
+              const swatch = darkMode ? t.darkSwatch : t.lightSwatch;
+              const active = t.id === colorTheme;
+              return (
+                <DropdownMenuItem
+                  key={t.id}
+                  onSelect={() => setColorTheme(t.id)}
+                  className="justify-between py-2"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="h-3.5 w-3.5 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                      style={{ backgroundColor: swatch }}
+                    />
+                    <span className={cn('truncate', active && 'font-semibold text-foreground')}>
+                      {t.name}
+                    </span>
+                  </span>
+                  {active && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          variant="outline"
+          size="icon"
+          onClick={toggleDarkMode}
+          title="切换深色/浅色主题"
+          aria-label="切换深色/浅色主题"
+          className="h-8 w-8 bg-card/90 backdrop-blur"
+        >
+          {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+        </Button>
+      </div>
       <Card className="w-full max-w-[420px] shadow-lg">
         <CardHeader className="items-center text-center space-y-2 pb-4">
           <div className="h-10 w-10 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm">

@@ -47,6 +47,7 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 	}
 	authUsersBySource := make(map[sourceKey][]string)
 	inboundTagByID := make(map[string]string)
+	inboundHasVirtuals := make(map[string]bool)
 
 	for _, inb := range inbounds {
 		if !inb.Enabled {
@@ -54,6 +55,7 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		}
 		tag := "inb-" + inb.ID
 		inboundTagByID[inb.ID] = tag
+		inboundHasVirtuals[inb.ID] = len(inb.VirtualInbounds) > 0
 
 		settingsMap := make(map[string]any)
 		rawSt, _ := json.Marshal(inb.Settings)
@@ -169,6 +171,9 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 				}
 			}
 		}
+		if ob.SourceInboundID != "" {
+			s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.SourceInboundID, ob.Protocol, merged)
+		}
 		// Normalize outbound keys for Agent proxy compiler (method & password).
 		if _, hasMethod := merged["method"]; !hasMethod {
 			if sm, ok := merged["ss_method"]; ok && sm != "" {
@@ -215,13 +220,21 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		}
 		if len(rt.Sources) > 0 {
 			var tags, authUsers []string
+			hasVirtualSource := false
+			hasInboundWithVirtuals := false
 			for _, rs := range rt.Sources {
-				if t, ok := inboundTagByID[rs.InboundID]; ok {
-					tags = append(tags, t)
+				t, ok := inboundTagByID[rs.InboundID]
+				if !ok {
+					continue
+				}
+				tags = append(tags, t)
+				if inboundHasVirtuals[rs.InboundID] {
+					hasInboundWithVirtuals = true
 				}
 				var vid int64
 				if rs.VirtualInboundID != nil {
 					vid = *rs.VirtualInboundID
+					hasVirtualSource = true
 				}
 				// Spec 2.3.3: virtual inbound rules match auth_users=<user>@v<vid>;
 				// bare physical inbound rules match non-virtual auth_users=<user>.
@@ -229,6 +242,14 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 			}
 			spec.InboundTags = dedupStrings(tags)
 			spec.AuthUsers = dedupStrings(authUsers)
+			// Never widen a source-restricted route into a global or cross-virtual-inbound match
+			// when none of its source inbounds exist on this node or its virtual/bare source has 0 active users.
+			if len(spec.InboundTags) == 0 {
+				continue
+			}
+			if len(spec.AuthUsers) == 0 && (hasVirtualSource || hasInboundWithVirtuals) {
+				continue
+			}
 		}
 		payload.Routes = append(payload.Routes, spec)
 

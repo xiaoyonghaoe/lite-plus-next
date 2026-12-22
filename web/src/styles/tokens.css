@@ -1,8 +1,331 @@
-/* shadcn/ui Zinc (New York) Design Tokens — Light & Dark */
-:root {
+/* shadcn/ui Multi-Theme Design Tokens — 7 Curated Color Themes × Light & Dark */
+
+/* Default Theme: 经典蓝 (blue) */
+:root,
+:root[data-theme='blue'] {
   --radius: 0.5rem;
 
   /* Core shadcn/ui surfaces */
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #eff6ff;
+  --accent-foreground: #1d4ed8;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --ring: #2563eb;
+
+  /* App semantic aliases */
+  --card-border: #e2e8f0;
+  --content: #f1f5f9;
+  --sidebar: #ffffff;
+  --primary-soft: rgba(37, 99, 235, 0.1);
+  --success: #16a34a;
+  --warning: #d97706;
+  --error: #dc2626;
+  --code-foreground: #1e293b;
+}
+
+:root.dark,
+:root.dark[data-theme='blue'] {
+  --background: #090d16;
+  --foreground: #f8fafc;
+  --card: #111827;
+  --card-foreground: #f8fafc;
+  --popover: #111827;
+  --popover-foreground: #f8fafc;
+  --primary: #3b82f6;
+  --primary-foreground: #ffffff;
+  --secondary: #1e293b;
+  --secondary-foreground: #f8fafc;
+  --muted: #161f30;
+  --muted-foreground: #94a3b8;
+  --accent: #172554;
+  --accent-foreground: #93c5fd;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: #1e293b;
+  --input: #1e293b;
+  --ring: #3b82f6;
+
+  --card-border: #1e293b;
+  --content: #0f172a;
+  --sidebar: #0c1220;
+  --primary-soft: rgba(59, 130, 246, 0.16);
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --error: #ef4444;
+  --code-foreground: #e2e8f0;
+}
+
+/* 星河靛 (indigo) */
+:root[data-theme='indigo'] {
+  --background: #f8f9fc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #4f46e5;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f2f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f2f9;
+  --muted-foreground: #646880;
+  --accent: #eef2ff;
+  --accent-foreground: #4338ca;
+  --border: #e2e4f0;
+  --input: #e2e4f0;
+  --ring: #4f46e5;
+
+  --card-border: #e2e4f0;
+  --content: #f1f2f9;
+  --sidebar: #ffffff;
+  --primary-soft: rgba(79, 70, 229, 0.1);
+}
+
+:root.dark[data-theme='indigo'] {
+  --background: #0a0b14;
+  --foreground: #f8fafc;
+  --card: #121423;
+  --card-foreground: #f8fafc;
+  --popover: #121423;
+  --popover-foreground: #f8fafc;
+  --primary: #6366f1;
+  --primary-foreground: #ffffff;
+  --secondary: #1e2038;
+  --secondary-foreground: #f8fafc;
+  --muted: #16182b;
+  --muted-foreground: #989cb8;
+  --accent: #1e1b4b;
+  --accent-foreground: #a5b4fc;
+  --border: #232642;
+  --input: #232642;
+  --ring: #6366f1;
+
+  --card-border: #232642;
+  --content: #0f1120;
+  --sidebar: #0d0f1b;
+  --primary-soft: rgba(99, 102, 241, 0.16);
+}
+
+/* 翡翠绿 (emerald) */
+:root[data-theme='emerald'] {
+  --background: #f7faf9;
+  --foreground: #0c1f1a;
+  --card: #ffffff;
+  --card-foreground: #0c1f1a;
+  --popover: #ffffff;
+  --popover-foreground: #0c1f1a;
+  --primary: #059669;
+  --primary-foreground: #ffffff;
+  --secondary: #eef5f2;
+  --secondary-foreground: #0c1f1a;
+  --muted: #eef5f2;
+  --muted-foreground: #58726a;
+  --accent: #ecfdf5;
+  --accent-foreground: #047857;
+  --border: #dce8e3;
+  --input: #dce8e3;
+  --ring: #059669;
+
+  --card-border: #dce8e3;
+  --content: #eef5f2;
+  --sidebar: #ffffff;
+  --primary-soft: rgba(5, 150, 105, 0.1);
+}
+
+:root.dark[data-theme='emerald'] {
+  --background: #08100e;
+  --foreground: #f4faf7;
+  --card: #0f1a17;
+  --card-foreground: #f4faf7;
+  --popover: #0f1a17;
+  --popover-foreground: #f4faf7;
+  --primary: #10b981;
+  --primary-foreground: #022c22;
+  --secondary: #172823;
+  --secondary-foreground: #f4faf7;
+  --muted: #12201c;
+  --muted-foreground: #8fb0a5;
+  --accent: #064e3b;
+  --accent-foreground: #6ee7b7;
+  --border: #1e332c;
+  --input: #1e332c;
+  --ring: #10b981;
+
+  --card-border: #1e332c;
+  --content: #0c1613;
+  --sidebar: #0b1412;
+  --primary-soft: rgba(16, 185, 129, 0.16);
+}
+
+/* 优雅紫 (violet) */
+:root[data-theme='violet'] {
+  --background: #faf9fc;
+  --foreground: #141021;
+  --card: #ffffff;
+  --card-foreground: #141021;
+  --popover: #ffffff;
+  --popover-foreground: #141021;
+  --primary: #7c3aed;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f1f8;
+  --secondary-foreground: #141021;
+  --muted: #f3f1f8;
+  --muted-foreground: #6c6482;
+  --accent: #f5f3ff;
+  --accent-foreground: #6d28d9;
+  --border: #e6e2f0;
+  --input: #e6e2f0;
+  --ring: #7c3aed;
+
+  --card-border: #e6e2f0;
+  --content: #f3f1f8;
+  --sidebar: #ffffff;
+  --primary-soft: rgba(124, 58, 237, 0.1);
+}
+
+:root.dark[data-theme='violet'] {
+  --background: #0d0a14;
+  --foreground: #f8f7fc;
+  --card: #151122;
+  --card-foreground: #f8f7fc;
+  --popover: #151122;
+  --popover-foreground: #f8f7fc;
+  --primary: #8b5cf6;
+  --primary-foreground: #ffffff;
+  --secondary: #221c35;
+  --secondary-foreground: #f8f7fc;
+  --muted: #1a1529;
+  --muted-foreground: #a097b8;
+  --accent: #2e1065;
+  --accent-foreground: #c4b5fd;
+  --border: #2a2340;
+  --input: #2a2340;
+  --ring: #8b5cf6;
+
+  --card-border: #2a2340;
+  --content: #120e1d;
+  --sidebar: #100d1a;
+  --primary-soft: rgba(139, 92, 246, 0.16);
+}
+
+/* 琥珀橙 (amber) */
+:root[data-theme='amber'] {
+  --background: #fcfaf7;
+  --foreground: #1c1917;
+  --card: #ffffff;
+  --card-foreground: #1c1917;
+  --popover: #ffffff;
+  --popover-foreground: #1c1917;
+  --primary: #d97706;
+  --primary-foreground: #ffffff;
+  --secondary: #f5f2ec;
+  --secondary-foreground: #1c1917;
+  --muted: #f5f2ec;
+  --muted-foreground: #78716c;
+  --accent: #fffbeb;
+  --accent-foreground: #b45309;
+  --border: #e7e2d9;
+  --input: #e7e2d9;
+  --ring: #d97706;
+
+  --card-border: #e7e2d9;
+  --content: #f5f2ec;
+  --sidebar: #ffffff;
+  --primary-soft: rgba(217, 119, 6, 0.11);
+}
+
+:root.dark[data-theme='amber'] {
+  --background: #100d0a;
+  --foreground: #fafaf9;
+  --card: #191511;
+  --card-foreground: #fafaf9;
+  --popover: #191511;
+  --popover-foreground: #fafaf9;
+  --primary: #f59e0b;
+  --primary-foreground: #1c1917;
+  --secondary: #29221b;
+  --secondary-foreground: #fafaf9;
+  --muted: #201b15;
+  --muted-foreground: #a8a29e;
+  --accent: #451a03;
+  --accent-foreground: #fcd34d;
+  --border: #302820;
+  --input: #302820;
+  --ring: #f59e0b;
+
+  --card-border: #302820;
+  --content: #16120e;
+  --sidebar: #14110d;
+  --primary-soft: rgba(245, 158, 11, 0.16);
+}
+
+/* 玫瑰红 (rose) */
+:root[data-theme='rose'] {
+  --background: #fcf9fa;
+  --foreground: #181316;
+  --card: #ffffff;
+  --card-foreground: #181316;
+  --popover: #ffffff;
+  --popover-foreground: #181316;
+  --primary: #e11d48;
+  --primary-foreground: #ffffff;
+  --secondary: #f6eff1;
+  --secondary-foreground: #181316;
+  --muted: #f6eff1;
+  --muted-foreground: #71646a;
+  --accent: #fff1f2;
+  --accent-foreground: #be123c;
+  --border: #ebe0e4;
+  --input: #ebe0e4;
+  --ring: #e11d48;
+
+  --card-border: #ebe0e4;
+  --content: #f6eff1;
+  --sidebar: #ffffff;
+  --primary-soft: rgba(225, 29, 72, 0.1);
+}
+
+:root.dark[data-theme='rose'] {
+  --background: #110a0d;
+  --foreground: #fafafa;
+  --card: #1a1115;
+  --card-foreground: #fafafa;
+  --popover: #1a1115;
+  --popover-foreground: #fafafa;
+  --primary: #f43f5e;
+  --primary-foreground: #ffffff;
+  --secondary: #2b1b22;
+  --secondary-foreground: #fafafa;
+  --muted: #22151b;
+  --muted-foreground: #a899a0;
+  --accent: #4c0519;
+  --accent-foreground: #fda4af;
+  --border: #332029;
+  --input: #332029;
+  --ring: #f43f5e;
+
+  --card-border: #332029;
+  --content: #160e12;
+  --sidebar: #150d11;
+  --primary-soft: rgba(244, 63, 94, 0.16);
+}
+
+/* 极简黑 (zinc) */
+:root[data-theme='zinc'] {
   --background: #fafafa;
   --foreground: #09090b;
   --card: #ffffff;
@@ -17,24 +340,18 @@
   --muted-foreground: #71717a;
   --accent: #f4f4f5;
   --accent-foreground: #18181b;
-  --destructive: #dc2626;
-  --destructive-foreground: #fafafa;
   --border: #e4e4e7;
   --input: #e4e4e7;
   --ring: #18181b;
 
-  /* App semantic aliases (compatible with existing components) */
   --card-border: #e4e4e7;
   --content: #f4f4f5;
   --sidebar: #ffffff;
   --primary-soft: rgba(24, 24, 27, 0.08);
-  --success: #16a34a;
-  --warning: #d97706;
-  --error: #dc2626;
   --code-foreground: #18181b;
 }
 
-.dark {
+:root.dark[data-theme='zinc'] {
   --background: #09090b;
   --foreground: #fafafa;
   --card: #111114;
@@ -49,19 +366,13 @@
   --muted-foreground: #a1a1aa;
   --accent: #27272a;
   --accent-foreground: #fafafa;
-  --destructive: #ef4444;
-  --destructive-foreground: #fafafa;
   --border: #27272a;
   --input: #27272a;
   --ring: #d4d4d8;
 
-  /* App semantic aliases */
   --card-border: #27272a;
   --content: #18181b;
   --sidebar: #0c0c0f;
   --primary-soft: rgba(250, 250, 250, 0.1);
-  --success: #22c55e;
-  --warning: #f59e0b;
-  --error: #ef4444;
   --code-foreground: #e4e4e7;
 }

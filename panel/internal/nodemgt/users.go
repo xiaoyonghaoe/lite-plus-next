@@ -467,7 +467,16 @@ func (s *Service) CreateUser(ctx context.Context, in ProxyUserInput) (*ProxyUser
 		return nil, nil, err
 	}
 
-	for _, nid := range affectedNodes {
+	var affectedInboundIDs []string
+	for _, g := range grants {
+		affectedInboundIDs = append(affectedInboundIDs, g.InboundID)
+	}
+	var linkedOutboundNodes []string
+	for _, iid := range dedupStrings(affectedInboundIDs) {
+		linkedOutboundNodes = append(linkedOutboundNodes, s.syncLinkedOutboundsForInbound(ctx, iid)...)
+	}
+
+	for _, nid := range dedupStrings(append(affectedNodes, linkedOutboundNodes...)) {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	s.notifySubDirty(ctx, []string{userID}, false)
@@ -590,12 +599,26 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, in ProxyUserInp
 		return nil, nil, err
 	}
 
+	var affectedInboundIDs []string
+	for _, g := range existing.Grants {
+		affectedInboundIDs = append(affectedInboundIDs, g.InboundID)
+	}
+	if in.Grants != nil {
+		for _, g := range *in.Grants {
+			affectedInboundIDs = append(affectedInboundIDs, g.InboundID)
+		}
+	}
+	var linkedOutboundNodes []string
+	for _, iid := range dedupStrings(affectedInboundIDs) {
+		linkedOutboundNodes = append(linkedOutboundNodes, s.syncLinkedOutboundsForInbound(ctx, iid)...)
+	}
+
 	allNodes := dedupStrings(append(prevNodes, nextNodes...))
 	// If transitioned to disabled, immediately kick active sessions via proxy.user.revoke!
 	if status == "disabled" && existing.Status != "disabled" {
 		s.broadcastUserRevoke(ctx, allNodes, userID, "user_disabled")
 	}
-	for _, nid := range allNodes {
+	for _, nid := range dedupStrings(append(allNodes, linkedOutboundNodes...)) {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	s.notifySubDirty(ctx, []string{userID}, false)
@@ -621,8 +644,16 @@ func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM proxy_users WHERE id = ?`, userID); err != nil {
 		return err
 	}
+	var deletedGrantInbounds []string
+	for _, g := range existing.Grants {
+		deletedGrantInbounds = append(deletedGrantInbounds, g.InboundID)
+	}
+	var linkedOutboundNodes []string
+	for _, iid := range dedupStrings(deletedGrantInbounds) {
+		linkedOutboundNodes = append(linkedOutboundNodes, s.syncLinkedOutboundsForInbound(ctx, iid)...)
+	}
 	s.broadcastUserRevoke(ctx, nodes, userID, "user_deleted")
-	for _, nid := range nodes {
+	for _, nid := range dedupStrings(append(nodes, linkedOutboundNodes...)) {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	for _, tok := range oldTokens {
@@ -865,6 +896,7 @@ func (s *Service) RotateUserCredentials(ctx context.Context, userID, inboundID s
 
 	nowStr := db.FormatUTC(s.now())
 	var nodes []string
+	var rotatedInboundIDs []string
 	for _, cr := range targets {
 		var st InboundSettings
 		_ = json.Unmarshal([]byte(cr.settingsJSON), &st)
@@ -884,9 +916,14 @@ func (s *Service) RotateUserCredentials(ctx context.Context, userID, inboundID s
 			return 0, err
 		}
 		nodes = append(nodes, cr.nodeUUID)
+		rotatedInboundIDs = append(rotatedInboundIDs, cr.inboundID)
 	}
 
-	for _, nid := range dedupStrings(nodes) {
+	var linkedOutboundNodes []string
+	for _, iid := range dedupStrings(rotatedInboundIDs) {
+		linkedOutboundNodes = append(linkedOutboundNodes, s.syncLinkedOutboundsForInbound(ctx, iid)...)
+	}
+	for _, nid := range dedupStrings(append(nodes, linkedOutboundNodes...)) {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	s.notifySubDirty(ctx, []string{userID}, false)
@@ -895,12 +932,12 @@ func (s *Service) RotateUserCredentials(ctx context.Context, userID, inboundID s
 
 // RevokeUserCredential soft-disables a credential row (enabled = 0) and pushes node snapshot.
 func (s *Service) RevokeUserCredential(ctx context.Context, userID string, credID int64) error {
-	var nodeUUID string
+	var inboundID, nodeUUID string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT i.node_uuid FROM user_inbound_credentials c
+		SELECT c.inbound_id, i.node_uuid FROM user_inbound_credentials c
 		JOIN inbounds i ON i.id = c.inbound_id
 		WHERE c.id = ? AND c.user_id = ?
-	`, credID, userID).Scan(&nodeUUID)
+	`, credID, userID).Scan(&inboundID, &nodeUUID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return apierr.NotFound(apierr.CodeNotFound, "credential not found")
@@ -910,7 +947,10 @@ func (s *Service) RevokeUserCredential(ctx context.Context, userID string, credI
 	if _, err := s.db.ExecContext(ctx, `UPDATE user_inbound_credentials SET enabled = 0 WHERE id = ?`, credID); err != nil {
 		return err
 	}
-	_ = s.PushNodeSnapshot(ctx, nodeUUID)
+	linkedOutboundNodes := s.syncLinkedOutboundsForInbound(ctx, inboundID)
+	for _, nid := range dedupStrings(append([]string{nodeUUID}, linkedOutboundNodes...)) {
+		_ = s.PushNodeSnapshot(ctx, nid)
+	}
 	s.notifySubDirty(ctx, []string{userID}, false)
 	return nil
 }
@@ -1047,6 +1087,19 @@ func (s *Service) RenewUser(ctx context.Context, userID string, in RenewUserInpu
 	}
 
 	s.pushUserSyncQuota(ctx, updated, "")
+	if u.Status == "expired" || (u.ExpiresAt != nil && *u.ExpiresAt != "" && func() bool { t, e := db.ParseUTC(*u.ExpiresAt); return e == nil && !t.After(now) }()) {
+		var grantInbs []string
+		for _, g := range updated.Grants {
+			grantInbs = append(grantInbs, g.InboundID)
+		}
+		var linkedNodes []string
+		for _, iid := range dedupStrings(grantInbs) {
+			linkedNodes = append(linkedNodes, s.syncLinkedOutboundsForInbound(ctx, iid)...)
+		}
+		for _, nid := range dedupStrings(append(s.findUserGrantedNodes(ctx, userID), linkedNodes...)) {
+			_ = s.PushNodeSnapshot(ctx, nid)
+		}
+	}
 	s.notifySubDirty(ctx, []string{userID}, false)
 	return updated, nil
 }

@@ -459,7 +459,7 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 	}
 
 	if in.DryRun {
-		affected := dedupStrings([]string{existing.NodeUUID, in.NodeUUID})
+		affected := dedupStrings(append([]string{existing.NodeUUID, in.NodeUUID}, s.listLinkedOutboundNodesForInbound(ctx, id)...))
 		return nil, &DryRunResult{
 			DryRun:        true,
 			Action:        "inbound.update",
@@ -570,11 +570,24 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 	}
 	_ = s.syncInboundConnLimit(ctx, updated, oldNodeForConn)
 
-	// Push snapshots & notify subscriptions.
+	// Automatically sync any outbounds imported from this inbound (address/port/protocol/settings/credentials)
+	// before pushing snapshots so relay nodes never dial stale IPs, ports, or rotated SS-2022 keys.
+	linkedOutboundNodes := s.syncLinkedOutboundsForInbound(ctx, updated.ID)
+
+	// Push landing node FIRST so it listens on the updated port/key before relay nodes dial it.
+	pushedNodes := map[string]struct{}{updated.NodeUUID: {}}
+	_ = s.PushNodeSnapshot(ctx, updated.NodeUUID)
 	if nodeMoved {
+		pushedNodes[existing.NodeUUID] = struct{}{}
 		_ = s.PushNodeSnapshot(ctx, existing.NodeUUID)
 	}
-	_ = s.PushNodeSnapshot(ctx, updated.NodeUUID)
+	for _, nid := range linkedOutboundNodes {
+		if _, already := pushedNodes[nid]; already {
+			continue
+		}
+		pushedNodes[nid] = struct{}{}
+		_ = s.PushNodeSnapshot(ctx, nid)
+	}
 	s.attachInboundSyncState(updated)
 	s.notifyUsersForInbound(ctx, updated.ID)
 	return updated, nil, nil

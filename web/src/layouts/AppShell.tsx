@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   BarChart3,
   Bell,
+  Check,
   ChevronDown,
   Cloud,
   GitBranch,
@@ -13,6 +14,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palette,
   Radio,
   Server,
   ShieldCheck,
@@ -45,6 +47,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/overlays';
 import { Pill, type PillVariant } from '@/components/ui/Pill';
+import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { NAV_GROUPS, findNavItemByPath, type ViewKey } from './nav';
 
@@ -54,7 +57,7 @@ interface AppShellProps {
 }
 
 function renderNavIcon(key: ViewKey): ReactNode {
-  const cls = 'h-4 w-4 shrink-0';
+  const cls = 'h-[18px] w-[18px] shrink-0';
   switch (key) {
     case 'dashboard':
       return <LayoutDashboard className={cls} />;
@@ -130,14 +133,15 @@ export function AppShell({ me, children }: AppShellProps) {
   }, [location.pathname]);
 
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    return window.localStorage.getItem('lite-plus-theme') === 'dark';
-  });
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', darkMode);
-    window.localStorage.setItem('lite-plus-theme', darkMode ? 'dark' : 'light');
-  }, [darkMode]);
+  const {
+    colorTheme,
+    darkMode,
+    themeOption,
+    activeSwatch,
+    themes,
+    setColorTheme,
+    toggleDarkMode,
+  } = useTheme();
 
   const servers = serversQuery.data ?? [];
   const totalNodes = servers.length;
@@ -210,17 +214,18 @@ export function AppShell({ me, children }: AppShellProps) {
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-background text-foreground">
       {/* Mobile Top Bar */}
-      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-12 bg-card/95 backdrop-blur border-b border-border">
+      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-card/95 backdrop-blur border-b border-border">
         <div className="flex items-center gap-2.5">
           <Button
             variant="outline"
             size="icon"
+            className="h-8 w-8"
             onClick={() => setMobileOpen(true)}
             aria-label="打开菜单"
           >
             <Menu className="h-4 w-4" />
           </Button>
-          <span className="font-semibold tracking-tight text-sm">Lite-Plus Next</span>
+          <span className="font-bold tracking-tight text-sm">Lite-Plus Next</span>
         </div>
         <Pill variant="success" className="tabular-nums">
           WSS {wssRatio}
@@ -238,26 +243,26 @@ export function AppShell({ me, children }: AppShellProps) {
       {/* Left Sidebar (shadcn/ui Sidebar aesthetic · 4 Groups · 15 Menus) */}
       <aside
         className={cn(
-          'fixed lg:sticky top-0 left-0 z-50 lg:z-20 h-screen w-60 shrink-0 bg-[var(--sidebar)] border-r border-border flex flex-col transform transition-transform duration-200',
+          'fixed lg:sticky top-0 left-0 z-50 lg:z-20 h-screen w-[272px] shrink-0 bg-[var(--sidebar)] border-r border-border flex flex-col transform transition-transform duration-200',
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
         )}
       >
-        <div className="px-4 h-14 border-b border-border flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-7 w-7 rounded-md bg-primary text-primary-foreground flex items-center justify-center font-bold text-xs shadow-sm shrink-0">
+        <div className="px-4 h-16 border-b border-border flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm shrink-0">
               L+
             </div>
             <div className="min-w-0">
-              <div className="font-semibold text-xs leading-tight tracking-tight truncate">
+              <div className="text-[15px] font-bold leading-tight tracking-tight truncate">
                 Lite-Plus Next
               </div>
-              <div className="text-[11px] text-muted-foreground truncate">sing-box + Xray</div>
+              <div className="text-xs text-muted-foreground truncate mt-0.5">sing-box + Xray</div>
             </div>
           </div>
           <Button
             variant="ghost"
             size="icon"
-            className="lg:hidden"
+            className="lg:hidden h-8 w-8"
             onClick={() => setMobileOpen(false)}
             aria-label="关闭菜单"
           >
@@ -265,13 +270,13 @@ export function AppShell({ me, children }: AppShellProps) {
           </Button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto scrollbar-thin px-2.5 py-3 space-y-4 text-xs">
+        <nav className="flex-1 overflow-y-auto scrollbar-thin px-3 py-4 space-y-5">
           {NAV_GROUPS.map((group) => (
             <div key={group.title} className="space-y-1">
-              <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted-foreground">
+              <div className="text-xs font-semibold tracking-wide px-3 pb-1 text-muted-foreground">
                 {group.title}
               </div>
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 {group.items.map((item) => {
                   const badge = getSidebarBadge(
                     item.key,
@@ -285,17 +290,17 @@ export function AppShell({ me, children }: AppShellProps) {
                       onClick={() => setMobileOpen(false)}
                       className={({ isActive }) =>
                         cn(
-                          'nav-item w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-left transition-colors',
+                          'nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm text-left transition-colors',
                           isActive ? 'nav-active' : 'text-muted-foreground hover:text-foreground',
                         )
                       }
                     >
-                      <span className="flex items-center gap-2 min-w-0">
+                      <span className="flex items-center gap-3 min-w-0">
                         {renderNavIcon(item.key)}
                         <span className="truncate">{item.label}</span>
                       </span>
                       {badge && (
-                        <Pill variant={badge.variant} className="text-[10px] px-1.5 py-0 tabular-nums">
+                        <Pill variant={badge.variant} className="text-[11px] px-2 py-0.5 tabular-nums">
                           {badge.text}
                         </Pill>
                       )}
@@ -307,15 +312,15 @@ export function AppShell({ me, children }: AppShellProps) {
           ))}
         </nav>
 
-        <div className="p-2.5 border-t border-border space-y-2 text-xs shrink-0">
-          <div className="px-2.5 py-2 rounded-md bg-muted/60 border border-border flex items-center justify-between">
+        <div className="p-3 border-t border-border space-y-2.5 text-xs shrink-0">
+          <div className="px-3 py-2.5 rounded-lg bg-muted/60 border border-border flex items-center justify-between">
             <div className="min-w-0">
-              <div className="font-medium text-[11px] text-foreground">Agent 沙箱状态</div>
-              <div className="text-[10px] text-muted-foreground mt-0.5">lite-agent · 零 root</div>
+              <div className="font-medium text-xs text-foreground">Agent 沙箱状态</div>
+              <div className="text-[11px] text-muted-foreground mt-0.5">lite-agent · 零 root</div>
             </div>
             <span
               className={cn(
-                'h-2 w-2 rounded-full shrink-0',
+                'h-2.5 w-2.5 rounded-full shrink-0',
                 onlineNodes > 0
                   ? 'bg-[var(--success)]'
                   : totalNodes > 0
@@ -324,35 +329,83 @@ export function AppShell({ me, children }: AppShellProps) {
               )}
             />
           </div>
-          <div className="flex lg:hidden items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="sm"
-              className="flex-1"
-              onClick={() => setDarkMode((prev) => !prev)}
-            >
-              {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              <span>{darkMode ? '浅色' : '暗色'}</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="flex-1 text-[var(--error)]"
-              onClick={() => logoutMutation.mutate()}
-              disabled={logoutMutation.isPending}
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>退出</span>
-            </Button>
+          <div className="space-y-1.5 lg:hidden">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full h-8 justify-between px-2.5"
+                  aria-label="切换主题配色"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Palette className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                      style={{ backgroundColor: activeSwatch }}
+                    />
+                    <span className="truncate">{themeOption.name}</span>
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" side="top" className="w-52">
+                <DropdownMenuLabel>主题配色</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {themes.map((t) => {
+                  const swatch = darkMode ? t.darkSwatch : t.lightSwatch;
+                  const active = t.id === colorTheme;
+                  return (
+                    <DropdownMenuItem
+                      key={t.id}
+                      onSelect={() => setColorTheme(t.id)}
+                      className="justify-between py-2"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="h-3.5 w-3.5 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                          style={{ backgroundColor: swatch }}
+                        />
+                        <span className={cn('truncate', active && 'font-semibold text-foreground')}>
+                          {t.name}
+                        </span>
+                      </span>
+                      {active && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                className="flex-1 h-8"
+                onClick={toggleDarkMode}
+              >
+                {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                <span>{darkMode ? '浅色' : '暗色'}</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="flex-1 h-8 text-[var(--error)]"
+                onClick={() => logoutMutation.mutate()}
+                disabled={logoutMutation.isPending}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>退出</span>
+              </Button>
+            </div>
           </div>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="hidden lg:flex sticky top-0 z-20 h-14 items-center justify-between px-6 bg-card/85 backdrop-blur border-b border-border shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-sm font-semibold tracking-tight truncate">
+        <header className="hidden lg:flex sticky top-0 z-20 h-16 items-center justify-between px-6 bg-card/85 backdrop-blur border-b border-border shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="text-base font-semibold tracking-tight truncate">
               {activeItem.pageTitle}
             </h1>
             <Pill variant={topbarBadgeVariant} className="tabular-nums">
@@ -369,10 +422,55 @@ export function AppShell({ me, children }: AppShellProps) {
               />
               <span>WSS {wssRatio} 在线</span>
             </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="default"
+                  className="h-8 gap-2 px-2.5"
+                  title="切换主题配色"
+                  aria-label="切换主题配色"
+                >
+                  <Palette className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span
+                    className="h-2.5 w-2.5 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                    style={{ backgroundColor: activeSwatch }}
+                  />
+                  <span>{themeOption.name}</span>
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuLabel>主题配色</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {themes.map((t) => {
+                  const swatch = darkMode ? t.darkSwatch : t.lightSwatch;
+                  const active = t.id === colorTheme;
+                  return (
+                    <DropdownMenuItem
+                      key={t.id}
+                      onSelect={() => setColorTheme(t.id)}
+                      className="justify-between py-2"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="h-3.5 w-3.5 rounded-full shrink-0 ring-1 ring-black/15 dark:ring-white/25"
+                          style={{ backgroundColor: swatch }}
+                        />
+                        <span className={cn('truncate', active && 'font-semibold text-foreground')}>
+                          {t.name}
+                        </span>
+                      </span>
+                      {active && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="outline"
               size="icon"
-              onClick={() => setDarkMode((prev) => !prev)}
+              onClick={toggleDarkMode}
               title="切换深色/浅色主题"
               aria-label="切换深色/浅色主题"
               className="h-8 w-8"
@@ -392,9 +490,7 @@ export function AppShell({ me, children }: AppShellProps) {
               <DropdownMenuContent align="end">
                 <DropdownMenuLabel>管理员 · {adminName}</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => setDarkMode((prev) => !prev)}
-                >
+                <DropdownMenuItem onSelect={toggleDarkMode}>
                   {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
                   <span>切换为{darkMode ? '浅色' : '深色'}模式</span>
                 </DropdownMenuItem>

@@ -2,8 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { initTheme } from './lib/theme';
 import './styles/tokens.css';
 import './styles/global.css';
+
+// Apply persisted color theme & light/dark mode before first paint (zero flash).
+initTheme();
 
 const queryClient = new QueryClient({
   defaultOptions: {

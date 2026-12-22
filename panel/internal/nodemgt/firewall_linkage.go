@@ -546,5 +546,25 @@ func (s *Service) OnServerIPChanged(ctx context.Context, changedNodeUUID string)
 		}
 	}
 
+	// 3. Linked outbound follow: update any outbounds importing an inbound on changedNodeUUID
+	// so relay nodes immediately receive the new landing IP.
+	if inbRows, ierr := s.db.QueryContext(ctx, `SELECT id FROM inbounds WHERE node_uuid = ?`, changedNodeUUID); ierr == nil {
+		var nodeInbIDs []string
+		for inbRows.Next() {
+			var iid string
+			if inbRows.Scan(&iid) == nil && iid != "" {
+				nodeInbIDs = append(nodeInbIDs, iid)
+			}
+		}
+		_ = inbRows.Close()
+		var outboundNodesToPush []string
+		for _, iid := range nodeInbIDs {
+			outboundNodesToPush = append(outboundNodesToPush, s.syncLinkedOutboundsForInbound(ctx, iid)...)
+		}
+		for _, nid := range dedupStrings(outboundNodesToPush) {
+			_ = s.PushNodeSnapshot(ctx, nid)
+		}
+	}
+
 	return nil
 }

@@ -97,11 +97,104 @@ func (b *PlatformBackend) ScanHostRules(ctx context.Context) ([]wsproto.Firewall
 	return rules, nil
 }
 
+func (b *PlatformBackend) useNFT() bool {
+	return HasNetlinkNetfilter() && commandExists("nft")
+}
+
 func (b *PlatformBackend) ApplyNFT(ctx context.Context, script string) error {
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nft apply failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// ApplyPolicy applies the normalized firewall payload via nftables when available,
+// or falls back to iptables-restore / ip6tables-restore on legacy Linux kernels without nft.
+func (b *PlatformBackend) ApplyPolicy(ctx context.Context, p wsproto.FirewallApplyPayload) error {
+	if b.useNFT() {
+		return b.ApplyNFT(ctx, RenderNFTablesScript(p))
+	}
+	if !commandExists("iptables-restore") {
+		return fmt.Errorf("neither nft nor iptables-restore is available on host")
+	}
+	v4Script, v6Script := RenderIPTablesScripts(p)
+	if err := runRestore(ctx, "iptables-restore", v4Script); err != nil {
+		return err
+	}
+	if err := ensureIPTablesJump(ctx, "iptables"); err != nil {
+		return err
+	}
+	if commandExists("ip6tables-restore") {
+		if err := runRestore(ctx, "ip6tables-restore", v6Script); err != nil {
+			return err
+		}
+		_ = ensureIPTablesJump(ctx, "ip6tables")
+	}
+	return nil
+}
+
+// ClearPolicy removes the managed nftables table or flushes/unhooks LITEPLUS_INPUT in iptables.
+func (b *PlatformBackend) ClearPolicy(ctx context.Context) error {
+	if b.useNFT() {
+		return b.ApplyNFT(ctx, fmt.Sprintf("table inet %s\ndelete table inet %s\n", TableName, TableName))
+	}
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		if !commandExists(bin) {
+			continue
+		}
+		_ = exec.CommandContext(ctx, bin, "-D", "INPUT", "-j", IPTablesChainName).Run()
+		_ = exec.CommandContext(ctx, bin, "-F", IPTablesChainName).Run()
+		_ = exec.CommandContext(ctx, bin, "-F", IPTablesSSHTempChain).Run()
+	}
+	return nil
+}
+
+// ApplySSHTempPolicy applies temporary SSH access via nftables native-TTL sets when available,
+// or via iptables/ip6tables LITEPLUS_SSH_TEMP fallback rules otherwise.
+func (b *PlatformBackend) ApplySSHTempPolicy(ctx context.Context, req wsproto.FirewallSSHTempPayload, sshPort int) error {
+	if b.useNFT() {
+		cmds, err := BuildSSHTempNFTCommands(req)
+		if err != nil {
+			return err
+		}
+		return b.ExecSSHTemp(ctx, cmds)
+	}
+	cmds, err := BuildSSHTempIPTablesCommands(req, sshPort)
+	if err != nil {
+		return err
+	}
+	for _, c := range cmds {
+		if !commandExists(c.Binary) {
+			continue
+		}
+		cmd := exec.CommandContext(ctx, c.Binary, c.Args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%s %v failed: %w: %s", c.Binary, c.Args, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+func runRestore(ctx context.Context, bin, script string) error {
+	cmd := exec.CommandContext(ctx, bin, "--noflush")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s --noflush failed: %w: %s", bin, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func ensureIPTablesJump(ctx context.Context, bin string) error {
+	if !commandExists(bin) {
+		return nil
+	}
+	if err := exec.CommandContext(ctx, bin, "-C", "INPUT", "-j", IPTablesChainName).Run(); err == nil {
+		return nil
+	}
+	if out, err := exec.CommandContext(ctx, bin, "-I", "INPUT", "1", "-j", IPTablesChainName).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s jump insert failed: %w: %s", bin, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -117,14 +210,20 @@ func (b *PlatformBackend) ExecSSHTemp(ctx context.Context, cmds [][]string) erro
 }
 
 func (b *PlatformBackend) VerifyIntegrity(ctx context.Context) (bool, error) {
-	if !commandExists("nft") {
+	if b.useNFT() {
+		out, err := exec.CommandContext(ctx, "nft", "list", "table", "inet", TableName).CombinedOutput()
+		if err != nil {
+			return false, nil
+		}
+		return strings.Contains(string(out), "chain "+ChainName), nil
+	}
+	if commandExists("iptables") {
+		if err := exec.CommandContext(ctx, "iptables", "-C", "INPUT", "-j", IPTablesChainName).Run(); err != nil {
+			return false, nil
+		}
 		return true, nil
 	}
-	out, err := exec.CommandContext(ctx, "nft", "list", "table", "inet", TableName).CombinedOutput()
-	if err != nil {
-		return false, nil
-	}
-	return strings.Contains(string(out), "chain "+ChainName), nil
+	return true, nil
 }
 
 func commandExists(name string) bool {

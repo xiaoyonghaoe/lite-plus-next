@@ -222,10 +222,13 @@ export function AiControlPage() {
   const panelOrigin = window.location.origin;
   const cliSnippet = `export LITE_PANEL_URL="${panelOrigin}"
 export LITE_API_TOKEN="<paste-your-ai-token>"
+# 若面板使用默认自签 IP-HTTPS 证书，请二选一（推荐 CA 证书）：
+# export LITE_CA_CERT="/path/to/panel-tls.crt"
+# 或单次调试传入 --insecure-tls
 
 # 只读诊断
 lite-ctl servers list --json
-lite-ctl outbound probe --tag 芝加哥家宽 --json
+lite-ctl outbound probe --id <outbound-id> --json
 
 # 变更前 dry_run 预演（零落库、零推送）
 lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --port 443 --dry-run --json`;
@@ -362,7 +365,9 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                                   ? 'warning'
                                   : tok.scope === 'ai:operate'
                                     ? 'primary'
-                                    : 'success'
+                                    : tok.scope === 'site:api'
+                                      ? 'muted'
+                                      : 'success'
                               }
                             >
                               {tok.scope}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -213,15 +214,21 @@ type windowBucket struct {
 }
 
 type fileCursor struct {
-	Path   string `json:"path"`
-	Offset int64  `json:"offset"`
-	Size   int64  `json:"size"`
+	Path          string `json:"path"`
+	Offset        int64  `json:"offset"`
+	Size          int64  `json:"size"`
+	JournalCursor string `json:"journal_cursor,omitempty"`
 }
+
+// JournalRunner executes a systemd journal query for a unit starting after afterCursor
+// and returns newline-delimited JSON journal entries.
+type JournalRunner func(ctx context.Context, unit, afterCursor string) ([]byte, error)
 
 // LogWatcher runs L7 log tailing with delayed merged cursor persistence and 50,000-key fixed-window detection.
 type LogWatcher struct {
-	cursorPath string
-	nowFn      func() time.Time
+	cursorPath    string
+	nowFn         func() time.Time
+	journalRunner JournalRunner
 
 	mu          sync.Mutex
 	sources     map[string]LogSourceConfig
@@ -235,15 +242,46 @@ type LogWatcher struct {
 // NewLogWatcher initializes a LogWatcher with cursor persistence at cursorPath.
 func NewLogWatcher(cursorPath string) *LogWatcher {
 	w := &LogWatcher{
-		cursorPath:  cursorPath,
-		nowFn:       func() time.Time { return time.Now().UTC() },
-		sources:     make(map[string]LogSourceConfig),
-		reqCounters: make(map[string]windowBucket),
-		pthCounters: make(map[string]windowBucket),
-		cursors:     make(map[string]fileCursor),
+		cursorPath:    cursorPath,
+		nowFn:         func() time.Time { return time.Now().UTC() },
+		journalRunner: defaultJournalRunner,
+		sources:       make(map[string]LogSourceConfig),
+		reqCounters:   make(map[string]windowBucket),
+		pthCounters:   make(map[string]windowBucket),
+		cursors:       make(map[string]fileCursor),
 	}
 	w.loadCursors()
 	return w
+}
+
+// SetJournalRunner overrides the journalctl executor (intended for unit tests).
+func (w *LogWatcher) SetJournalRunner(fn JournalRunner) {
+	w.mu.Lock()
+	if fn != nil {
+		w.journalRunner = fn
+	} else {
+		w.journalRunner = defaultJournalRunner
+	}
+	w.mu.Unlock()
+}
+
+func defaultJournalRunner(ctx context.Context, unit, afterCursor string) ([]byte, error) {
+	if _, err := exec.LookPath("journalctl"); err != nil {
+		return nil, err
+	}
+	args := []string{"--no-pager", "--output=json", "--lines=500"}
+	u := strings.TrimSpace(unit)
+	if u == "" || strings.EqualFold(u, "sshd") {
+		args = append(args, "-u", "sshd", "-u", "ssh")
+	} else {
+		args = append(args, "-u", u)
+	}
+	if afterCursor != "" {
+		args = append(args, "--after-cursor", afterCursor)
+	} else {
+		args = append(args, "--since", "1 minute ago")
+	}
+	return exec.CommandContext(ctx, "journalctl", args...).Output()
 }
 
 // Configure validates and installs sources and policies.
@@ -333,15 +371,19 @@ func (w *LogWatcher) ProcessLine(sourceID, line string) []L7Hit {
 	return hits
 }
 
-// TailFileOnce reads new lines from a file source, handling truncation/rotation safely,
-// and marks the cursor dirty for delayed merged flush.
+// TailFileOnce reads new lines from a file or systemd journal (`journal:<unit>`) source,
+// handling truncation/rotation and journal cursors safely, and marks the cursor dirty for delayed merged flush.
 func (w *LogWatcher) TailFileOnce(sourceID string) ([]L7Hit, error) {
 	w.mu.Lock()
 	src, ok := w.sources[sourceID]
 	cur := w.cursors[sourceID]
+	runner := w.journalRunner
 	w.mu.Unlock()
-	if !ok || src.Path == "" || strings.HasPrefix(src.Path, "journal:") {
+	if !ok || src.Path == "" {
 		return nil, nil
+	}
+	if strings.HasPrefix(src.Path, "journal:") {
+		return w.tailJournalOnce(sourceID, src, cur, runner)
 	}
 
 	st, err := os.Stat(src.Path)
@@ -383,6 +425,55 @@ func (w *LogWatcher) TailFileOnce(sourceID string) ([]L7Hit, error) {
 	if newOffset != cur.Offset || st.Size() != cur.Size {
 		w.mu.Lock()
 		w.cursors[sourceID] = fileCursor{Path: src.Path, Offset: newOffset, Size: st.Size()}
+		w.cursorDirty = true
+		w.mu.Unlock()
+	}
+	return allHits, nil
+}
+
+func (w *LogWatcher) tailJournalOnce(sourceID string, src LogSourceConfig, cur fileCursor, runner JournalRunner) ([]L7Hit, error) {
+	if runner == nil {
+		return nil, nil
+	}
+	unit := strings.TrimSpace(strings.TrimPrefix(src.Path, "journal:"))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	raw, err := runner(ctx, unit, cur.JournalCursor)
+	if err != nil {
+		return nil, err
+	}
+
+	var allHits []L7Hit
+	lastCursor := cur.JournalCursor
+	sc := bufio.NewScanner(strings.NewReader(string(raw)))
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "{") {
+			var entry struct {
+				Cursor  string `json:"__CURSOR"`
+				Message any    `json:"MESSAGE"`
+			}
+			if err := json.Unmarshal([]byte(line), &entry); err == nil {
+				if entry.Cursor != "" {
+					lastCursor = entry.Cursor
+				}
+				if msg, ok := entry.Message.(string); ok && msg != "" {
+					allHits = append(allHits, w.ProcessLine(sourceID, msg)...)
+				}
+				continue
+			}
+		}
+		allHits = append(allHits, w.ProcessLine(sourceID, line)...)
+	}
+
+	if lastCursor != cur.JournalCursor {
+		w.mu.Lock()
+		w.cursors[sourceID] = fileCursor{Path: src.Path, JournalCursor: lastCursor}
 		w.cursorDirty = true
 		w.mu.Unlock()
 	}

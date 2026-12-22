@@ -3,12 +3,14 @@ package probe
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +55,8 @@ type Config struct {
 	SingVersionFn     func() string
 	CapsFn            func(context.Context) *wsproto.AgentCaps
 	OnPublicIPChanged func(ipv4, ipv6 string)
+	// Ledger optionally persists reboot-safe cumulative monthly host traffic (net_static.json).
+	Ledger *TrafficLedger
 }
 
 // Collector gathers all 21 built-in system metrics with Linux htop memory, ZFS/Btrfs mount dedup,
@@ -134,6 +138,13 @@ func (c *Collector) CurrentInterval() time.Duration {
 	return 12 * time.Second
 }
 
+// NICFilters returns copies of the currently active NIC allowlist and denylist.
+func (c *Collector) NICFilters() (allowlist, denylist []string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]string(nil), c.cfg.NICAllowlist...), append([]string(nil), c.cfg.NICDenylist...)
+}
+
 // Collect gathers a complete SystemMetricsPayload snapshot.
 func (c *Collector) Collect(ctx context.Context) wsproto.SystemMetricsPayload {
 	c.mu.RLock()
@@ -141,6 +152,13 @@ func (c *Collector) Collect(ctx context.Context) wsproto.SystemMetricsPayload {
 	c.mu.RUnlock()
 
 	snap := collectPlatformMetrics(c, cfg)
+	// Wire reboot-safe TrafficLedger (net_static.json) into reported totals when attached,
+	// so host reboots NEVER reset cumulative billing-cycle NetInTotal/NetOutTotal to 0.
+	if cfg.Ledger != nil {
+		cycleRx, cycleTx := cfg.Ledger.RecordSample(snap.NetInTotal, snap.NetOutTotal)
+		snap.NetInTotal = cycleRx
+		snap.NetOutTotal = cycleTx
+	}
 	snap.IntervalMode = cfg.IntervalMode
 	snap.Arch = runtime.GOARCH
 	snap.OS = runtime.GOOS
@@ -389,19 +407,111 @@ func CountProcNetConns(raw string) int {
 	return count
 }
 
+// gpuCmdRunner executes external GPU CLI tools (overridable in unit tests).
+var gpuCmdRunner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if _, err := exec.LookPath(name); err != nil {
+		return nil, err
+	}
+	return exec.CommandContext(ctx, name, args...).Output()
+}
+
 // CollectGPUs queries NVIDIA (nvidia-smi) and AMD (rocm-smi) GPUs when available.
 func CollectGPUs(ctx context.Context) []wsproto.GPUMetric {
-	if _, err := exec.LookPath("nvidia-smi"); err == nil {
-		out, err := exec.CommandContext(ctx, "nvidia-smi",
-			"--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-			"--format=csv,noheader,nounits").Output()
-		if err == nil {
-			if gpus := ParseNvidiaSMICSV(string(out)); len(gpus) > 0 {
-				return gpus
+	var all []wsproto.GPUMetric
+	if out, err := gpuCmdRunner(ctx, "nvidia-smi",
+		"--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+		"--format=csv,noheader,nounits"); err == nil {
+		all = append(all, ParseNvidiaSMICSV(string(out))...)
+	}
+	if out, err := gpuCmdRunner(ctx, "rocm-smi",
+		"--showproductname", "--showuse", "--showmeminfo", "vram", "--showtemp", "--json"); err == nil {
+		all = append(all, ParseRocmSMIJSON(string(out))...)
+	}
+	return all
+}
+
+// ParseRocmSMIJSON parses `rocm-smi --showproductname --showuse --showmeminfo vram --showtemp --json` output.
+func ParseRocmSMIJSON(raw string) []wsproto.GPUMetric {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var cards map[string]map[string]any
+	if err := json.Unmarshal([]byte(raw), &cards); err != nil {
+		return nil
+	}
+	keys := make([]string, 0, len(cards))
+	for k := range cards {
+		if strings.HasPrefix(strings.ToLower(k), "card") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+
+	var out []wsproto.GPUMetric
+	for _, k := range keys {
+		fields := cards[k]
+		if len(fields) == 0 {
+			continue
+		}
+		name := firstStringField(fields, "Card series", "Card Series", "Card model", "Card Model", "Marketing Name")
+		if name == "" {
+			name = "AMD " + k
+		}
+		util := firstFloatField(fields, "GPU use (%)", "GFX Activity")
+		temp := firstFloatField(fields,
+			"Temperature (Sensor edge) (C)",
+			"Temperature (Sensor junction) (C)",
+			"Temperature (Sensor memory) (C)",
+		)
+		memUsedBytes := firstFloatField(fields, "VRAM Total Used Memory (B)")
+		memTotalBytes := firstFloatField(fields, "VRAM Total Memory (B)")
+		out = append(out, wsproto.GPUMetric{
+			Name:        name,
+			UtilPercent: util,
+			MemUsedMB:   uint64(memUsedBytes / (1024 * 1024)),
+			MemTotalMB:  uint64(memTotalBytes / (1024 * 1024)),
+			TempC:       temp,
+		})
+	}
+	return out
+}
+
+func firstStringField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s := strings.TrimSpace(stringifyAny(v)); s != "" {
+				return s
 			}
 		}
 	}
-	return nil
+	return ""
+}
+
+func firstFloatField(m map[string]any, keys ...string) float64 {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			switch t := v.(type) {
+			case float64:
+				return t
+			case string:
+				clean := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "%"))
+				if f, err := strconv.ParseFloat(clean, 64); err == nil {
+					return f
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func stringifyAny(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	default:
+		return ""
+	}
 }
 
 // ParseNvidiaSMICSV parses nvidia-smi CSV output into GPUMetric entries.

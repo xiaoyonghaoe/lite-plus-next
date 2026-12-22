@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -25,6 +27,8 @@ const cliVersion = "2.0.0"
 type globalOpts struct {
 	serverURL      string
 	token          string
+	caCert         string
+	insecureTLS    bool
 	jsonOut        bool
 	jsonFile       string
 	dryRun         bool
@@ -45,7 +49,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client, err := buildHTTPClient(opts)
+	if err != nil {
+		return writeError(stderr, opts.jsonOut, apierr.BadRequest(apierr.CodeInvalidArgument, err.Error()))
+	}
 	switch rest[0] {
 	case "help", "-h", "--help":
 		printUsage(stdout)
@@ -115,9 +122,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // extractGlobalFlags parses global flags anywhere in args (before or after subcommands)
 // so AI agents can write either `lite-ctl --json servers list` or `lite-ctl servers list --json`.
 func extractGlobalFlags(args []string) (globalOpts, []string, error) {
+	insecureEnv := firstEnv("", "LITE_INSECURE_TLS")
 	opts := globalOpts{
-		serverURL: firstEnv("http://127.0.0.1:8080", "LITE_SERVER", "LITE_PANEL_URL"),
-		token:     firstEnv("", "LITE_TOKEN", "LITE_API_TOKEN"),
+		serverURL:   firstEnv("http://127.0.0.1:8080", "LITE_SERVER", "LITE_PANEL_URL"),
+		token:       firstEnv("", "LITE_TOKEN", "LITE_API_TOKEN"),
+		caCert:      firstEnv("", "LITE_CA_CERT"),
+		insecureTLS: strings.EqualFold(insecureEnv, "true") || insecureEnv == "1",
 	}
 	var rest []string
 	for i := 0; i < len(args); i++ {
@@ -130,7 +140,7 @@ func extractGlobalFlags(args []string) (globalOpts, []string, error) {
 			return args[i], nil
 		}
 		switch {
-		case a == "--server":
+		case a == "--server" || a == "--panel":
 			v, err := takeVal(a)
 			if err != nil {
 				return opts, nil, err
@@ -138,6 +148,8 @@ func extractGlobalFlags(args []string) (globalOpts, []string, error) {
 			opts.serverURL = v
 		case strings.HasPrefix(a, "--server="):
 			opts.serverURL = strings.TrimPrefix(a, "--server=")
+		case strings.HasPrefix(a, "--panel="):
+			opts.serverURL = strings.TrimPrefix(a, "--panel=")
 		case a == "--token":
 			v, err := takeVal(a)
 			if err != nil {
@@ -146,6 +158,19 @@ func extractGlobalFlags(args []string) (globalOpts, []string, error) {
 			opts.token = v
 		case strings.HasPrefix(a, "--token="):
 			opts.token = strings.TrimPrefix(a, "--token=")
+		case a == "--ca-cert":
+			v, err := takeVal(a)
+			if err != nil {
+				return opts, nil, err
+			}
+			opts.caCert = v
+		case strings.HasPrefix(a, "--ca-cert="):
+			opts.caCert = strings.TrimPrefix(a, "--ca-cert=")
+		case a == "--insecure-tls":
+			opts.insecureTLS = true
+		case strings.HasPrefix(a, "--insecure-tls="):
+			v := strings.TrimPrefix(a, "--insecure-tls=")
+			opts.insecureTLS = strings.EqualFold(v, "true") || v == "1"
 		case a == "--json":
 			opts.jsonOut = true
 		case strings.HasPrefix(a, "--json="):
@@ -722,6 +747,35 @@ func cmdSeedDemoNodes(opts globalOpts, args []string, stdout, stderr io.Writer) 
 	return 0
 }
 
+func buildHTTPClient(opts globalOpts) (*http.Client, error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+	if caPath := strings.TrimSpace(opts.caCert); caPath != "" {
+		pemBytes, err := os.ReadFile(caPath)
+		if err != nil {
+			return nil, fmt.Errorf("read --ca-cert %q: %w", caPath, err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("parse --ca-cert %q: no valid PEM certificates found", caPath)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	if opts.insecureTLS {
+		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit operator opt-in via --insecure-tls
+	}
+	tr.TLSClientConfig = tlsCfg
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: tr,
+	}, nil
+}
+
 func doRequest(client *http.Client, opts globalOpts, method, path string, body any, stdout, stderr io.Writer) int {
 	base := strings.TrimRight(opts.serverURL, "/")
 	var reader io.Reader
@@ -862,7 +916,7 @@ func firstEnv(fallback string, keys ...string) string {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, `Usage: lite-ctl [--server URL] [--token TOKEN] [--json] [--json-file PATH] [--dry-run] [--idempotency-key KEY] <command>
+	fmt.Fprintln(w, `Usage: lite-ctl [--server URL] [--token TOKEN] [--ca-cert PATH] [--insecure-tls] [--json] [--json-file PATH] [--dry-run] [--idempotency-key KEY] <command>
 
 Commands:
   version                          Show CLI version

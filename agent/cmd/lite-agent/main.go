@@ -135,6 +135,7 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 
 	collector = probe.NewCollector(probe.Config{
 		AgentVersion:  agentVersion,
+		Ledger:        ledger,
 		XrayVersionFn: proxyMgr.XrayVersion,
 		SingVersionFn: proxyMgr.SingVersion,
 		CapsFn: func(ctx context.Context) *wsproto.AgentCaps {
@@ -530,7 +531,8 @@ func (a *AgentRuntime) StartBackgroundLoops(ctx context.Context) {
 	}()
 
 	a.Ledger.Start(ctx, func() (uint64, uint64) {
-		return probe.ReadHostNetBytes(nil, nil)
+		allow, deny := a.Collector.NICFilters()
+		return probe.ReadHostNetBytes(allow, deny)
 	})
 
 	// Prime CPU/network baseline counters so the first heartbeat reports real deltas.

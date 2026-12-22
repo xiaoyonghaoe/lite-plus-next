@@ -23,6 +23,14 @@ type Backend interface {
 	VerifyIntegrity(ctx context.Context) (bool, error)
 }
 
+// PolicyAwareBackend is optionally implemented by OS backends (such as Linux PlatformBackend)
+// that support falling back to iptables-restore / ip6tables-restore when nftables is absent.
+type PolicyAwareBackend interface {
+	ApplyPolicy(ctx context.Context, p wsproto.FirewallApplyPayload) error
+	ClearPolicy(ctx context.Context) error
+	ApplySSHTempPolicy(ctx context.Context, req wsproto.FirewallSSHTempPayload, sshPort int) error
+}
+
 // ConnectivityProbe checks whether the Agent can still reach the Panel after a firewall change.
 type ConnectivityProbe func(ctx context.Context) error
 
@@ -122,7 +130,11 @@ func (m *Manager) Apply(ctx context.Context, raw wsproto.FirewallApplyPayload) (
 	prevScript := m.activeScript
 	m.mu.Unlock()
 
-	if err := m.backend.ApplyNFT(ctx, script); err != nil {
+	if pb, ok := m.backend.(PolicyAwareBackend); ok {
+		if err := pb.ApplyPolicy(ctx, norm); err != nil {
+			return wsproto.GenericAckResponse{}, fmt.Errorf("apply firewall rules: %w", err)
+		}
+	} else if err := m.backend.ApplyNFT(ctx, script); err != nil {
 		return wsproto.GenericAckResponse{}, fmt.Errorf("apply firewall rules: %w", err)
 	}
 
@@ -133,7 +145,13 @@ func (m *Manager) Apply(ctx context.Context, raw wsproto.FirewallApplyPayload) (
 		cancel()
 		if probeErr != nil {
 			m.logger.Error("firewall watchdog connectivity probe failed, rolling back immediately", "err", probeErr)
-			if prevScript != "" {
+			if pb, ok := m.backend.(PolicyAwareBackend); ok {
+				if prevPolicy != nil {
+					_ = pb.ApplyPolicy(context.Background(), *prevPolicy)
+				} else {
+					_ = pb.ClearPolicy(context.Background())
+				}
+			} else if prevScript != "" {
 				_ = m.backend.ApplyNFT(context.Background(), prevScript)
 			} else {
 				// Rollback to permissive empty table.
@@ -180,8 +198,24 @@ func (m *Manager) Adopt(ctx context.Context, raw wsproto.FirewallApplyPayload, d
 	return ack, nil
 }
 
-// ApplySSHTemp implements firewall.ssh_temp (open/close with native nftables timeout on @ssh_temp4/@ssh_temp6).
+// ApplySSHTemp implements firewall.ssh_temp (open/close with native nftables timeout on @ssh_temp4/@ssh_temp6,
+// or iptables LITEPLUS_SSH_TEMP fallback when nft is unavailable).
 func (m *Manager) ApplySSHTemp(ctx context.Context, req wsproto.FirewallSSHTempPayload) (wsproto.GenericAckResponse, error) {
+	if pb, ok := m.backend.(PolicyAwareBackend); ok {
+		m.mu.Lock()
+		sshPort := DefaultSSHPort
+		if m.activePolicy != nil && m.activePolicy.SSHPort > 0 {
+			sshPort = m.activePolicy.SSHPort
+		}
+		m.mu.Unlock()
+		if err := pb.ApplySSHTempPolicy(ctx, req, sshPort); err != nil {
+			return wsproto.GenericAckResponse{}, err
+		}
+		return wsproto.GenericAckResponse{
+			OK:     true,
+			Detail: fmt.Sprintf("ssh_temp %s applied (%s)", req.Action, req.Scope),
+		}, nil
+	}
 	cmds, err := BuildSSHTempNFTCommands(req)
 	if err != nil {
 		return wsproto.GenericAckResponse{}, apierr.BadRequest(apierr.CodeInvalidArgument, err.Error())
@@ -200,8 +234,9 @@ func (m *Manager) ApplySSHTemp(ctx context.Context, req wsproto.FirewallSSHTempP
 func (m *Manager) CheckAndHeal(ctx context.Context) bool {
 	m.mu.Lock()
 	script := m.activeScript
+	pol := m.activePolicy
 	m.mu.Unlock()
-	if script == "" {
+	if script == "" && pol == nil {
 		return false
 	}
 
@@ -211,8 +246,14 @@ func (m *Manager) CheckAndHeal(ctx context.Context) bool {
 	}
 
 	m.logger.Warn("firewall table tampered or flushed externally, self-healing")
-	if err := m.backend.ApplyNFT(ctx, script); err != nil {
-		m.logger.Error("firewall self-heal failed", "err", err)
+	var healErr error
+	if pb, ok := m.backend.(PolicyAwareBackend); ok && pol != nil {
+		healErr = pb.ApplyPolicy(ctx, *pol)
+	} else {
+		healErr = m.backend.ApplyNFT(ctx, script)
+	}
+	if healErr != nil {
+		m.logger.Error("firewall self-heal failed", "err", healErr)
 		return false
 	}
 	if m.onTamper != nil {

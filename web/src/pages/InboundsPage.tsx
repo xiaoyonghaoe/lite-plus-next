@@ -340,6 +340,8 @@ export function InboundsPage() {
   const [search, setSearch] = useState('');
   const [nodeFilter, setNodeFilter] = useState('all');
   const [protoFilter, setProtoFilter] = useState('all');
+  const [dragInboundId, setDragInboundId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ModalTab>('basic');
   const [draft, setDraft] = useState<InboundDraft>(() => makeNewDraft(''));
@@ -650,6 +652,23 @@ export function InboundsPage() {
     if (!tmp || !other) return;
     nextIds[idxA] = other;
     nextIds[idxB] = tmp;
+    setErrorState(null);
+    reorderMutation.mutate(nextIds, {
+      onError: (err) => setErrorState(err),
+    });
+  };
+
+  const handleDropReorder = (sourceId: string, targetId: string) => {
+    setDragInboundId(null);
+    setDragOverId(null);
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const nextIds = sortedInbounds.map((item) => item.id);
+    const fromIdx = nextIds.indexOf(sourceId);
+    const toIdx = nextIds.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = nextIds.splice(fromIdx, 1);
+    if (!moved) return;
+    nextIds.splice(toIdx, 0, moved);
     setErrorState(null);
     reorderMutation.mutate(nextIds, {
       onError: (err) => setErrorState(err),
@@ -1271,12 +1290,16 @@ export function InboundsPage() {
       ) : (
         <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse min-w-[860px]">
+            <table className="w-full text-xs text-left border-collapse min-w-[960px]">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th className="py-3 px-3 font-medium w-24">排序</th>
+                  <th className="py-3 px-3 font-medium w-16 text-center" title="拖拽行或点击微调排序">
+                    排序
+                  </th>
                   <th className="py-3 px-3 font-medium w-36">入站名称</th>
-                  <th className="py-3 px-4 font-medium">节点 · 协议 · 绑定</th>
+                  <th className="py-3 px-3 font-medium">节点</th>
+                  <th className="py-3 px-3 font-medium">协议</th>
+                  <th className="py-3 px-3 font-medium">绑定</th>
                   <th className="py-3 px-4 font-medium">防火墙 &amp; 并发限流</th>
                   <th className="py-3 px-4 font-medium">安全模式 / 回落</th>
                   <th className="py-3 px-4 font-medium">执行状态</th>
@@ -1328,35 +1351,82 @@ export function InboundsPage() {
                             ? '节点离线'
                             : '待同步';
                   const bindAddr = `${inb.listen || '0.0.0.0'}:${inb.port}`;
+                  const isDragging = dragInboundId === inb.id;
+                  const isDragOver = dragOverId === inb.id && dragInboundId !== inb.id;
 
                   return (
                     <tr
                       key={inb.id}
-                      className={`hover:bg-[var(--content)] transition ${inb.enabled ? '' : 'opacity-60'}`}
+                      draggable={!reorderMutation.isPending}
+                      onDragStart={(e) => {
+                        setDragInboundId(inb.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', inb.id);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverId !== inb.id) setDragOverId(inb.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverId === inb.id) setDragOverId(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const srcId = dragInboundId || e.dataTransfer.getData('text/plain');
+                        handleDropReorder(srcId, inb.id);
+                      }}
+                      onDragEnd={() => {
+                        setDragInboundId(null);
+                        setDragOverId(null);
+                      }}
+                      className={`group hover:bg-[var(--content)] transition ${
+                        inb.enabled ? '' : 'opacity-60'
+                      } ${isDragging ? 'opacity-40' : ''} ${
+                        isDragOver ? 'ring-2 ring-inset ring-[var(--primary)] bg-[var(--primary-soft)]' : ''
+                      }`}
                     >
-                      <td className="py-3 px-3 tabular-nums text-[var(--muted-foreground)] whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <span className="w-6 inline-block">#{inb.sort_index}</span>
-                          <button
-                            type="button"
-                            disabled={rowIdx === 0 || reorderMutation.isPending}
-                            onClick={() => handleReorder(inb.id, -1)}
-                            title="上移排序"
-                            aria-label={`上移 ${inb.name}`}
-                            className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px] leading-none disabled:opacity-35 disabled:cursor-not-allowed"
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <div className="inline-flex items-center justify-center gap-1 text-[var(--muted-foreground)]">
+                          <span
+                            className="cursor-grab active:cursor-grabbing p-1 rounded hover:bg-[var(--card)] hover:text-[var(--foreground)] transition"
+                            title="按住拖拽排序"
                           >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            disabled={rowIdx === filtered.length - 1 || reorderMutation.isPending}
-                            onClick={() => handleReorder(inb.id, 1)}
-                            title="下移排序"
-                            aria-label={`下移 ${inb.name}`}
-                            className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px] leading-none disabled:opacity-35 disabled:cursor-not-allowed"
-                          >
-                            ↓
-                          </button>
+                            <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
+                              <circle cx="5.5" cy="3.5" r="1.2" />
+                              <circle cx="10.5" cy="3.5" r="1.2" />
+                              <circle cx="5.5" cy="8" r="1.2" />
+                              <circle cx="10.5" cy="8" r="1.2" />
+                              <circle cx="5.5" cy="12.5" r="1.2" />
+                              <circle cx="10.5" cy="12.5" r="1.2" />
+                            </svg>
+                          </span>
+                          <div className="flex flex-col leading-none opacity-45 group-hover:opacity-100 transition">
+                            <button
+                              type="button"
+                              disabled={rowIdx === 0 || reorderMutation.isPending}
+                              onClick={() => handleReorder(inb.id, -1)}
+                              title="上移"
+                              aria-label={`上移 ${inb.name}`}
+                              className="p-0.5 hover:text-[var(--primary)] disabled:opacity-25 disabled:cursor-not-allowed"
+                            >
+                              <svg className="w-2.5 h-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M2.5 7.5 6 4l3.5 3.5" />
+                              </svg>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowIdx === filtered.length - 1 || reorderMutation.isPending}
+                              onClick={() => handleReorder(inb.id, 1)}
+                              title="下移"
+                              aria-label={`下移 ${inb.name}`}
+                              className="p-0.5 hover:text-[var(--primary)] disabled:opacity-25 disabled:cursor-not-allowed"
+                            >
+                              <svg className="w-2.5 h-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M2.5 4.5 6 8l3.5-3.5" />
+                              </svg>
+                            </button>
+                          </div>
                         </div>
                       </td>
                       <td className="py-3 px-3 max-w-[144px]">
@@ -1380,18 +1450,20 @@ export function InboundsPage() {
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <span className="font-medium">
-                            {inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid}
+                      <td className="py-3 px-3 whitespace-nowrap font-medium">
+                        {inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--content)] border border-[var(--border)] font-mono text-[11px]">
+                          <span className="font-medium text-[var(--foreground)]">
+                            {PROTO_DISPLAY[inb.protocol]}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] text-[10px] font-mono text-[var(--muted-foreground)]">
-                            {PROTO_DISPLAY[inb.protocol]} · {inb.core}
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]">
-                            {bindAddr}
-                          </span>
-                        </div>
+                          <span className="text-[var(--muted-foreground)]">/</span>
+                          <span className="text-[var(--muted-foreground)]">{inb.core}</span>
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap font-mono tabular-nums text-[var(--muted-foreground)]">
+                        {bindAddr}
                       </td>
                       <td className="py-3 px-4">
                         {!inb.firewall_allow ? (

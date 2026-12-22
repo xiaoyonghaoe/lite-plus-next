@@ -182,13 +182,41 @@ export function RoutesPage() {
     outboundLookup,
   ]);
 
+  const outboundDetailMap = useMemo(
+    () => new Map(outbounds.map((o) => [o.tag, o])),
+    [outbounds],
+  );
+
+  const selectedTargetOutbound = outboundDetailMap.get(draft.target_outbound_tag) ?? null;
+
+  const eligibleInbounds = useMemo(() => {
+    if (!selectedTargetOutbound) return inbounds;
+    const allowed = new Set(selectedTargetOutbound.node_uuids);
+    return inbounds.filter((i) => allowed.has(i.node_uuid));
+  }, [inbounds, selectedTargetOutbound]);
+
+  const derivedNodeUuids = useMemo(() => {
+    if (draft.sources.length > 0) {
+      const seen = new Set<string>();
+      for (const src of draft.sources) {
+        const inb = inboundLookup.get(src.inbound_id);
+        if (inb?.node_uuid) seen.add(inb.node_uuid);
+      }
+      return Array.from(seen);
+    }
+    if (selectedTargetOutbound) {
+      return selectedTargetOutbound.node_uuids;
+    }
+    return servers.map((s) => s.uuid);
+  }, [draft.sources, inboundLookup, selectedTargetOutbound, servers]);
+
   const openNewModal = (prefill?: { domain?: string; ip?: string; name?: string }) => {
     setDraft({
       ...EMPTY_ROUTE,
       name: prefill?.name ?? '',
       domainsText: prefill?.domain ?? '',
       ipsText: prefill?.ip ?? '',
-      node_uuids: servers[0] ? [servers[0].uuid] : [],
+      node_uuids: [],
     });
     setModalOpen(true);
   };
@@ -211,15 +239,6 @@ export function RoutesPage() {
       backup_outbound_tag: r.backup_outbound_tag,
     });
     setModalOpen(true);
-  };
-
-  const toggleNode = (uuid: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      node_uuids: prev.node_uuids.includes(uuid)
-        ? prev.node_uuids.filter((u) => u !== uuid)
-        : [...prev.node_uuids, uuid],
-    }));
   };
 
   const toggleSource = (ref: RouteSourceRef) => {
@@ -255,7 +274,7 @@ export function RoutesPage() {
         name: draft.name.trim() || `规则 #${draft.priority}`,
         priority: draft.priority,
         enabled: draft.enabled,
-        node_uuids: draft.node_uuids,
+        node_uuids: [],
         sources: draft.sources,
         domains: draft.domainsText
           .split(/[\n,]+/)
@@ -1087,7 +1106,22 @@ export function RoutesPage() {
             <span className="text-[var(--muted-foreground)]">目标出站 *</span>
             <select
               value={draft.target_outbound_tag}
-              onChange={(e) => setDraft({ ...draft, target_outbound_tag: e.target.value })}
+              onChange={(e) => {
+                const nextTag = e.target.value;
+                const nextOut = outboundDetailMap.get(nextTag) ?? null;
+                setDraft((prev) => {
+                  if (!nextOut) return { ...prev, target_outbound_tag: nextTag };
+                  const allowed = new Set(nextOut.node_uuids);
+                  return {
+                    ...prev,
+                    target_outbound_tag: nextTag,
+                    sources: prev.sources.filter((src) => {
+                      const inb = inboundLookup.get(src.inbound_id);
+                      return inb ? allowed.has(inb.node_uuid) : true;
+                    }),
+                  };
+                });
+              }}
               className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="direct">direct (内置直连)</option>
@@ -1137,41 +1171,25 @@ export function RoutesPage() {
           )}
         </div>
 
-        {/* Target Nodes Multi-Select */}
-        <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold">下发目标节点 (node_uuids) *</span>
-            <span className="text-[11px] text-[var(--muted-foreground)]">
-              已选 {draft.node_uuids.length} 台
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {servers.map((s) => {
-              const checked = draft.node_uuids.includes(s.uuid);
-              return (
-                <button
-                  key={s.uuid}
-                  type="button"
-                  onClick={() => toggleNode(s.uuid)}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] transition ${
-                    checked
-                      ? 'pill-primary font-medium'
-                      : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
-                  }`}
-                >
-                  {checked ? '✓ ' : '+ '}
-                  {s.name}
-                </button>
-              );
-            })}
-          </div>
+        {/* Auto-inferred effective node hint (no manual server selection needed) */}
+        <div className="px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+          <span>
+            生效节点自动随所选出站
+            {draft.sources.length > 0 ? '与源入站' : ''}匹配：
+            <strong className="text-[var(--foreground)] font-medium ml-1">
+              {derivedNodeUuids.length === 0
+                ? '暂无可用节点'
+                : derivedNodeUuids.map((u) => serverNameMap.get(u) || u).join('、')}
+            </strong>
+          </span>
+          <span className="tabular-nums">{derivedNodeUuids.length} 台</span>
         </div>
 
         {/* Source Inbounds / Virtual Inbounds selector */}
         <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2">
           <div className="font-semibold">匹配源入站 / 虚拟入站（含内核标签，留空匹配全入站）</div>
           <div className="flex flex-wrap gap-1.5">
-            {inbounds.map((inb) => {
+            {eligibleInbounds.map((inb) => {
               const physChecked = draft.sources.some(
                 (s) => s.inbound_id === inb.id && s.virtual_inbound_id === null,
               );

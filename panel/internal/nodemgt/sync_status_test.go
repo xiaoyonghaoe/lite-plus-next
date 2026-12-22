@@ -88,3 +88,46 @@ func TestInboundNodeSyncStatus_SyncedFailedOffline(t *testing.T) {
 		t.Fatalf("expected offline status, got %q (%q)", fetched.SyncStatus, fetched.SyncDetail)
 	}
 }
+
+func TestCreateRouteAutoDerivesNodeUUIDs(t *testing.T) {
+	_, _, _, _, svc := setupTestEnv(t)
+	ctx := context.Background()
+
+	// Create custom outbound bound only to node-relay.
+	ob, _, err := svc.CreateOutbound(ctx, nodemgt.OutboundInput{
+		Tag:       "auto-out",
+		Protocol:  "socks",
+		Address:   "127.0.0.1",
+		Port:      1080,
+		NodeUUIDs: []string{"node-relay"},
+	})
+	if err != nil {
+		t.Fatalf("CreateOutbound: %v", err)
+	}
+
+	// 1. Custom outbound with omitted NodeUUIDs -> automatically binds to outbound's nodes.
+	rt, _, err := svc.CreateRoute(ctx, nodemgt.RouteInput{
+		Name:              "Auto-Custom",
+		Domains:           []string{"domain:example.com"},
+		TargetOutboundTag: ob.Tag,
+	})
+	if err != nil {
+		t.Fatalf("CreateRoute auto custom outbound: %v", err)
+	}
+	if len(rt.NodeUUIDs) != 1 || rt.NodeUUIDs[0] != "node-relay" {
+		t.Fatalf("expected derived node_uuids=[node-relay], got %v", rt.NodeUUIDs)
+	}
+
+	// 2. Builtin direct outbound with omitted NodeUUIDs -> automatically binds to all servers.
+	rtDirect, _, err := svc.CreateRoute(ctx, nodemgt.RouteInput{
+		Name:              "Auto-Direct",
+		Domains:           []string{"domain:cn.example.com"},
+		TargetOutboundTag: "direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateRoute auto direct: %v", err)
+	}
+	if len(rtDirect.NodeUUIDs) < 2 {
+		t.Fatalf("expected direct route to bind all servers (>=2), got %v", rtDirect.NodeUUIDs)
+	}
+}

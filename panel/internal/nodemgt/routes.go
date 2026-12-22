@@ -191,7 +191,16 @@ func (s *Service) validateRouteInput(ctx context.Context, in *RouteInput) error 
 
 	in.NodeUUIDs = dedupStrings(in.NodeUUIDs)
 	if len(in.NodeUUIDs) == 0 {
-		return apierr.BadRequest(apierr.CodeValidationFailed, "at least one node_uuid is required").WithField("node_uuids")
+		derived, derr := s.deriveRouteNodeUUIDs(ctx, in)
+		if derr != nil {
+			return derr
+		}
+		in.NodeUUIDs = dedupStrings(derived)
+	}
+	if len(in.NodeUUIDs) == 0 {
+		return apierr.BadRequest(apierr.CodeValidationFailed, "at least one server is required for this route").
+			WithField("target_outbound_tag").
+			WithSuggestion("bind the selected outbound to a server or add a server first")
 	}
 
 	// Verify multi-node outbound coverage AND collect outbound protocols per node for cross-core dialing guard.
@@ -288,6 +297,71 @@ func (s *Service) findNodeOutboundProtocol(ctx context.Context, nodeUUID, tag st
 		return "", false
 	}
 	return proto, true
+}
+
+// deriveRouteNodeUUIDs infers target nodes when node_uuids is omitted:
+// 1) If specific route_sources are chosen, target their owning nodes.
+// 2) Otherwise if target_outbound_tag is a custom outbound, target all nodes bound to that outbound.
+// 3) Otherwise (direct/block with no source restriction), target all registered servers.
+func (s *Service) deriveRouteNodeUUIDs(ctx context.Context, in *RouteInput) ([]string, error) {
+	if len(in.Sources) > 0 {
+		nodes := make([]string, 0, len(in.Sources))
+		for _, src := range in.Sources {
+			var nid string
+			if err := s.db.QueryRowContext(ctx, `SELECT node_uuid FROM inbounds WHERE id = ?`, src.InboundID).Scan(&nid); err != nil {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("route source inbound %q not found", src.InboundID)).
+					WithField("route_sources")
+			}
+			if nid != "" {
+				nodes = append(nodes, nid)
+			}
+		}
+		if len(nodes) > 0 {
+			return nodes, nil
+		}
+	}
+
+	if !isBuiltinOutboundTag(in.TargetOutboundTag) {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT DISTINCT onode.node_uuid
+			FROM outbounds o
+			JOIN outbound_nodes onode ON onode.outbound_id = o.id
+			WHERE lower(o.tag) = lower(?) AND o.enabled = 1
+			ORDER BY onode.node_uuid ASC
+		`, in.TargetOutboundTag)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var nodes []string
+		for rows.Next() {
+			var nid string
+			if rows.Scan(&nid) == nil && nid != "" {
+				nodes = append(nodes, nid)
+			}
+		}
+		if len(nodes) == 0 {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+				fmt.Sprintf("target outbound %q is not bound to any enabled server", in.TargetOutboundTag)).
+				WithField("target_outbound_tag").
+				WithSuggestion("bind outbound " + in.TargetOutboundTag + " to at least one server first")
+		}
+		return nodes, nil
+	}
+
+	rows, err := s.db.QueryContext(ctx, `SELECT uuid FROM servers ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var nodes []string
+	for rows.Next() {
+		var nid string
+		if rows.Scan(&nid) == nil && nid != "" {
+			nodes = append(nodes, nid)
+		}
+	}
+	return nodes, nil
 }
 
 func (s *Service) ListRoutes(ctx context.Context, nodeUUID string) ([]Route, error) {

@@ -2924,23 +2924,30 @@ export function InboundsPage() {
         )}
       </Modal>
 
-      {/* REALITY Target Probe & CatEacc Curated SNI Picker Modal (.modal-md, 3x-ui style) */}
+      {/* REALITY Target Probe & CatEacc Curated SNI Picker Modal (.modal-lg, spacious 3x-ui style) */}
       <Modal
         open={realityProbeModalOpen}
-        size="md"
+        size="lg"
         title="REALITY 目标探测与优选"
         subtitle={
           selectedServer
-            ? `在节点「${selectedServer.name}」实时检验 TLS 1.3 / ALPN h2 / 证书 SAN，支持一键填入 SNI`
+            ? `节点「${selectedServer.name}」实时检验 TLS 1.3 + ALPN h2 + 证书 SAN`
             : '请先选择所属服务器节点'
         }
         onClose={() => setRealityProbeModalOpen(false)}
+        footerLeft={
+          <span className="text-[11px] text-[var(--muted-foreground)]">
+            {sniCatalogQuery.data?.synced_at
+              ? `CatEacc 推荐池 · 每 ${sniCatalogQuery.data.sync_interval_hours ?? 24}h 自动同步 · 上次 ${formatDateTime(sniCatalogQuery.data.synced_at)}`
+              : 'CatEacc 推荐池 · 每 24h 自动同步（内置基线）'}
+          </span>
+        }
         footer={
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setRealityProbeModalOpen(false)}
-              className="px-3.5 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--content)]"
+              className="px-4 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--content)]"
             >
               关闭
             </button>
@@ -2955,7 +2962,7 @@ export function InboundsPage() {
                   );
                   setRealityProbeModalOpen(false);
                 }}
-                className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
+                className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
               >
                 ✅ 应用此目标并带出 SNI
               </button>
@@ -2963,16 +2970,21 @@ export function InboundsPage() {
           </div>
         }
       >
-        <div className="space-y-4">
+        <div className="space-y-5">
           <FeedbackBanner
             error={probeModalError}
             onDismiss={() => setProbeModalError(null)}
           />
 
           {/* 3x-ui style target input + instant probe */}
-          <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-2.5">
-            <div className="font-medium">自定义网址 / 域名探测</div>
-            <div className="flex gap-2">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--foreground)]">自定义网址 / 域名探测</span>
+              <span className="text-[11px] text-[var(--muted-foreground)]">
+                支持粘贴完整网址（自动清洗路径并补全 <code className="font-mono">:443</code>）
+              </span>
+            </div>
+            <div className="flex gap-2.5">
               <input
                 type="text"
                 value={probeInput}
@@ -2983,38 +2995,33 @@ export function InboundsPage() {
                     void handleRealityProbe();
                   }
                 }}
-                placeholder="输入网址或域名，如 www.apple.com / https://www.kernel.org"
-                className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                placeholder="输入任意网址或域名，如 www.kernel.org / https://www.apple.com"
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[var(--content)] border border-[var(--border)] font-mono text-xs text-[var(--foreground)]"
               />
               <button
                 type="button"
                 disabled={realityProbeMutation.isPending || !draft.node_uuid}
                 onClick={() => void handleRealityProbe()}
-                className="shrink-0 px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 disabled:opacity-50"
+                className="shrink-0 px-5 py-2.5 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
               >
                 {realityProbeMutation.isPending ? '⏳ 探测中...' : '⚡ 开始探测'}
               </button>
-            </div>
-            <div className="text-[11px] text-[var(--muted-foreground)]">
-              自动清洗 <code className="font-mono">https://</code> 与路径并补全{' '}
-              <code className="font-mono">:443</code>；REALITY 必须满足{' '}
-              <strong>TLS 1.3 + ALPN h2</strong> 才可正常代理。
             </div>
           </div>
 
           {/* 3x-ui style probe result card */}
           {realityProbeRes && (
             <div
-              className={`p-3.5 rounded-xl border space-y-3 ${
+              className={`p-4 rounded-xl border space-y-3.5 ${
                 realityProbeRes.ok && realityProbeRes.alpn === 'h2'
-                  ? 'border-[var(--success)] bg-[var(--card)]'
+                  ? 'border-[var(--success)] bg-[var(--content)]'
                   : realityProbeRes.ok
-                    ? 'border-[var(--warning)] bg-[var(--card)]'
-                    : 'border-[var(--error)] bg-[var(--card)]'
+                    ? 'border-[var(--warning)] bg-[var(--content)]'
+                    : 'border-[var(--error)] bg-[var(--content)]'
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
                   <Pill
                     variant={
                       realityProbeRes.ok && realityProbeRes.alpn === 'h2'
@@ -3030,7 +3037,7 @@ export function InboundsPage() {
                         ? '⚠️ 仅 TLS 1.3 (非 h2)'
                         : '❌ 不适合 / 探测失败'}
                   </Pill>
-                  <span className="font-mono font-semibold">{probeTargetTested}</span>
+                  <span className="font-mono font-semibold text-sm">{probeTargetTested}</span>
                 </div>
                 {realityProbeRes.ok && (
                   <button
@@ -3043,7 +3050,7 @@ export function InboundsPage() {
                       );
                       setRealityProbeModalOpen(false);
                     }}
-                    className="px-2.5 py-1 rounded-lg border border-[var(--primary)] text-[var(--primary)] hover:bg-[var(--primary-soft)] font-medium"
+                    className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 whitespace-nowrap"
                   >
                     应用目标 + SNI
                   </button>
@@ -3052,17 +3059,17 @@ export function InboundsPage() {
 
               {realityProbeRes.ok ? (
                 <>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="p-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="px-3.5 py-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
                       <div className="text-[11px] text-[var(--muted-foreground)]">TLS 版本</div>
-                      <div className="font-mono font-semibold mt-0.5 text-[var(--success)]">
+                      <div className="font-mono font-semibold text-sm mt-1 text-[var(--success)]">
                         {realityProbeRes.tls_version || (realityProbeRes.tls13 ? 'TLS 1.3' : '未知')}
                       </div>
                     </div>
-                    <div className="p-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                    <div className="px-3.5 py-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
                       <div className="text-[11px] text-[var(--muted-foreground)]">ALPN 协议</div>
                       <div
-                        className={`font-mono font-semibold mt-0.5 ${
+                        className={`font-mono font-semibold text-sm mt-1 ${
                           realityProbeRes.alpn === 'h2'
                             ? 'text-[var(--success)]'
                             : 'text-[var(--warning)]'
@@ -3071,25 +3078,25 @@ export function InboundsPage() {
                         {realityProbeRes.alpn || 'none'}
                       </div>
                     </div>
-                    <div className="p-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                    <div className="px-3.5 py-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
                       <div className="text-[11px] text-[var(--muted-foreground)]">节点握手延迟</div>
-                      <div className="font-mono font-semibold mt-0.5 tabular-nums">
+                      <div className="font-mono font-semibold text-sm mt-1 tabular-nums">
                         {realityProbeRes.rtt_ms} ms
                       </div>
                     </div>
                   </div>
 
                   {realityProbeRes.san.length > 0 && (
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <div className="text-[11px] text-[var(--muted-foreground)]">
-                        证书 SAN 域名（点击可切换要填入的 SNI，当前选中：
-                        <code className="font-mono text-[var(--foreground)] ml-1">
+                        证书 SAN 域名（点击可切换填入的 SNI，当前选中：
+                        <code className="font-mono text-[var(--foreground)] font-medium ml-1">
                           {probeSelectedSni || normalizeRealityTarget(probeTargetTested).host}
                         </code>
                         ）
                       </div>
-                      <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
-                        {realityProbeRes.san.slice(0, 16).map((san) => {
+                      <div className="flex flex-wrap gap-2">
+                        {realityProbeRes.san.slice(0, 12).map((san) => {
                           const cleanSan = san.replace(/^\*\./, '');
                           const active = (probeSelectedSni || '') === cleanSan;
                           return (
@@ -3097,10 +3104,10 @@ export function InboundsPage() {
                               key={san}
                               type="button"
                               onClick={() => setProbeSelectedSni(cleanSan)}
-                              className={`px-2 py-0.5 rounded font-mono text-[11px] border transition ${
+                              className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border transition ${
                                 active
                                   ? 'pill-primary'
-                                  : 'border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                                  : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
                               }`}
                             >
                               {san}
@@ -3112,31 +3119,25 @@ export function InboundsPage() {
                   )}
                 </>
               ) : (
-                <div className="text-[11px] text-[var(--error)] font-mono break-all">
+                <div className="px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--error)] font-mono break-all">
                   {realityProbeRes.error || 'TLS 1.3 握手失败，该域名不能用于 REALITY'}
                 </div>
               )}
             </div>
           )}
 
-          {/* CatEacc 9-region + Global curated SNI pool (24h auto-synced) */}
-          <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+          {/* CatEacc 9-region + Global curated SNI pool (spacious table layout, zero inner scroll trap) */}
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="font-semibold flex items-center gap-2">
-                  <span>CatEacc 非 CF 优选 SNI 推荐池</span>
-                  <Pill variant={sniCatalogQuery.data?.from_remote ? 'success' : 'muted'}>
-                    每 {sniCatalogQuery.data?.sync_interval_hours ?? 24}h 自动拉取
-                  </Pill>
-                </div>
-                <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                  来源：<code className="font-mono">CatEacc/vps-linux-tuning/scripts/sni-check.sh</code>
-                  {sniCatalogQuery.data?.synced_at
-                    ? ` · 上次同步 ${formatDateTime(sniCatalogQuery.data.synced_at)}`
-                    : ' · 内置镜像基线'}
-                </div>
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[var(--foreground)]">
+                  CatEacc 非 CF 优选 SNI 推荐池
+                </span>
+                <Pill variant={sniCatalogQuery.data?.from_remote ? 'success' : 'muted'}>
+                  {sniCatalogQuery.data?.from_remote ? '已同步上游' : '内置基线'}
+                </Pill>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={refreshSniCatalogMutation.isPending}
@@ -3146,7 +3147,7 @@ export function InboundsPage() {
                       onError: (err) => setProbeModalError(err),
                     });
                   }}
-                  className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[11px] disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs whitespace-nowrap disabled:opacity-50"
                 >
                   {refreshSniCatalogMutation.isPending ? '⏳ 拉取中...' : '↻ 刷新推荐池'}
                 </button>
@@ -3159,7 +3160,7 @@ export function InboundsPage() {
                     );
                     void handleRealityGroupSpeedtest((grp?.items ?? []).map((x) => x.domain));
                   }}
-                  className="px-2.5 py-1 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--primary)] hover:opacity-85 text-[11px] font-medium disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-soft)] text-xs font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   {realityBatchProbeMutation.isPending ? '⏳ 测速中...' : '⚡ 并发测速本组'}
                 </button>
@@ -3173,87 +3174,99 @@ export function InboundsPage() {
                 <div className="flex flex-wrap gap-1.5">
                   {(sniCatalogQuery.data?.groups ?? []).map((grp) => {
                     const active = grp.code === activeSniRegion;
+                    const shortLabel = grp.code === 'GLOBAL' ? '全球通用' : grp.label.replace(/\s*\([A-Z]{2}\)$/, '');
                     return (
                       <button
                         key={grp.code}
                         type="button"
                         onClick={() => setActiveSniRegion(grp.code)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] border transition ${
+                        className={`px-3 py-1.5 rounded-lg text-xs border transition whitespace-nowrap ${
                           active
                             ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)] font-medium'
-                            : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]'
+                            : 'bg-[var(--content)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]'
                         }`}
                       >
-                        {grp.label}
+                        {shortLabel}
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                  {((sniCatalogQuery.data?.groups ?? []).find((g) => g.code === activeSniRegion)
-                    ?.items ?? []
-                  ).map((item) => {
-                    const scan = realityScanMap[item.domain.toLowerCase()];
-                    return (
-                      <div
-                        key={item.domain}
-                        className="px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-mono font-medium truncate">{item.domain}</div>
-                          <div className="text-[11px] text-[var(--muted-foreground)] truncate">
-                            {item.desc}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {scan &&
-                            (scan.ok ? (
-                              <span
-                                className={`text-[11px] font-mono tabular-nums ${
-                                  scan.alpn === 'h2'
-                                    ? 'text-[var(--success)]'
-                                    : 'text-[var(--warning)]'
-                                }`}
-                              >
-                                {scan.rtt_ms}ms · {scan.alpn || 'TLS1.3'}
-                              </span>
-                            ) : (
-                              <span
-                                className="text-[11px] text-[var(--error)] max-w-[110px] truncate"
-                                title={scan.error}
-                              >
-                                不可用
-                              </span>
-                            ))}
-                          <button
-                            type="button"
-                            disabled={realityProbeMutation.isPending || !draft.node_uuid}
-                            onClick={() => void handleRealityProbe(item.domain)}
-                            className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px] disabled:opacity-50"
-                          >
-                            探测
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              applyRealityTarget(
-                                item.domain,
-                                item.domain,
-                                scan?.ok
-                                  ? `✓ 已选用推荐目标 ${item.domain}:443（${scan.rtt_ms} ms · ${scan.alpn || 'h2'}）`
-                                  : `✓ 已选用 CatEacc 推荐目标 ${item.domain}:443（${item.desc}）`,
-                              );
-                              setRealityProbeModalOpen(false);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-[var(--primary-soft)] text-[var(--primary)] hover:opacity-85 text-[11px] font-medium"
-                          >
-                            选用
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--card)]">
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                        <th className="py-2.5 px-4 font-medium">推荐域名</th>
+                        <th className="py-2.5 px-4 font-medium">站点说明</th>
+                        <th className="py-2.5 px-4 font-medium">节点实测</th>
+                        <th className="py-2.5 px-4 font-medium text-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--card-border)]">
+                      {((sniCatalogQuery.data?.groups ?? []).find((g) => g.code === activeSniRegion)
+                        ?.items ?? []
+                      ).map((item) => {
+                        const scan = realityScanMap[item.domain.toLowerCase()];
+                        return (
+                          <tr key={item.domain} className="hover:bg-[var(--content)]">
+                            <td className="py-2.5 px-4 font-mono font-medium">{item.domain}</td>
+                            <td className="py-2.5 px-4 text-[var(--muted-foreground)]">
+                              {item.desc}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">
+                              {scan ? (
+                                scan.ok ? (
+                                  <span
+                                    className={
+                                      scan.alpn === 'h2'
+                                        ? 'text-[var(--success)] font-medium'
+                                        : 'text-[var(--warning)]'
+                                    }
+                                  >
+                                    {scan.rtt_ms} ms · {scan.alpn || 'TLS1.3'}
+                                  </span>
+                                ) : (
+                                  <span className="text-[var(--error)]" title={scan.error}>
+                                    不可用
+                                  </span>
+                                )
+                              ) : (
+                                <span className="text-[var(--muted-foreground)]">--</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={realityProbeMutation.isPending || !draft.node_uuid}
+                                  onClick={() => void handleRealityProbe(item.domain)}
+                                  className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] disabled:opacity-50"
+                                >
+                                  探测
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applyRealityTarget(
+                                      item.domain,
+                                      item.domain,
+                                      scan?.ok
+                                        ? `✓ 已选用推荐目标 ${item.domain}:443（${scan.rtt_ms} ms · ${scan.alpn || 'h2'}）`
+                                        : `✓ 已选用 CatEacc 推荐目标 ${item.domain}:443（${item.desc}）`,
+                                    );
+                                    setRealityProbeModalOpen(false);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-[var(--primary-soft)] text-[var(--primary)] hover:opacity-85 font-medium"
+                                >
+                                  选用
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </>
             )}

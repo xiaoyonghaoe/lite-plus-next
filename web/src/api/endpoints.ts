@@ -1275,11 +1275,12 @@ export function useKickUserMutation() {
 // ============================================================================
 // Decoy Sites & Certificates
 // ============================================================================
-export function useDecoySites() {
+export function useDecoySites(pollInterval?: number | false) {
   return useQuery({
     queryKey: ['decoys'],
     queryFn: async () =>
       unwrapList(await apiRequest<DecoySiteItem[] | ListWrap<DecoySiteItem>>('/api/v1/decoys')),
+    refetchInterval: pollInterval ?? false,
     retry: false,
   });
 }
@@ -1293,6 +1294,7 @@ export function useUpsertDecoyMutation() {
         disable_cf_auto?: boolean;
         sync_dns?: boolean;
         clear_cert?: boolean;
+        auto_cert?: boolean;
       },
     ) =>
       payload.id
@@ -1301,7 +1303,10 @@ export function useUpsertDecoyMutation() {
             body: payload,
           })
         : apiRequest<DecoySiteItem>('/api/v1/decoys', { method: 'POST', body: payload }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['decoys'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['decoys'] });
+      void qc.invalidateQueries({ queryKey: ['certs'] });
+    },
   });
 }
 
@@ -1314,11 +1319,16 @@ export function useDeleteDecoyMutation() {
   });
 }
 
-export function useCerts() {
+export function useCerts(pollInterval?: number | false) {
   return useQuery({
     queryKey: ['certs'],
     queryFn: async () =>
       unwrapList(await apiRequest<CertItem[] | ListWrap<CertItem>>('/api/v1/certs')),
+    refetchInterval: (query) => {
+      if (pollInterval) return pollInterval;
+      const list = query.state.data;
+      return list?.some((c) => c.status === 'pending') ? 2500 : false;
+    },
     retry: false,
   });
 }
@@ -1328,7 +1338,10 @@ export function useCreateCertMutation() {
   return useMutation({
     mutationFn: (payload: Partial<CertItem>) =>
       apiRequest<CertItem>('/api/v1/certs', { method: 'POST', body: payload }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['certs'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['certs'] });
+      void qc.invalidateQueries({ queryKey: ['decoys'] });
+    },
   });
 }
 
@@ -1343,7 +1356,10 @@ export function useBindRootCertMutation() {
           share_domain: payload.share_domain,
         },
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['certs'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['certs'] });
+      void qc.invalidateQueries({ queryKey: ['decoys'] });
+    },
   });
 }
 
@@ -1351,10 +1367,13 @@ export function useRenewCertMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) =>
-      apiRequest<{ ok: boolean }>(`/api/v1/certs/${encodeURIComponent(id)}/renew`, {
+      apiRequest<{ ok: boolean; cert?: CertItem }>(`/api/v1/certs/${encodeURIComponent(id)}/renew`, {
         method: 'POST',
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['certs'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['certs'] });
+      void qc.invalidateQueries({ queryKey: ['decoys'] });
+    },
   });
 }
 

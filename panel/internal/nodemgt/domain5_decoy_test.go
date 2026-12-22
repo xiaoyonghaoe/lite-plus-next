@@ -3,7 +3,9 @@ package nodemgt_test
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/lite-plus/lite-plus-next/panel/internal/cf"
 	"github.com/lite-plus/lite-plus-next/panel/internal/nodemgt"
 )
 
@@ -63,5 +65,58 @@ func TestDomain5DecoyClearCertDisableCFAutoAndFileCertSnapshotPaths(t *testing.T
 	}
 	if updated.CertID != "" || updated.CFCredentialID != "" {
 		t.Fatalf("expected cleared cert_id and cf_credential_id, got %+v", updated)
+	}
+}
+
+func TestCreateDecoySiteAsyncAutoIssuesAndBindsRootCert(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, cfSvc, svc := setupTestEnv(t)
+
+	if _, err := cfSvc.CreateCredential(ctx, cf.CredentialInput{
+		Name:       "Primary CF",
+		RootDomain: "example.com",
+		ZoneID:     "zone-example",
+		Token:      "cf-test-token",
+	}); err != nil {
+		t.Fatalf("CreateCredential: %v", err)
+	}
+
+	decoy, _, err := svc.CreateDecoySite(ctx, nodemgt.DecoySiteInput{
+		NodeUUID: "node-relay",
+		Domain:   "edge1.example.com",
+		SyncDNS:  true,
+		Async:    true,
+		Template: "corporate",
+	})
+	if err != nil {
+		t.Fatalf("CreateDecoySite async: %v", err)
+	}
+	if decoy.CFCredentialID == "" {
+		t.Fatalf("expected matched cf_credential_id on decoy, got empty")
+	}
+
+	// Wait for background goroutine to issue root wildcard cert, bind node child cert, and link decoy_sites.cert_id.
+	deadline := time.Now().Add(5 * time.Second)
+	var latest *nodemgt.DecoySite
+	for time.Now().Before(deadline) {
+		latest, err = svc.GetDecoySite(ctx, decoy.ID)
+		if err == nil && latest != nil && latest.CertID != "" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if latest == nil || latest.CertID == "" {
+		t.Fatalf("expected decoy cert_id to be asynchronously issued and bound, got %+v", latest)
+	}
+
+	boundCert, err := svc.GetCert(ctx, latest.CertID)
+	if err != nil {
+		t.Fatalf("GetCert(%s): %v", latest.CertID, err)
+	}
+	if boundCert.Mode != "root" || boundCert.Status != "issued" || boundCert.ShareDomain != "edge1.example.com" || boundCert.NodeUUID != "node-relay" {
+		t.Fatalf("unexpected auto-bound cert: %+v", boundCert)
+	}
+	if boundCert.RootCertID == "" {
+		t.Fatalf("expected child cert referencing parent root cert, got %+v", boundCert)
 	}
 }

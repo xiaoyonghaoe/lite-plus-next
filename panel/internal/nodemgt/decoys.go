@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
@@ -85,6 +86,7 @@ type DecoySiteInput struct {
 	Domain           string `json:"domain"`
 	CertID           string `json:"cert_id,omitempty"`
 	ClearCert        bool   `json:"clear_cert,omitempty"`
+	AutoCert         *bool  `json:"auto_cert,omitempty"`
 	CFCredentialID   string `json:"cf_credential_id,omitempty"`
 	DisableCFAuto    bool   `json:"disable_cf_auto,omitempty"`
 	SyncDNS          bool   `json:"sync_dns,omitempty"`
@@ -93,6 +95,7 @@ type DecoySiteInput struct {
 	EnableHTTP80     *bool  `json:"enable_http80,omitempty"`
 	MaxConns         *int   `json:"max_conns,omitempty"`
 	Enabled          *bool  `json:"enabled,omitempty"`
+	Async            bool   `json:"async,omitempty"`
 	DryRun           bool   `json:"dry_run,omitempty"`
 }
 
@@ -212,11 +215,23 @@ func (s *Service) CreateDecoySite(ctx context.Context, in DecoySiteInput) (*Deco
 		}
 	}
 
-	// Validate optional cert_id.
+	// Validate optional cert_id, or auto-match an existing issued cert covering domain.
+	// In async mode, only do the non-blocking DB lookup here and defer root-cert binding / ACME issuance to background.
 	certID := strings.TrimSpace(in.CertID)
+	wantAutoCert := in.AutoCert == nil || *in.AutoCert
 	if certID != "" {
 		if _, err := s.GetCert(ctx, certID); err != nil {
 			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "referenced cert_id not found").WithField("cert_id")
+		}
+	} else if !in.ClearCert && !in.DisableCFAuto && wantAutoCert {
+		if in.Async {
+			if existingCertID := s.findDirectNodeCertForDecoy(ctx, in.NodeUUID, domain); existingCertID != "" {
+				certID = existingCertID
+			}
+		} else {
+			if existingCertID := s.findOrBindExistingCertForDecoy(ctx, in.NodeUUID, domain); existingCertID != "" {
+				certID = existingCertID
+			}
 		}
 	}
 
@@ -236,8 +251,8 @@ func (s *Service) CreateDecoySite(ctx context.Context, in DecoySiteInput) (*Deco
 		}, nil
 	}
 
-	// Panel-side CF DNS A/AAAA sync (Agent NEVER receives CF Token).
-	if in.SyncDNS && cfCredID != "" && s.cfSvc != nil {
+	// Sync mode (unit tests / ?sync=1): perform DNS sync before insert.
+	if !in.Async && in.SyncDNS && cfCredID != "" && s.cfSvc != nil {
 		if err := s.cfSvc.SyncNodeDNS(ctx, cfCredID, domain, srv.IPv4, srv.IPv6); err != nil {
 			return nil, nil, fmt.Errorf("sync decoy dns: %w", err)
 		}
@@ -270,8 +285,12 @@ func (s *Service) CreateDecoySite(ctx context.Context, in DecoySiteInput) (*Deco
 		return nil, nil, fmt.Errorf("insert decoy site: %w", err)
 	}
 
-	// Push proxy+decoy snapshot to Agent.
-	_ = s.PushNodeSnapshot(ctx, in.NodeUUID)
+	needAutoCert := certID == "" && !in.ClearCert && !in.DisableCFAuto && wantAutoCert
+	if in.Async {
+		go s.provisionDecoyAsync(id, in.NodeUUID, domain, srv.IPv4, srv.IPv6, cfCredID, in.SyncDNS, needAutoCert)
+	} else {
+		_ = s.PushNodeSnapshot(ctx, in.NodeUUID)
+	}
 	d, err := s.GetDecoySite(ctx, id)
 	return d, nil, err
 }
@@ -325,12 +344,31 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 		if _, err := s.GetCert(ctx, certID); err != nil {
 			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "referenced cert_id not found").WithField("cert_id")
 		}
+	} else if domain != existing.Domain {
+		// Domain changed without specifying an explicit cert_id: clear stale binding so auto-cert re-matches.
+		certID = ""
 	}
 	cfCredID := existing.CFCredentialID
 	if in.DisableCFAuto {
 		cfCredID = ""
 	} else if in.CFCredentialID != "" {
 		cfCredID = strings.TrimSpace(in.CFCredentialID)
+	} else if cfCredID == "" && s.cfSvc != nil {
+		if matched, merr := s.cfSvc.MatchCredentialByDomain(ctx, domain); merr == nil && matched != nil {
+			cfCredID = matched.ID
+		}
+	}
+	wantAutoCert := in.AutoCert == nil || *in.AutoCert
+	if certID == "" && !in.ClearCert && !in.DisableCFAuto && wantAutoCert {
+		if in.Async {
+			if existingCertID := s.findDirectNodeCertForDecoy(ctx, existing.NodeUUID, domain); existingCertID != "" {
+				certID = existingCertID
+			}
+		} else {
+			if existingCertID := s.findOrBindExistingCertForDecoy(ctx, existing.NodeUUID, domain); existingCertID != "" {
+				certID = existingCertID
+			}
+		}
 	}
 	customPath := existing.CustomBundlePath
 	if in.CustomBundlePath != "" {
@@ -346,11 +384,13 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 		}, nil
 	}
 
-	if in.SyncDNS && cfCredID != "" && s.cfSvc != nil {
-		if srv, serr := s.loadServer(ctx, existing.NodeUUID); serr == nil {
-			if err := s.cfSvc.SyncNodeDNS(ctx, cfCredID, domain, srv.IPv4, srv.IPv6); err != nil {
-				return nil, nil, fmt.Errorf("sync decoy dns: %w", err)
-			}
+	var srvIPv4, srvIPv6 string
+	if srv, serr := s.loadServer(ctx, existing.NodeUUID); serr == nil {
+		srvIPv4, srvIPv6 = srv.IPv4, srv.IPv6
+	}
+	if !in.Async && in.SyncDNS && cfCredID != "" && s.cfSvc != nil {
+		if err := s.cfSvc.SyncNodeDNS(ctx, cfCredID, domain, srvIPv4, srvIPv6); err != nil {
+			return nil, nil, fmt.Errorf("sync decoy dns: %w", err)
 		}
 	}
 
@@ -371,9 +411,194 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 		return nil, nil, fmt.Errorf("update decoy site: %w", err)
 	}
 
-	_ = s.PushNodeSnapshot(ctx, existing.NodeUUID)
+	needAutoCert := certID == "" && !in.ClearCert && !in.DisableCFAuto && wantAutoCert
+	if in.Async {
+		go s.provisionDecoyAsync(id, existing.NodeUUID, domain, srvIPv4, srvIPv6, cfCredID, in.SyncDNS, needAutoCert)
+	} else {
+		_ = s.PushNodeSnapshot(ctx, existing.NodeUUID)
+	}
 	d, err := s.GetDecoySite(ctx, id)
 	return d, nil, err
+}
+
+// findDirectNodeCertForDecoy performs a fast, pure-DB check for an already-issued node cert covering domain.
+func (s *Service) findDirectNodeCertForDecoy(ctx context.Context, nodeUUID, domain string) string {
+	var directID string
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT id FROM certs
+		WHERE node_uuid = ? AND status = 'issued'
+		  AND (LOWER(COALESCE(share_domain, '')) = LOWER(?) OR LOWER(domain) = LOWER(?))
+		ORDER BY updated_at DESC LIMIT 1
+	`, nodeUUID, domain, domain).Scan(&directID); err == nil && directID != "" {
+		return directID
+	}
+	return ""
+}
+
+// findOrBindExistingCertForDecoy reuses an already-issued node cert for (nodeUUID, domain),
+// or binds an already-issued root wildcard cert covering domain.
+func (s *Service) findOrBindExistingCertForDecoy(ctx context.Context, nodeUUID, domain string) string {
+	if directID := s.findDirectNodeCertForDecoy(ctx, nodeUUID, domain); directID != "" {
+		return directID
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, domain FROM certs
+		WHERE mode = 'root' AND (root_cert_id IS NULL OR root_cert_id = '') AND status = 'issued'
+		ORDER BY LENGTH(domain) DESC, updated_at DESC
+	`)
+	if err != nil {
+		return ""
+	}
+	type rootCandidate struct {
+		id, domain string
+	}
+	var candidates []rootCandidate
+	for rows.Next() {
+		var c rootCandidate
+		if rows.Scan(&c.id, &c.domain) == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	_ = rows.Close()
+
+	for _, c := range candidates {
+		if _, verr := ValidateSingleLevelShareDomain(c.domain, domain); verr == nil {
+			if bound, berr := s.BindRootCertToNode(ctx, c.id, BindRootCertInput{
+				NodeUUID:    nodeUUID,
+				ShareDomain: domain,
+			}); berr == nil && bound != nil {
+				return bound.ID
+			}
+		}
+	}
+	return ""
+}
+
+// provisionDecoyAsync performs non-blocking DNS sync, automatic wildcard/ACME certificate
+// issuance + binding, and Agent snapshot push in the background so saving returns immediately.
+func (s *Service) provisionDecoyAsync(decoyID, nodeUUID, domain, ipv4, ipv6, cfCredID string, syncDNS, autoIssueCert bool) {
+	bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	if syncDNS && cfCredID != "" && s.cfSvc != nil {
+		_ = s.cfSvc.SyncNodeDNS(bgCtx, cfCredID, domain, ipv4, ipv6)
+	}
+	// Push initial decoy site state immediately so HTTP :8080 / config apply does not wait on ACME.
+	_ = s.PushNodeSnapshot(bgCtx, nodeUUID)
+
+	if autoIssueCert {
+		if certID := s.autoIssueAndBindDecoyCert(bgCtx, nodeUUID, domain, cfCredID); certID != "" {
+			_, _ = s.db.ExecContext(bgCtx, `
+				UPDATE decoy_sites SET cert_id = ?, updated_at = ?
+				WHERE id = ? AND (cert_id IS NULL OR cert_id = '')
+			`, certID, db.FormatUTC(s.now()), decoyID)
+			_ = s.PushNodeSnapshot(bgCtx, nodeUUID)
+		}
+	}
+}
+
+func (s *Service) autoIssueAndBindDecoyCert(ctx context.Context, nodeUUID, domain, cfCredID string) string {
+	// Fast path: check again in case an issued node or root wildcard cert already exists.
+	if existingID := s.findOrBindExistingCertForDecoy(ctx, nodeUUID, domain); existingID != "" {
+		return existingID
+	}
+	if cfCredID == "" || s.cfSvc == nil {
+		return ""
+	}
+
+	cred, err := s.cfSvc.GetCredential(ctx, cfCredID)
+	if err != nil || cred == nil || strings.TrimSpace(cred.RootDomain) == "" {
+		return ""
+	}
+	rootDomain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cred.RootDomain)), "*.")
+
+	// Primary path: single-level subdomain covered by root wildcard (*.rootDomain).
+	if _, verr := ValidateSingleLevelShareDomain(rootDomain, domain); verr == nil {
+		var rootCertID, status string
+		err := s.db.QueryRowContext(ctx, `
+			SELECT id, status FROM certs
+			WHERE mode = 'root' AND (root_cert_id IS NULL OR root_cert_id = '') AND LOWER(domain) = LOWER(?)
+			ORDER BY updated_at DESC LIMIT 1
+		`, rootDomain).Scan(&rootCertID, &status)
+
+		switch {
+		case err == nil && status == "issued":
+			// Ready to bind immediately below.
+		case err == nil && status == "pending":
+			// Another goroutine is already issuing this wildcard cert; wait up to 150s for it.
+			deadline := time.Now().Add(150 * time.Second)
+			for time.Now().Before(deadline) {
+				select {
+				case <-ctx.Done():
+					return ""
+				case <-time.After(2 * time.Second):
+				}
+				var st string
+				if qerr := s.db.QueryRowContext(ctx, `SELECT status FROM certs WHERE id = ?`, rootCertID).Scan(&st); qerr != nil {
+					return ""
+				}
+				if st == "issued" {
+					status = "issued"
+					break
+				}
+				if st == "failed" {
+					return ""
+				}
+			}
+		default:
+			// Create new root cert (or reuse failed row) and run ACME DNS-01 issuance.
+			if rootCertID == "" {
+				newID, gerr := crypto.NewUUIDv4()
+				if gerr != nil {
+					return ""
+				}
+				nowStr := db.FormatUTC(s.now())
+				if _, ierr := s.db.ExecContext(ctx, `
+					INSERT INTO certs(id, mode, domain, cf_credential_id, status, auto_renew, created_at, updated_at)
+					VALUES(?, 'root', ?, ?, 'pending', 1, ?, ?)
+				`, newID, rootDomain, cfCredID, nowStr, nowStr); ierr != nil {
+					return ""
+				}
+				rootCertID = newID
+			} else {
+				_, _ = s.db.ExecContext(ctx, `
+					UPDATE certs SET cf_credential_id = ?, status = 'pending', last_error = '', updated_at = ? WHERE id = ?
+				`, cfCredID, db.FormatUTC(s.now()), rootCertID)
+			}
+			if ierr := s.issueRootCert(ctx, rootCertID, rootDomain, cfCredID); ierr != nil {
+				_, _ = s.db.ExecContext(ctx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
+					ierr.Error(), db.FormatUTC(s.now()), rootCertID)
+				return ""
+			}
+			status = "issued"
+		}
+
+		if status == "issued" && rootCertID != "" {
+			if bound, berr := s.BindRootCertToNode(ctx, rootCertID, BindRootCertInput{
+				NodeUUID:    nodeUUID,
+				ShareDomain: domain,
+			}); berr == nil && bound != nil {
+				return bound.ID
+			}
+		}
+		return ""
+	}
+
+	// Fallback path for multi-level subdomains (not covered by *.rootDomain): issue node-local ACME cert.
+	autoRenew := true
+	issued, _, cerr := s.CreateCert(ctx, CertInput{
+		Mode:           "acme",
+		Domain:         domain,
+		NodeUUID:       nodeUUID,
+		CFCredentialID: cfCredID,
+		AutoRenew:      &autoRenew,
+		Async:          false,
+	})
+	if cerr == nil && issued != nil && issued.Status == "issued" {
+		return issued.ID
+	}
+	return ""
 }
 
 func (s *Service) DeleteDecoySite(ctx context.Context, id string, deleteDNS bool) error {

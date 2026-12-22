@@ -401,6 +401,9 @@ func (s *Service) handleCreateCert(auditSvc *audit.Service) http.HandlerFunc {
 			apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid json payload"))
 			return
 		}
+		if r.URL.Query().Get("sync") != "1" && (in.Mode == "root" || in.Mode == "acme") {
+			in.Async = true
+		}
 		c, dry, err := s.CreateCert(r.Context(), in)
 		if err != nil {
 			apierr.WriteError(w, err)
@@ -410,7 +413,7 @@ func (s *Service) handleCreateCert(auditSvc *audit.Service) http.HandlerFunc {
 			apierr.WriteJSON(w, http.StatusOK, dry)
 			return
 		}
-		recordAudit(r, auditSvc, "nodemgt.cert.create", "cert", c.ID, map[string]any{"mode": c.Mode, "domain": c.Domain})
+		recordAudit(r, auditSvc, "nodemgt.cert.create", "cert", c.ID, map[string]any{"mode": c.Mode, "domain": c.Domain, "status": c.Status})
 		apierr.WriteJSON(w, http.StatusCreated, c)
 	}
 }
@@ -436,7 +439,15 @@ func (s *Service) handleBindRootCert(auditSvc *audit.Service) http.HandlerFunc {
 func (s *Service) handleRenewCert(auditSvc *audit.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		c, err := s.RenewCert(r.Context(), id)
+		var (
+			c   *Cert
+			err error
+		)
+		if r.URL.Query().Get("sync") == "1" {
+			c, err = s.RenewCert(r.Context(), id)
+		} else {
+			c, err = s.RenewCertAsync(r.Context(), id)
+		}
 		if err != nil {
 			apierr.WriteError(w, err)
 			return
@@ -483,6 +494,9 @@ func (s *Service) handleCreateDecoy(auditSvc *audit.Service) http.HandlerFunc {
 			apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid json payload"))
 			return
 		}
+		if r.URL.Query().Get("sync") != "1" {
+			in.Async = true
+		}
 		d, dry, err := s.CreateDecoySite(r.Context(), in)
 		if err != nil {
 			apierr.WriteError(w, err)
@@ -504,6 +518,9 @@ func (s *Service) handleUpdateDecoy(auditSvc *audit.Service) http.HandlerFunc {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid json payload"))
 			return
+		}
+		if r.URL.Query().Get("sync") != "1" {
+			in.Async = true
 		}
 		d, dry, err := s.UpdateDecoySite(r.Context(), id, in)
 		if err != nil {

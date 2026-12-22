@@ -2,6 +2,7 @@ import {
   Globe,
   KeyRound,
   Link2,
+  Loader2,
   Lock,
   Pencil,
   Plus,
@@ -9,7 +10,7 @@ import {
   Shield,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   useBindRootCertMutation,
@@ -92,11 +93,22 @@ interface CertDraft {
 
 export function DecoyPage() {
   const navigate = useNavigate();
-  const decoysQuery = useDecoySites();
-  const certsQuery = useCerts();
+  const [asyncPollActive, setAsyncPollActive] = useState(false);
+  const certsQuery = useCerts(asyncPollActive ? 2500 : false);
+  const hasPendingCert = useMemo(
+    () => (certsQuery.data ?? []).some((c) => c.status === 'pending'),
+    [certsQuery.data],
+  );
+  const decoysQuery = useDecoySites(asyncPollActive || hasPendingCert ? 2500 : false);
   const serversQuery = useServers();
   const cfCredsQuery = useCfCredentials();
   const inboundsQuery = useInbounds();
+
+  useEffect(() => {
+    if (!asyncPollActive) return;
+    const timer = window.setTimeout(() => setAsyncPollActive(false), 15_000);
+    return () => window.clearTimeout(timer);
+  }, [asyncPollActive]);
 
   const upsertDecoyMutation = useUpsertDecoyMutation();
   const deleteDecoyMutation = useDeleteDecoyMutation();
@@ -167,12 +179,13 @@ export function DecoyPage() {
   };
 
   const openNewDecoy = () => {
+    const defaultCfId = cfCreds[0]?.id ?? '';
     setDecoyDraft({
       node_uuid: servers[0]?.uuid ?? '',
       domain: '',
       cert_id: '',
-      cf_credential_id: cfCreds[0]?.id ?? '',
-      sync_dns: false,
+      cf_credential_id: defaultCfId,
+      sync_dns: Boolean(defaultCfId),
       template: 'corporate',
       enable_http80: false,
       max_conns: 128,
@@ -206,7 +219,8 @@ export function DecoyPage() {
         node_uuid: d.node_uuid,
         domain: d.domain,
         cert_id: d.cert_id ?? null,
-        clear_cert: !d.cert_id,
+        clear_cert: false,
+        auto_cert: false,
         cf_credential_id: d.cf_credential_id ?? null,
         disable_cf_auto: !d.cf_credential_id,
         sync_dns: false,
@@ -217,7 +231,7 @@ export function DecoyPage() {
       },
       {
         onSuccess: () =>
-          setNotice(`伪装站「${d.domain}」已${nextEnabled ? '启用' : '停用'}`),
+          setNotice(`伪装站「${d.domain}」已${nextEnabled ? '启用' : '停用'}，后台正在同步节点`),
         onError: (err) => setErrorState(err),
       },
     );
@@ -226,23 +240,35 @@ export function DecoyPage() {
   const handleSaveDecoy = async () => {
     setErrorState(null);
     setNotice(null);
+    const domain = decoyDraft.domain.trim();
+    const hasCf = Boolean(decoyDraft.cf_credential_id);
+    const hasExplicitCert = Boolean(decoyDraft.cert_id);
+    const willAutoCert = !hasExplicitCert && hasCf;
     try {
       await upsertDecoyMutation.mutateAsync({
         id: decoyDraft.id,
         node_uuid: decoyDraft.node_uuid,
-        domain: decoyDraft.domain.trim(),
+        domain,
         cert_id: decoyDraft.cert_id || null,
-        clear_cert: !decoyDraft.cert_id,
+        clear_cert: Boolean(decoyDraft.id && !hasExplicitCert && !hasCf),
+        auto_cert: willAutoCert,
         cf_credential_id: decoyDraft.cf_credential_id || null,
-        disable_cf_auto: !decoyDraft.cf_credential_id,
-        sync_dns: Boolean(decoyDraft.sync_dns && decoyDraft.cf_credential_id),
+        disable_cf_auto: !hasCf,
+        sync_dns: Boolean(decoyDraft.sync_dns && hasCf),
         template: decoyDraft.template,
         enable_http80: decoyDraft.enable_http80,
         max_conns: Math.max(16, decoyDraft.max_conns),
         enabled: decoyDraft.enabled,
       });
       setDecoyOpen(false);
-      setNotice(`伪装站「${decoyDraft.domain}」已保存并下发至 Agent 内置双回环 Web Server`);
+      if (willAutoCert) {
+        setAsyncPollActive(true);
+        setNotice(
+          `伪装站「${domain}」已保存，后台正在异步${decoyDraft.sync_dns ? '同步 CF DNS 并' : ''}自动签发/下发证书`,
+        );
+      } else {
+        setNotice(`伪装站「${domain}」已保存，后台正在异步下发至 Agent 内置双回环 Web Server`);
+      }
     } catch (err) {
       setErrorState(err);
     }
@@ -263,7 +289,14 @@ export function DecoyPage() {
         key_path: certDraft.key_path.trim(),
       });
       setCertOpen(false);
-      setNotice(`证书「${certDraft.domain || certDraft.share_domain}」已提交签发/绑定`);
+      if (certDraft.mode !== 'file') {
+        setAsyncPollActive(true);
+        setNotice(
+          `证书「${certDraft.domain || certDraft.share_domain}」已提交后台异步签发，状态将自动刷新`,
+        );
+      } else {
+        setNotice(`证书「${certDraft.domain || certDraft.share_domain}」已保存绑定`);
+      }
     } catch (err) {
       setErrorState(err);
     }
@@ -296,12 +329,30 @@ export function DecoyPage() {
     }
     try {
       await Promise.all(rootCerts.map((c) => renewCertMutation.mutateAsync(c.id)));
+      setAsyncPollActive(true);
       setCertActionFeedback(
-        `✓ 已通过 proxy.cert.apply 巡检 ${rootCerts.length} 张 Root 证书并扇出同步至绑定节点`,
+        `✓ 已提交 ${rootCerts.length} 张 Root 证书后台异步续期并扇出同步，状态将自动刷新`,
       );
     } catch (err) {
       setErrorState(err);
     }
+  };
+
+  const findDecoyCert = (d: DecoySiteItem): { bound?: CertItem; matched?: CertItem } => {
+    const bound = d.cert_id ? certMap.get(d.cert_id) : undefined;
+    if (bound) return { bound, matched: bound };
+    const cleanDomain = d.domain.trim().toLowerCase();
+    const directNode = nodeCerts.find(
+      (nc) =>
+        nc.node_uuid === d.node_uuid &&
+        (nc.share_domain.toLowerCase() === cleanDomain || nc.domain.toLowerCase() === cleanDomain),
+    );
+    if (directNode) return { matched: directNode };
+    const matchedRoot = rootCerts.find((rc) => {
+      const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
+      return cleanDomain === suffix || cleanDomain.endsWith(`.${suffix}`);
+    });
+    return { matched: matchedRoot };
   };
 
   return (
@@ -407,14 +458,14 @@ export function DecoyPage() {
                   </TableHeader>
                   <TableBody>
                     {decoys.map((d) => {
-                      const boundCert = d.cert_id ? certMap.get(d.cert_id) : undefined;
-                      const matchedRoot =
-                        boundCert ??
-                        rootCerts.find((rc) => {
-                          const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
-                          return d.domain.toLowerCase().endsWith(suffix);
-                        });
-                      const certLabel = matchedRoot?.domain || '自动通配符';
+                      const { bound: boundCert, matched: matchedCert } = findDecoyCert(d);
+                      const certLabel =
+                        boundCert?.share_domain ||
+                        boundCert?.domain ||
+                        matchedCert?.domain ||
+                        '自动通配符';
+                      const certStatus = boundCert?.status ?? matchedCert?.status;
+                      const certError = boundCert?.last_error || matchedCert?.last_error || '';
                       const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
 
                       return (
@@ -434,7 +485,24 @@ export function DecoyPage() {
                             127.0.0.1:8443 (HTTPS) · :8080 (HTTP)
                           </TableCell>
                           <TableCell className="px-4 whitespace-nowrap">
-                            <span className="font-mono text-[11px]">{certLabel}</span> · {tplLabel}
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="font-mono text-[11px]">{certLabel}</span>
+                              {boundCert && boundCert.status === 'issued' ? (
+                                <Pill variant="success">已绑定</Pill>
+                              ) : certStatus === 'pending' ? (
+                                <Pill variant="warning" className="inline-flex items-center gap-1">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  签发中
+                                </Pill>
+                              ) : certStatus === 'failed' ? (
+                                <span title={certError || '证书签发失败'}>
+                                  <Pill variant="error">签发失败</Pill>
+                                </span>
+                              ) : d.cf_credential_id ? (
+                                <Pill variant="muted">待签发</Pill>
+                              ) : null}
+                              <span className="text-muted-foreground">· {tplLabel}</span>
+                            </div>
                           </TableCell>
                           <TableCell className="px-4 whitespace-nowrap">
                             <Pill variant="primary">
@@ -491,15 +559,14 @@ export function DecoyPage() {
               {/* Mobile Card List */}
               <div className="md:hidden space-y-2.5">
                 {decoys.map((d) => {
-                  const boundCert = d.cert_id ? certMap.get(d.cert_id) : undefined;
-                  const matchedRoot =
-                    boundCert ??
-                    rootCerts.find((rc) => {
-                      const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
-                      return d.domain.toLowerCase().endsWith(suffix);
-                    });
-                  const certLabel = matchedRoot?.domain || '自动通配符';
-                  const certStatus = matchedRoot?.status;
+                  const { bound: boundCert, matched: matchedCert } = findDecoyCert(d);
+                  const certLabel =
+                    boundCert?.share_domain ||
+                    boundCert?.domain ||
+                    matchedCert?.domain ||
+                    '自动通配符';
+                  const certStatus = boundCert?.status ?? matchedCert?.status;
+                  const certError = boundCert?.last_error || matchedCert?.last_error || '';
                   const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
                   const nodeLabel = d.node_name || serverNameMap.get(d.node_uuid) || d.node_uuid;
 
@@ -539,25 +606,25 @@ export function DecoyPage() {
                           <span className="text-muted-foreground shrink-0">证书状态</span>
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="font-mono text-foreground truncate">{certLabel}</span>
-                            {certStatus && (
-                              <Pill
-                                variant={
-                                  certStatus === 'issued'
-                                    ? 'success'
-                                    : certStatus === 'failed'
-                                      ? 'error'
-                                      : 'warning'
-                                }
-                              >
-                                {certStatus === 'issued'
-                                  ? '有效'
-                                  : certStatus === 'failed'
-                                    ? '异常'
-                                    : '签发中'}
+                            {boundCert && boundCert.status === 'issued' ? (
+                              <Pill variant="success">已绑定</Pill>
+                            ) : certStatus === 'pending' ? (
+                              <Pill variant="warning" className="inline-flex items-center gap-1">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                签发中
                               </Pill>
-                            )}
+                            ) : certStatus === 'failed' ? (
+                              <span title={certError || '证书签发失败'}>
+                                <Pill variant="error">签发失败</Pill>
+                              </span>
+                            ) : d.cf_credential_id ? (
+                              <Pill variant="muted">待签发</Pill>
+                            ) : null}
                           </div>
                         </div>
+                        {certStatus === 'failed' && certError && (
+                          <div className="text-[11px] text-destructive break-all">{certError}</div>
+                        )}
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-muted-foreground shrink-0">模板 / 超时基线</span>
                           <span className="text-foreground text-right">
@@ -701,7 +768,16 @@ export function DecoyPage() {
                               </span>
                             </TableCell>
                             <TableCell className="px-3 tabular-nums whitespace-nowrap">
-                              {daysLeft !== null ? (
+                              {c.status === 'pending' ? (
+                                <Pill variant="warning" className="inline-flex items-center gap-1">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  签发中
+                                </Pill>
+                              ) : c.status === 'failed' ? (
+                                <span title={c.last_error || '签发失败'}>
+                                  <Pill variant="error">签发失败</Pill>
+                                </span>
+                              ) : daysLeft !== null ? (
                                 <Pill
                                   variant={
                                     daysLeft <= 14 ? 'error' : daysLeft <= 30 ? 'warning' : 'success'
@@ -710,9 +786,7 @@ export function DecoyPage() {
                                   剩 {daysLeft} 天
                                 </Pill>
                               ) : (
-                                <Pill variant={c.status === 'issued' ? 'success' : 'warning'}>
-                                  {c.status}
-                                </Pill>
+                                <Pill variant="success">已签发</Pill>
                               )}
                             </TableCell>
                             <TableCell className="px-3 tabular-nums whitespace-nowrap">
@@ -723,6 +797,7 @@ export function DecoyPage() {
                                 <Button
                                   variant="outline"
                                   size="xs"
+                                  disabled={c.status !== 'issued'}
                                   onClick={() => {
                                     const rootSuffix = c.domain.replace(/^\*\./, '');
                                     setBindCertTarget(c);
@@ -736,13 +811,15 @@ export function DecoyPage() {
                                 <Button
                                   variant="outline"
                                   size="xs"
-                                  disabled={renewCertMutation.isPending}
+                                  disabled={renewCertMutation.isPending || c.status === 'pending'}
                                   onClick={() =>
                                     renewCertMutation.mutate(c.id, {
-                                      onSuccess: () =>
+                                      onSuccess: () => {
+                                        setAsyncPollActive(true);
                                         setCertActionFeedback(
-                                          `✓ 已通过 proxy.cert.apply 校验 ${c.domain} 并同步至全部绑定节点`,
-                                        ),
+                                          `✓ 已提交 ${c.domain} 后台异步续期并扇出同步`,
+                                        );
+                                      },
                                       onError: (err) => setErrorState(err),
                                     })
                                   }
@@ -803,7 +880,16 @@ export function DecoyPage() {
                             </div>
                           </div>
                           <div className="shrink-0 tabular-nums">
-                            {daysLeft !== null ? (
+                            {c.status === 'pending' ? (
+                              <Pill variant="warning" className="inline-flex items-center gap-1">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                签发中
+                              </Pill>
+                            ) : c.status === 'failed' ? (
+                              <span title={c.last_error || '签发失败'}>
+                                <Pill variant="error">签发失败</Pill>
+                              </span>
+                            ) : daysLeft !== null ? (
                               <Pill
                                 variant={
                                   daysLeft <= 14 ? 'error' : daysLeft <= 30 ? 'warning' : 'success'
@@ -812,12 +898,15 @@ export function DecoyPage() {
                                 剩 {daysLeft} 天
                               </Pill>
                             ) : (
-                              <Pill variant={c.status === 'issued' ? 'success' : 'warning'}>
-                                {c.status}
-                              </Pill>
+                              <Pill variant="success">已签发</Pill>
                             )}
                           </div>
                         </div>
+                        {c.status === 'failed' && c.last_error && (
+                          <div className="text-[11px] text-destructive break-all">
+                            {c.last_error}
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 text-[11px]">
                           <div className="flex items-center justify-between gap-2">
@@ -847,6 +936,7 @@ export function DecoyPage() {
                           <Button
                             variant="outline"
                             size="sm"
+                            disabled={c.status !== 'issued'}
                             onClick={() => {
                               const rootSuffix = c.domain.replace(/^\*\./, '');
                               setBindCertTarget(c);
@@ -860,13 +950,15 @@ export function DecoyPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            disabled={renewCertMutation.isPending}
+                            disabled={renewCertMutation.isPending || c.status === 'pending'}
                             onClick={() =>
                               renewCertMutation.mutate(c.id, {
-                                onSuccess: () =>
+                                onSuccess: () => {
+                                  setAsyncPollActive(true);
                                   setCertActionFeedback(
-                                    `✓ 已通过 proxy.cert.apply 校验 ${c.domain} 并同步至全部绑定节点`,
-                                  ),
+                                    `✓ 已提交 ${c.domain} 后台异步续期并扇出同步`,
+                                  );
+                                },
                                 onError: (err) => setErrorState(err),
                               })
                             }
@@ -957,8 +1049,21 @@ export function DecoyPage() {
                               </Pill>
                             </TableCell>
                             <TableCell className="px-3 tabular-nums whitespace-nowrap">
-                              {formatDateShort(c.expires_at)}
-                              {daysLeft !== null ? ` (${daysLeft}天)` : ''}
+                              {c.status === 'pending' ? (
+                                <Pill variant="warning" className="inline-flex items-center gap-1">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  签发中
+                                </Pill>
+                              ) : c.status === 'failed' ? (
+                                <span title={c.last_error || '签发失败'}>
+                                  <Pill variant="error">签发失败</Pill>
+                                </span>
+                              ) : (
+                                <>
+                                  {formatDateShort(c.expires_at)}
+                                  {daysLeft !== null ? ` (${daysLeft}天)` : ''}
+                                </>
+                              )}
                             </TableCell>
                             <TableCell className="px-3 whitespace-nowrap text-muted-foreground">
                               {locked ? refNames.join(' · ') : '未绑定入站'}
@@ -1032,10 +1137,28 @@ export function DecoyPage() {
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-muted-foreground shrink-0">到期 / 状态</span>
                             <span className="tabular-nums text-foreground">
-                              {formatDateShort(c.expires_at)}
-                              {daysLeft !== null ? ` (剩 ${daysLeft} 天)` : ` · ${c.status}`}
+                              {c.status === 'pending' ? (
+                                <Pill variant="warning" className="inline-flex items-center gap-1">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  签发中
+                                </Pill>
+                              ) : c.status === 'failed' ? (
+                                <span title={c.last_error || '签发失败'}>
+                                  <Pill variant="error">签发失败</Pill>
+                                </span>
+                              ) : (
+                                <>
+                                  {formatDateShort(c.expires_at)}
+                                  {daysLeft !== null ? ` (剩 ${daysLeft} 天)` : ''}
+                                </>
+                              )}
                             </span>
                           </div>
+                          {c.status === 'failed' && c.last_error && (
+                            <div className="text-[11px] text-destructive break-all">
+                              {c.last_error}
+                            </div>
+                          )}
                           <div className="flex items-start justify-between gap-2">
                             <span className="text-muted-foreground shrink-0">
                               引用计数 ({refNames.length})
@@ -1085,7 +1208,7 @@ export function DecoyPage() {
         open={decoyOpen}
         size="md"
         title={decoyDraft.id ? `编辑伪装站 · ${decoyDraft.domain}` : '新建节点伪装站'}
-        subtitle="自动按域名后缀匹配主控 CF DNS 凭证池 · 绝不要求手动输入 CF API Token"
+        subtitle="保存后秒级返回；匹配到 CF 凭证时将在后台异步同步 DNS 并自动签发/下发通配符证书"
         onClose={() => setDecoyOpen(false)}
         footer={
           <>
@@ -1128,6 +1251,7 @@ export function DecoyPage() {
                   ...prev,
                   domain,
                   cf_credential_id: matched || prev.cf_credential_id,
+                  sync_dns: !prev.id && matched ? true : prev.sync_dns,
                 }));
               }}
               placeholder="sub.example.com"
@@ -1172,7 +1296,7 @@ export function DecoyPage() {
               value={decoyDraft.cert_id}
               onValueChange={(next) => setDecoyDraft({ ...decoyDraft, cert_id: next })}
               options={[
-                { value: '', label: '自动匹配节点 / Root 通配符证书' },
+                { value: '', label: '自动匹配 / 后台异步签发 Root 通配符证书' },
                 ...certs.map((c) => ({
                   value: c.id,
                   label: `[${c.mode}] ${c.share_domain || c.domain}${

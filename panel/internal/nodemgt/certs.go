@@ -64,6 +64,7 @@ type CertInput struct {
 	CertPath       string `json:"cert_path,omitempty"`
 	KeyPath        string `json:"key_path,omitempty"`
 	AutoRenew      *bool  `json:"auto_renew,omitempty"`
+	Async          bool   `json:"async,omitempty"`
 	DryRun         bool   `json:"dry_run,omitempty"`
 }
 
@@ -567,6 +568,19 @@ func (s *Service) CreateCert(ctx context.Context, in CertInput) (*Cert, *DryRunR
 			return nil, nil, err
 		}
 
+		if in.Async {
+			go func(certID, dom, credID string) {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				defer cancel()
+				if err := s.issueRootCert(bgCtx, certID, dom, credID); err != nil {
+					_, _ = s.db.ExecContext(bgCtx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
+						err.Error(), db.FormatUTC(s.now()), certID)
+				}
+			}(id, baseDomain, cfCredID)
+			c, err := s.GetCert(ctx, id)
+			return c, nil, err
+		}
+
 		if err := s.issueRootCert(ctx, id, baseDomain, cfCredID); err != nil {
 			_, _ = s.db.ExecContext(ctx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
 				err.Error(), db.FormatUTC(s.now()), id)
@@ -607,6 +621,19 @@ func (s *Service) CreateCert(ctx context.Context, in CertInput) (*Cert, *DryRunR
 		`, id, domain, in.NodeUUID, cfCredID, boolToInt(autoRenew), nowStr, nowStr)
 		if err != nil {
 			return nil, nil, err
+		}
+
+		if in.Async {
+			go func(certID, nid, dom, credID string) {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				defer cancel()
+				if err := s.issueNodeACMECert(bgCtx, certID, nid, dom, credID); err != nil {
+					_, _ = s.db.ExecContext(bgCtx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
+						err.Error(), db.FormatUTC(s.now()), certID)
+				}
+			}(id, in.NodeUUID, domain, cfCredID)
+			c, err := s.GetCert(ctx, id)
+			return c, nil, err
 		}
 
 		if err := s.issueNodeACMECert(ctx, id, in.NodeUUID, domain, cfCredID); err != nil {
@@ -813,6 +840,15 @@ func (s *Service) BindRootCertToNode(ctx context.Context, rootCertID string, in 
 	keyPEMBytes, err := s.keys.Decrypt(crypto.PurposeCertPrivKey, keyEnc, certKeyAAD(rootCertID))
 	if err != nil {
 		return nil, fmt.Errorf("decrypt root cert key: %w", err)
+	}
+
+	// Idempotent reuse if an identical (root_cert_id, node_uuid, share_domain) binding already exists.
+	var existingChildID string
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT id FROM certs WHERE root_cert_id = ? AND node_uuid = ? AND LOWER(share_domain) = LOWER(?) LIMIT 1
+	`, rootCertID, in.NodeUUID, shareDomain).Scan(&existingChildID); err == nil && existingChildID != "" {
+		s.pushCertApplyToNode(ctx, in.NodeUUID, existingChildID, shareDomain, certPEM, string(keyPEMBytes), root.FingerprintSHA256, expAt.String)
+		return s.GetCert(ctx, existingChildID)
 	}
 
 	childID, err := crypto.NewUUIDv4()
@@ -1100,6 +1136,45 @@ func (s *Service) RenewCert(ctx context.Context, id string) (*Cert, error) {
 	default:
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "file-mode certificates cannot be renewed automatically")
 	}
+	return s.GetCert(ctx, c.ID)
+}
+
+// RenewCertAsync marks the certificate pending and triggers DNS-01 renewal + fan-out in the background.
+func (s *Service) RenewCertAsync(ctx context.Context, id string) (*Cert, error) {
+	c, err := s.GetCert(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	switch c.Mode {
+	case "root":
+		if c.RootCertID != "" {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "renew the parent root wildcard certificate instead of a node binding")
+		}
+	case "acme":
+		// ok
+	default:
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "file-mode certificates cannot be renewed automatically")
+	}
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE certs SET status = 'pending', last_error = '', updated_at = ? WHERE id = ?
+	`, db.FormatUTC(s.now()), c.ID)
+	if err != nil {
+		return nil, err
+	}
+	go func(cert Cert) {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		var rerr error
+		if cert.Mode == "root" {
+			rerr = s.issueRootCert(bgCtx, cert.ID, strings.TrimPrefix(cert.Domain, "*."), cert.CFCredentialID)
+		} else {
+			rerr = s.issueNodeACMECert(bgCtx, cert.ID, cert.NodeUUID, cert.Domain, cert.CFCredentialID)
+		}
+		if rerr != nil {
+			_, _ = s.db.ExecContext(bgCtx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
+				rerr.Error(), db.FormatUTC(s.now()), cert.ID)
+		}
+	}(*c)
 	return s.GetCert(ctx, c.ID)
 }
 

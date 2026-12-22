@@ -379,23 +379,216 @@ func (s *Service) compileInboundCredentials(ctx context.Context, inboundID, prot
 	return out, rows.Err()
 }
 
-// PushNodeSnapshot compiles and dispatches proxy.config.apply to nodeUUID if currently online.
+const settingKeyNodeProxySyncStates = "node_proxy_sync_states_json"
+
+// NodeSyncState records the last real proxy.config.apply execution result reported by a node Agent.
+type NodeSyncState struct {
+	Status    string `json:"status"` // synced | syncing | failed | offline | pending
+	Detail    string `json:"detail,omitempty"`
+	Revision  int64  `json:"revision,omitempty"`
+	SyncedAt  string `json:"synced_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+func (s *Service) loadNodeSyncStates(ctx context.Context) {
+	if s.db == nil {
+		return
+	}
+	var raw string
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key = ?`, settingKeyNodeProxySyncStates).Scan(&raw); err != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var loaded map[string]NodeSyncState
+	if err := json.Unmarshal([]byte(raw), &loaded); err != nil || loaded == nil {
+		return
+	}
+	s.syncMu.Lock()
+	for k, v := range loaded {
+		s.nodeSyncStates[k] = v
+	}
+	s.syncMu.Unlock()
+}
+
+func (s *Service) setNodeSyncState(ctx context.Context, nodeUUID string, st NodeSyncState) {
+	if strings.TrimSpace(nodeUUID) == "" {
+		return
+	}
+	nowStr := db.FormatUTC(s.now())
+	st.UpdatedAt = nowStr
+	s.syncMu.Lock()
+	s.nodeSyncStates[nodeUUID] = st
+	snapBytes, err := json.Marshal(s.nodeSyncStates)
+	s.syncMu.Unlock()
+	if err == nil && s.db != nil {
+		_, _ = s.db.ExecContext(ctx, `
+			INSERT INTO system_settings(key, value, updated_at)
+			VALUES(?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+		`, settingKeyNodeProxySyncStates, string(snapBytes), nowStr)
+	}
+}
+
+func (s *Service) getNodeSyncState(nodeUUID string) (NodeSyncState, bool) {
+	s.syncMu.RLock()
+	st, ok := s.nodeSyncStates[nodeUUID]
+	s.syncMu.RUnlock()
+	return st, ok
+}
+
+func (s *Service) attachInboundSyncState(inb *Inbound) {
+	if inb == nil {
+		return
+	}
+	online := s.isNodeOnline(inb.NodeUUID)
+	st, hasState := s.getNodeSyncState(inb.NodeUUID)
+
+	syncedCoversUpdate := false
+	if hasState && st.SyncedAt != "" {
+		syncedTime, errS := db.ParseUTC(st.SyncedAt)
+		updatedTime, errU := db.ParseUTC(inb.UpdatedAt)
+		if errS == nil && errU == nil {
+			// Allow 1s tolerance for same-second DB write & RPC completion.
+			syncedCoversUpdate = !syncedTime.Add(time.Second).Before(updatedTime)
+		} else {
+			syncedCoversUpdate = st.SyncedAt >= inb.UpdatedAt
+		}
+	}
+
+	if hasState && st.Status == "syncing" && online {
+		inb.SyncStatus = "syncing"
+		inb.SyncDetail = st.Detail
+		inb.SyncedAt = st.SyncedAt
+		return
+	}
+	if hasState && st.Status == "failed" {
+		inb.SyncStatus = "failed"
+		inb.SyncDetail = st.Detail
+		inb.SyncedAt = st.SyncedAt
+		return
+	}
+	if !online {
+		inb.SyncStatus = "offline"
+		if syncedCoversUpdate {
+			inb.SyncDetail = "节点当前离线（上次配置已生效）"
+		} else {
+			inb.SyncDetail = "节点离线，上线后将自动下发执行"
+		}
+		inb.SyncedAt = st.SyncedAt
+		return
+	}
+	if hasState && st.Status == "synced" && syncedCoversUpdate {
+		inb.SyncStatus = "synced"
+		inb.SyncDetail = st.Detail
+		inb.SyncedAt = st.SyncedAt
+		return
+	}
+	inb.SyncStatus = "pending"
+	inb.SyncDetail = "配置已保存，待节点同步执行"
+	inb.SyncedAt = st.SyncedAt
+}
+
+// PushNodeSnapshot compiles and executes proxy.config.apply RPC on nodeUUID if online.
+// It waits briefly (up to 150ms) so fast healthy nodes return real "synced"/"failed" status
+// synchronously in the HTTP response, while slow/stalled nodes remain non-blocking ("syncing")
+// and complete asynchronously in the background up to 10s.
 func (s *Service) PushNodeSnapshot(ctx context.Context, nodeUUID string) error {
 	if s.hub == nil || !s.isNodeOnline(nodeUUID) {
+		prev, _ := s.getNodeSyncState(nodeUUID)
+		s.setNodeSyncState(ctx, nodeUUID, NodeSyncState{
+			Status:   "offline",
+			Detail:   "节点离线，上线后将自动下发执行",
+			Revision: prev.Revision,
+			SyncedAt: prev.SyncedAt,
+		})
 		return nil
 	}
 	payload, err := s.CompileNodeSnapshot(ctx, nodeUUID)
 	if err != nil {
+		prev, _ := s.getNodeSyncState(nodeUUID)
+		s.setNodeSyncState(ctx, nodeUUID, NodeSyncState{
+			Status:   "failed",
+			Detail:   "编译节点配置失败: " + err.Error(),
+			Revision: prev.Revision,
+			SyncedAt: prev.SyncedAt,
+		})
 		return err
 	}
-	frame, err := wsproto.NewFrame(wsproto.TypeProxyConfigApply, "", 0, payload)
-	if err != nil {
-		return err
+
+	prev, _ := s.getNodeSyncState(nodeUUID)
+	s.setNodeSyncState(ctx, nodeUUID, NodeSyncState{
+		Status:   "syncing",
+		Detail:   "正在下发节点执行...",
+		Revision: payload.Revision,
+		SyncedAt: prev.SyncedAt,
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		rpcCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		respFrame, callErr := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeProxyConfigApply, payload)
+		if callErr != nil {
+			s.setNodeSyncState(context.Background(), nodeUUID, NodeSyncState{
+				Status:   "failed",
+				Detail:   "下发或等待节点回执失败: " + callErr.Error(),
+				Revision: payload.Revision,
+				SyncedAt: prev.SyncedAt,
+			})
+			done <- callErr
+			return
+		}
+
+		var ack wsproto.GenericAckResponse
+		if decErr := respFrame.DecodePayload(&ack); decErr != nil {
+			s.setNodeSyncState(context.Background(), nodeUUID, NodeSyncState{
+				Status:   "failed",
+				Detail:   "解析节点执行回执失败: " + decErr.Error(),
+				Revision: payload.Revision,
+				SyncedAt: prev.SyncedAt,
+			})
+			done <- decErr
+			return
+		}
+		if !ack.OK {
+			detail := strings.TrimSpace(ack.Detail)
+			if detail == "" {
+				detail = "节点应用配置失败"
+			}
+			if ack.RolledBack {
+				detail += "（节点已自动回滚至上一可用快照）"
+			}
+			s.setNodeSyncState(context.Background(), nodeUUID, NodeSyncState{
+				Status:   "failed",
+				Detail:   detail,
+				Revision: payload.Revision,
+				SyncedAt: prev.SyncedAt,
+			})
+			done <- fmt.Errorf("agent proxy.config.apply failed: %s", detail)
+			return
+		}
+
+		nowStr := db.FormatUTC(s.now())
+		detail := strings.TrimSpace(ack.Detail)
+		if detail == "" {
+			detail = fmt.Sprintf("rev=%d 已生效", payload.Revision)
+		}
+		s.setNodeSyncState(context.Background(), nodeUUID, NodeSyncState{
+			Status:   "synced",
+			Detail:   detail,
+			Revision: payload.Revision,
+			SyncedAt: nowStr,
+		})
+		done <- nil
+	}()
+
+	select {
+	case rpcErr := <-done:
+		return rpcErr
+	case <-time.After(150 * time.Millisecond):
+		return nil
+	case <-ctx.Done():
+		return nil
 	}
-	// Send asynchronously via PriorityQueue (RequestID == "" enables snapshot coalescing).
-	_ = s.hub.SendFrame(nodeUUID, frame)
-	_ = time.Now()
-	return nil
 }
 
 // AuthUserKey formats the canonical stable auth key for a user on a physical or virtual inbound.

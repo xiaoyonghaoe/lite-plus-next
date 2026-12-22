@@ -51,6 +51,9 @@ type Inbound struct {
 	AccountsCount      int              `json:"accounts_count,omitempty"`
 	HasSSServerKey     bool             `json:"has_ss_server_key,omitempty"`
 	RealityPublicKey   string           `json:"reality_public_key,omitempty"`
+	SyncStatus         string           `json:"sync_status,omitempty"`
+	SyncDetail         string           `json:"sync_detail,omitempty"`
+	SyncedAt           string           `json:"synced_at,omitempty"`
 	CreatedAt          string           `json:"created_at"`
 	UpdatedAt          string           `json:"updated_at"`
 }
@@ -154,6 +157,7 @@ func (s *Service) ListInbounds(ctx context.Context, nodeUUID, protocol string) (
 			return nil, err
 		}
 		out[i].VirtualInbounds = vlist
+		s.attachInboundSyncState(&out[i])
 	}
 	return out, nil
 }
@@ -178,6 +182,7 @@ func (s *Service) GetInbound(ctx context.Context, id string) (*Inbound, error) {
 		return nil, err
 	}
 	inb.VirtualInbounds = vlist
+	s.attachInboundSyncState(&inb)
 	return &inb, nil
 }
 
@@ -341,6 +346,7 @@ func (s *Service) CreateInbound(ctx context.Context, in InboundInput) (*Inbound,
 	}
 	_ = s.syncInboundConnLimit(ctx, created, "")
 	_ = s.PushNodeSnapshot(ctx, created.NodeUUID)
+	s.attachInboundSyncState(created)
 	return created, nil, nil
 }
 
@@ -569,6 +575,7 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 		_ = s.PushNodeSnapshot(ctx, existing.NodeUUID)
 	}
 	_ = s.PushNodeSnapshot(ctx, updated.NodeUUID)
+	s.attachInboundSyncState(updated)
 	s.notifyUsersForInbound(ctx, updated.ID)
 	return updated, nil, nil
 }

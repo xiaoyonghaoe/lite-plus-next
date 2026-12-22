@@ -70,6 +70,9 @@ type Service struct {
 	srsCacheMu sync.RWMutex
 	srsCache   map[string]*cachedSRS
 
+	syncMu         sync.RWMutex
+	nodeSyncStates map[string]NodeSyncState
+
 	certRenewMu sync.Mutex
 
 	// Optional hooks registered by sub.Service for debounced CF KV subscription sync.
@@ -80,14 +83,16 @@ type Service struct {
 // NewService creates a nodemgt.Service.
 func NewService(sqlDB *sql.DB, keys *crypto.KeyRing, hub HubClient, cfSvc *cf.Service) *Service {
 	s := &Service{
-		db:         sqlDB,
-		keys:       keys,
-		hub:        hub,
-		cfSvc:      cfSvc,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-		now:        db.NowUTC,
-		srsCache:   make(map[string]*cachedSRS),
+		db:             sqlDB,
+		keys:           keys,
+		hub:            hub,
+		cfSvc:          cfSvc,
+		httpClient:     &http.Client{Timeout: 15 * time.Second},
+		now:            db.NowUTC,
+		srsCache:       make(map[string]*cachedSRS),
+		nodeSyncStates: make(map[string]NodeSyncState),
 	}
+	s.loadNodeSyncStates(context.Background())
 	s.acmeIssuer = NewACMEv2Issuer(sqlDB, keys, "")
 	return s
 }

@@ -566,6 +566,8 @@ export function useInbounds() {
     queryKey: ['inbounds'],
     queryFn: async () =>
       unwrapList(await apiRequest<InboundItem[] | ListWrap<InboundItem>>('/api/v1/inbounds')),
+    refetchInterval: (query) =>
+      query.state.data?.some((item) => item.sync_status === 'syncing') ? 1500 : false,
     retry: false,
   });
 }
@@ -697,6 +699,17 @@ export function useCheckInboundMutation() {
         detail: first.ok ? `egress=${first.egress_ip || 'ok'}` : first.error_detail || first.error_category,
       };
     },
+  });
+}
+
+export function useResyncInboundMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<InboundItem>(`/api/v1/inbounds/${encodeURIComponent(id)}/resync`, {
+        method: 'POST',
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['inbounds'] }),
   });
 }
 

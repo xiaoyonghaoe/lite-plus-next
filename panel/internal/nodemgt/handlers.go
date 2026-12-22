@@ -37,6 +37,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("GET /api/v1/inbounds/{id}", readScoped(s.handleGetInbound))
 	mux.Handle("PUT /api/v1/inbounds/{id}", operateScoped(s.handleUpdateInbound(deps.Audit)))
 	mux.Handle("DELETE /api/v1/inbounds/{id}", operateScoped(s.handleDeleteInbound(deps.Audit)))
+	mux.Handle("POST /api/v1/inbounds/{id}/resync", operateScoped(s.handleResyncInbound(deps.Audit)))
 
 	mux.Handle("GET /api/v1/inbounds/{id}/virtual-inbounds", readScoped(s.handleListVirtualInbounds))
 	mux.Handle("POST /api/v1/inbounds/{id}/virtual-inbounds", operateScoped(s.handleCreateVirtualInbound(deps.Audit)))
@@ -223,6 +224,24 @@ func (s *Service) handleDeleteInbound(auditSvc *audit.Service) http.HandlerFunc 
 		}
 		recordAudit(r, auditSvc, "nodemgt.inbound.delete", "inbound", id, nil)
 		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+func (s *Service) handleResyncInbound(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		inb, err := s.GetInbound(r.Context(), id)
+		if err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		_ = s.PushNodeSnapshot(r.Context(), inb.NodeUUID)
+		s.attachInboundSyncState(inb)
+		recordAudit(r, auditSvc, "nodemgt.inbound.resync", "inbound", id, map[string]any{
+			"node_uuid":   inb.NodeUUID,
+			"sync_status": inb.SyncStatus,
+		})
+		apierr.WriteJSON(w, http.StatusOK, inb)
 	}
 }
 

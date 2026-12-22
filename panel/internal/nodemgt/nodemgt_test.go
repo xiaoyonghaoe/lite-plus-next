@@ -72,6 +72,11 @@ func (m *mockHub) CallRPC(_ context.Context, nodeUUID, frameType string, payload
 	m.mu.Lock()
 	online := m.online[nodeUUID]
 	fn := m.rpcHandler
+	if online {
+		if reqFrame, err := wsproto.NewFrame(frameType, "req", 1, payload); err == nil {
+			m.sent = append(m.sent, sentFrame{NodeUUID: nodeUUID, Frame: reqFrame})
+		}
+	}
 	m.mu.Unlock()
 	if !online {
 		return wsproto.Frame{}, apierr.New(503, apierr.CodeAgentOffline, "offline")

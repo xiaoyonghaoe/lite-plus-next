@@ -178,6 +178,9 @@ export interface InboundItem {
   accounts_count?: number;
   has_ss_server_key?: boolean;
   reality_public_key?: string;
+  sync_status?: 'synced' | 'syncing' | 'failed' | 'offline' | 'pending';
+  sync_detail?: string;
+  synced_at?: string;
   virtual_inbounds: VirtualInboundItem[];
   created_at: string;
   updated_at: string;

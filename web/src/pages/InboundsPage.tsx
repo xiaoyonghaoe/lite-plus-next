@@ -12,7 +12,7 @@ import {
   useRealitySniCatalog,
   useRefreshRealitySniCatalogMutation,
   useRenameVirtualInboundMutation,
-  useReorderInboundsMutation,
+  useResyncInboundMutation,
   useServers,
   useToggleInboundMutation,
   useUpsertInboundMutation,
@@ -322,7 +322,7 @@ export function InboundsPage() {
   const certsQuery = useCerts();
   const decoysQuery = useDecoySites();
   const upsertMutation = useUpsertInboundMutation();
-  const reorderMutation = useReorderInboundsMutation();
+  const resyncMutation = useResyncInboundMutation();
   const toggleMutation = useToggleInboundMutation();
   const deleteMutation = useDeleteInboundMutation();
   const checkMutation = useCheckInboundMutation();
@@ -634,23 +634,23 @@ export function InboundsPage() {
     setModalOpen(true);
   };
 
-  const handleReorder = (inbId: string, direction: -1 | 1) => {
-    const filteredIdx = filtered.findIndex((item) => item.id === inbId);
-    const neighbor = filtered[filteredIdx + direction];
-    if (filteredIdx < 0 || !neighbor) return;
-    const nextIds = sortedInbounds.map((item) => item.id);
-    const idxA = nextIds.indexOf(inbId);
-    const idxB = nextIds.indexOf(neighbor.id);
-    if (idxA < 0 || idxB < 0) return;
-    const tmp = nextIds[idxA];
-    const other = nextIds[idxB];
-    if (!tmp || !other) return;
-    nextIds[idxA] = other;
-    nextIds[idxB] = tmp;
+  const handleResync = async (inb: InboundItem) => {
     setErrorState(null);
-    reorderMutation.mutate(nextIds, {
-      onError: (err) => setErrorState(err),
-    });
+    setNotice(null);
+    try {
+      const updated = await resyncMutation.mutateAsync(inb.id);
+      if (updated.sync_status === 'synced') {
+        setNotice(`入站「${inb.name}」已在节点重新执行并生效 ✓`);
+      } else if (updated.sync_status === 'failed') {
+        setErrorState(new Error(`入站「${inb.name}」节点执行失败：${updated.sync_detail || '请检查节点日志'}`));
+      } else if (updated.sync_status === 'offline') {
+        setNotice(`节点当前离线，上线后将自动同步入站「${inb.name}」`);
+      } else {
+        setNotice(`已向节点触发入站「${inb.name}」同步`);
+      }
+    } catch (err) {
+      setErrorState(err);
+    }
   };
 
   const handleAddAccountRow = (randomize: boolean) => {
@@ -1028,7 +1028,19 @@ export function InboundsPage() {
       }
       setModalError(null);
       setModalOpen(false);
-      setNotice(`入站「${draft.name.trim()}」已保存并下发节点同步`);
+      if (saved?.sync_status === 'synced') {
+        setNotice(`入站「${draft.name.trim()}」已保存，节点执行成功并生效 ✓`);
+      } else if (saved?.sync_status === 'failed') {
+        setErrorState(
+          new Error(
+            `入站「${draft.name.trim()}」已保存，但节点执行失败：${saved.sync_detail || '请检查节点配置'}`,
+          ),
+        );
+      } else if (saved?.sync_status === 'offline') {
+        setNotice(`入站「${draft.name.trim()}」已保存（目标节点离线，重连后将自动下发执行）`);
+      } else {
+        setNotice(`入站「${draft.name.trim()}」已保存并已发往节点执行`);
+      }
     } catch (err) {
       setModalError(err);
     }
@@ -1240,17 +1252,17 @@ export function InboundsPage() {
             <table className="w-full text-xs text-left border-collapse min-w-[820px]">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th className="py-3 px-4 font-medium w-28">排序</th>
-                  <th className="py-3 px-4 font-medium w-16">状态</th>
+                  <th className="py-3 px-4 font-medium w-16">启用</th>
                   <th className="py-3 px-4 font-medium">入站名称 &amp; 虚拟入站（点 ✏️ 就地改名）</th>
                   <th className="py-3 px-4 font-medium">节点 · 协议 · 端口</th>
+                  <th className="py-3 px-4 font-medium">执行状态</th>
                   <th className="py-3 px-4 font-medium">防火墙 &amp; 并发限流</th>
                   <th className="py-3 px-4 font-medium">安全模式 / 回落</th>
                   <th className="py-3 px-4 font-medium text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--card-border)]">
-                {filtered.map((inb, rowIdx) => {
+                {filtered.map((inb) => {
                   const secVariant =
                     inb.security === 'reality'
                       ? 'primary'
@@ -1271,44 +1283,49 @@ export function InboundsPage() {
                     inb.protocol !== 'hysteria2' &&
                     inb.protocol !== 'tuic' &&
                     !(inb.protocol === 'shadowsocks' && inb.settings.ss_network === 'udp');
+                  const syncStatus = inb.sync_status ?? 'pending';
+                  const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' =
+                    syncStatus === 'synced'
+                      ? 'success'
+                      : syncStatus === 'syncing'
+                        ? 'primary'
+                        : syncStatus === 'failed'
+                          ? 'error'
+                          : syncStatus === 'offline'
+                            ? 'muted'
+                            : 'warning';
+                  const syncLabel =
+                    syncStatus === 'synced'
+                      ? '已生效'
+                      : syncStatus === 'syncing'
+                        ? '执行中'
+                        : syncStatus === 'failed'
+                          ? '执行失败'
+                          : syncStatus === 'offline'
+                            ? '节点离线'
+                            : '待同步';
 
                   return (
                     <tr
                       key={inb.id}
                       className={`hover:bg-[var(--content)] transition ${inb.enabled ? '' : 'opacity-60'}`}
                     >
-                      <td className="py-3 px-4 tabular-nums text-[var(--muted-foreground)] whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <span className="w-7 inline-block">#{inb.sort_index}</span>
-                          <button
-                            type="button"
-                            disabled={rowIdx === 0 || reorderMutation.isPending}
-                            onClick={() => handleReorder(inb.id, -1)}
-                            title="上移排序"
-                            aria-label={`上移 ${inb.name}`}
-                            className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px] leading-none disabled:opacity-35 disabled:cursor-not-allowed"
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            disabled={rowIdx === filtered.length - 1 || reorderMutation.isPending}
-                            onClick={() => handleReorder(inb.id, 1)}
-                            title="下移排序"
-                            aria-label={`下移 ${inb.name}`}
-                            className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px] leading-none disabled:opacity-35 disabled:cursor-not-allowed"
-                          >
-                            ↓
-                          </button>
-                        </div>
-                      </td>
                       <td className="py-3 px-4">
                         <Switch
                           checked={inb.enabled}
                           onChange={(next) =>
                             toggleMutation.mutate(
                               { id: inb.id, enabled: next },
-                              { onError: (err) => setErrorState(err) },
+                              {
+                                onSuccess: (res) => {
+                                  if (res.sync_status === 'synced') {
+                                    setNotice(`入站「${inb.name}」已${next ? '启用' : '停用'}并在节点生效 ✓`);
+                                  } else if (res.sync_status === 'failed') {
+                                    setErrorState(new Error(`入站「${inb.name}」节点执行失败：${res.sync_detail || ''}`));
+                                  }
+                                },
+                                onError: (err) => setErrorState(err),
+                              },
                             )
                           }
                           ariaLabel={`切换入站 ${inb.name}`}
@@ -1347,6 +1364,41 @@ export function InboundsPage() {
                           {PROTO_DISPLAY[inb.protocol]} · {inb.core} ·{' '}
                           <strong className="text-[var(--foreground)]">:{inb.port}</strong>
                         </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            title={
+                              inb.sync_detail
+                                ? `${inb.sync_detail}${inb.synced_at ? ` · ${formatDateTime(inb.synced_at)}` : ''}`
+                                : syncLabel
+                            }
+                          >
+                            <Pill variant={syncVariant}>{syncLabel}</Pill>
+                          </span>
+                          {(syncStatus === 'failed' || syncStatus === 'pending') && (
+                            <button
+                              type="button"
+                              disabled={resyncMutation.isPending}
+                              onClick={() => void handleResync(inb)}
+                              className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[10px] text-[var(--primary)] whitespace-nowrap disabled:opacity-50"
+                            >
+                              重试
+                            </button>
+                          )}
+                        </div>
+                        {syncStatus === 'failed' && inb.sync_detail ? (
+                          <div
+                            className="text-[10px] text-[var(--error)] mt-0.5 max-w-[180px] truncate"
+                            title={inb.sync_detail}
+                          >
+                            {inb.sync_detail}
+                          </div>
+                        ) : inb.synced_at && syncStatus === 'synced' ? (
+                          <div className="text-[10px] text-[var(--muted-foreground)] tabular-nums mt-0.5">
+                            {formatDateTime(inb.synced_at).slice(5, 19)}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-3 px-4">
                         {!inb.firewall_allow ? (
@@ -1480,7 +1532,7 @@ export function InboundsPage() {
                 ? '⚠️ 存在端口冲突，请修改监听端口'
                 : modalError
                   ? `⚠️ ${modalError instanceof Error ? modalError.message : '保存失败，请查看上方错误提示'}`
-                  : '保存后将自动下发至目标节点并异步同步 nftables'}
+                  : '保存后将同步等待节点执行并回传生效状态，同时联动更新 nftables'}
             </span>
             <div className="flex items-center gap-2">
               <button

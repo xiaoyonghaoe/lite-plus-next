@@ -224,6 +224,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("GET /api/v1/servers/{uuid}/metrics", readScoped(s.handleGetServerMetrics))
 	mux.Handle("GET /api/v1/servers/{uuid}/traffic", readScoped(s.handleGetServerTraffic))
 	mux.Handle("POST /api/v1/servers/{uuid}/traffic/calibrate", operateScoped(s.handleCalibrateTraffic))
+	mux.Handle("DELETE /api/v1/servers/{uuid}/traffic/calibrate", operateScoped(s.handleResetTrafficCalibration))
 
 	// Network monitoring, zstaticcdn catalog, dual-view bindings & alerts
 	mux.Handle("GET /api/v1/monitor/zstaticcdn", readScoped(s.handleSearchZStaticCDN))
@@ -265,6 +266,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("GET /api/v1/firewall/ssh/nodes", readScoped(s.handleListSSHNodes))
 	mux.Handle("PUT /api/v1/firewall/ssh/nodes/{uuid}", sessionOnly(s.handleUpdateSSHNode))
 	mux.Handle("POST /api/v1/firewall/ssh/nodes/{uuid}/temp", sessionOnly(s.handleSSHTempAccess))
+	mux.Handle("POST /api/v1/firewall/ssh/nodes/{uuid}/knock-test", sessionOnly(s.handleSSHKnockTest))
 	mux.Handle("GET /api/v1/firewall/ssh/nodes/{uuid}/temp", readScoped(s.handleListSSHTempGrants))
 
 	// Dynamic Protection

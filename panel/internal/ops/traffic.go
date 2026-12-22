@@ -379,6 +379,7 @@ type ServerTrafficSummary struct {
 type CalibrateTrafficRequest struct {
 	TargetBytes int64  `json:"target_bytes"`
 	Note        string `json:"note,omitempty"`
+	ResetToRaw  bool   `json:"reset_to_raw,omitempty"`
 	DryRun      bool   `json:"dry_run,omitempty"`
 }
 
@@ -573,8 +574,12 @@ func applyCalibrationToDaily(daily []DailyTrafficPoint, adjDate string, delta in
 }
 
 // CalibrateTraffic writes a non-destructive signed adjustment row: delta = targetBytes - currentEffectiveBytes.
+// When ResetToRaw is true, removes current-cycle calibration adjustments to restore raw metered traffic.
 // Never mutates raw metrics or traffic_daily_ledgers.
 func (s *Service) CalibrateTraffic(ctx context.Context, serverUUID string, req CalibrateTrafficRequest) (*CalibrateTrafficResponse, error) {
+	if req.ResetToRaw {
+		return s.ResetTrafficCalibration(ctx, serverUUID, req.DryRun)
+	}
 	if req.TargetBytes < 0 {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "target_bytes must be >= 0").WithField("target_bytes")
 	}
@@ -614,20 +619,65 @@ func (s *Service) CalibrateTraffic(ctx context.Context, serverUUID string, req C
 	}, nil
 }
 
+// ResetTrafficCalibration removes all calibration adjustments for the current billing cycle,
+// restoring raw metered traffic without altering traffic_daily_ledgers.
+func (s *Service) ResetTrafficCalibration(ctx context.Context, serverUUID string, dryRun bool) (*CalibrateTrafficResponse, error) {
+	cur, err := s.GetServerTraffic(ctx, serverUUID)
+	if err != nil {
+		return nil, err
+	}
+	if dryRun {
+		return &CalibrateTrafficResponse{
+			ServerUUID:     serverUUID,
+			CycleKey:       cur.CycleKey,
+			DeltaBytes:     cur.RawBilledBytes - cur.EffectiveBytes,
+			EffectiveBytes: cur.RawBilledBytes,
+			DryRun:         true,
+		}, nil
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		DELETE FROM traffic_calibration_adjustments
+		WHERE server_uuid = ? AND cycle_key = ?
+	`, serverUUID, cur.CycleKey); err != nil {
+		return nil, fmt.Errorf("reset traffic_calibration_adjustments: %w", err)
+	}
+	updated, err := s.GetServerTraffic(ctx, serverUUID)
+	if err != nil {
+		return nil, err
+	}
+	return &CalibrateTrafficResponse{
+		ServerUUID:     serverUUID,
+		CycleKey:       updated.CycleKey,
+		DeltaBytes:     updated.EffectiveBytes - cur.EffectiveBytes,
+		EffectiveBytes: updated.EffectiveBytes,
+	}, nil
+}
+
 func (s *Service) getServerResetSchedule(ctx context.Context, serverUUID string) (int, string) {
+	day, tm, _ := s.getServerResetScheduleFull(ctx, serverUUID)
+	return day, tm
+}
+
+func (s *Service) getServerResetScheduleFull(ctx context.Context, serverUUID string) (int, string, string) {
 	var resetDay int
 	if err := s.db.QueryRowContext(ctx, `SELECT traffic_reset_day FROM servers WHERE uuid = ?`, serverUUID).Scan(&resetDay); err != nil {
 		resetDay = DefaultResetDay
 	}
 	var cfgJSON string
-	resetTime := "00:00:00"
+	resetTime := "00:00"
+	resetTZ := "Asia/Shanghai"
 	if err := s.db.QueryRowContext(ctx, `SELECT config_json FROM server_deployment_profiles WHERE server_uuid = ?`, serverUUID).Scan(&cfgJSON); err == nil && cfgJSON != "" {
 		var cfg DeploymentConfig
-		if json.Unmarshal([]byte(cfgJSON), &cfg) == nil && cfg.TrafficResetTime != "" {
-			resetTime = cfg.TrafficResetTime
+		if json.Unmarshal([]byte(cfgJSON), &cfg) == nil {
+			if strings.TrimSpace(cfg.TrafficResetTime) != "" {
+				resetTime = strings.TrimSpace(cfg.TrafficResetTime)
+			}
+			if strings.TrimSpace(cfg.TrafficResetTZ) != "" {
+				resetTZ = strings.TrimSpace(cfg.TrafficResetTZ)
+			}
 		}
 	}
-	return resetDay, resetTime
+	return resetDay, resetTime, resetTZ
 }
 
 // GetAggregateDailyBilledTraffic returns aggregated calibrated billed traffic across all servers for the last N days.
@@ -762,6 +812,23 @@ func (s *Service) handleCalibrateTraffic(w http.ResponseWriter, r *http.Request)
 		"effective_bytes": res.EffectiveBytes,
 	})
 	s.writeIdempotentJSON(r.Context(), w, "servers.traffic.calibrate", idemKey, reqHash, http.StatusOK, res)
+}
+
+func (s *Service) handleResetTrafficCalibration(w http.ResponseWriter, r *http.Request) {
+	uuid := r.PathValue("uuid")
+	dryRun := strings.EqualFold(r.URL.Query().Get("dry_run"), "true")
+	res, err := s.ResetTrafficCalibration(r.Context(), uuid, dryRun)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	if !dryRun {
+		s.recordAudit(r, "servers.traffic.calibrate.reset", "server", uuid, audit.StatusOK, map[string]any{
+			"delta_bytes":     res.DeltaBytes,
+			"effective_bytes": res.EffectiveBytes,
+		})
+	}
+	apierr.WriteJSON(w, http.StatusOK, res)
 }
 
 // Verify sql.ErrNoRows import is used.

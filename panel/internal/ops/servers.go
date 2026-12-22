@@ -66,6 +66,8 @@ type Server struct {
 	TrafficLimitBytes      int64                 `json:"traffic_limit_bytes"`
 	TrafficLimitType       string                `json:"traffic_limit_type"`
 	TrafficResetDay        int                   `json:"traffic_reset_day"`
+	TrafficResetTime       string                `json:"traffic_reset_time,omitempty"`
+	TrafficResetTZ         string                `json:"traffic_reset_tz,omitempty"`
 	BillingPriceMicros     int64                 `json:"billing_price_micros"`
 	BillingCurrency        string                `json:"billing_currency"`
 	BillingCycleDays       int                   `json:"billing_cycle_days"`
@@ -127,6 +129,8 @@ type CreateServerRequest struct {
 	TrafficLimitBytes      int64   `json:"traffic_limit_bytes,omitempty"`
 	TrafficLimitType       string  `json:"traffic_limit_type,omitempty"`
 	TrafficResetDay        *int    `json:"traffic_reset_day,omitempty"`
+	TrafficResetTime       string  `json:"traffic_reset_time,omitempty"`
+	TrafficResetTZ         string  `json:"traffic_reset_tz,omitempty"`
 	BillingPriceMicros     int64   `json:"billing_price_micros,omitempty"`
 	BillingCurrency        string  `json:"billing_currency,omitempty"`
 	BillingCycleDays       *int    `json:"billing_cycle_days,omitempty"`
@@ -464,8 +468,16 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerRequest) (*C
 		return nil, fmt.Errorf("insert server: %w", err)
 	}
 
-	// Create default deployment profile.
+	// Create default deployment profile (applying requested reset time / timezone if provided).
 	depCfg := defaultDeploymentConfig(resetDay)
+	if strings.TrimSpace(req.TrafficResetTime) != "" {
+		depCfg.TrafficResetTime = strings.TrimSpace(req.TrafficResetTime)
+	}
+	if strings.TrimSpace(req.TrafficResetTZ) != "" {
+		depCfg.TrafficResetTZ = strings.TrimSpace(req.TrafficResetTZ)
+	}
+	srv.TrafficResetTime = depCfg.TrafficResetTime
+	srv.TrafficResetTZ = depCfg.TrafficResetTZ
 	depJSON, _ := json.Marshal(depCfg)
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO server_deployment_profiles(server_uuid, revision, platform, config_json, apply_status, updated_at)
@@ -758,6 +770,8 @@ func (s *Service) UpdateServer(ctx context.Context, uuid string, req UpdateServe
 			if req.TrafficResetTZ != nil && strings.TrimSpace(*req.TrafficResetTZ) != "" {
 				prof.Config.TrafficResetTZ = strings.TrimSpace(*req.TrafficResetTZ)
 			}
+			cur.TrafficResetTime = prof.Config.TrafficResetTime
+			cur.TrafficResetTZ = prof.Config.TrafficResetTZ
 			_, _ = s.UpdateDeploymentProfile(ctx, uuid, prof.Config)
 			_, _ = s.ApplyDeploymentProfile(ctx, uuid)
 		}
@@ -1475,7 +1489,10 @@ func (s *Service) enrichServersWithTelemetry(ctx context.Context, servers []Serv
 		}
 		s.mu.RUnlock()
 
-		// Compute current billing-cycle effective used bytes directly (without calling GetServerTraffic -> GetServer).
+		// Populate reset time/tz from deployment profile and compute current billing-cycle effective used bytes.
+		_, resetTime, resetTZ := s.getServerResetScheduleFull(ctx, srv.UUID)
+		srv.TrafficResetTime = resetTime
+		srv.TrafficResetTZ = resetTZ
 		srv.MonthUsedBytes = s.computeCycleUsedBytesForServer(ctx, srv.UUID, srv.TrafficLimitType, srv.TrafficResetDay, nowUTC, today, pendingUp, pendingDown)
 	}
 }

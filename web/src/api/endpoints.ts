@@ -479,7 +479,25 @@ export function useCalibrateTrafficMutation() {
           body: { target_bytes: payload.target_bytes, note: payload.note },
         },
       ),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['servers'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['servers'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
+}
+
+export function useResetTrafficCalibrationMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (uuid: string) =>
+      apiRequest<{ server_uuid: string; effective_bytes: number }>(
+        `/api/v1/servers/${encodeURIComponent(uuid)}/traffic/calibrate`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['servers'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
   });
 }
 
@@ -1676,7 +1694,12 @@ export function useUpsertFirewallRuleMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (
-      payload: Partial<FirewallRuleItem> & { node_uuid: string; id?: string },
+      payload: Omit<Partial<FirewallRuleItem>, 'protocol' | 'stack'> & {
+        node_uuid: string;
+        id?: string;
+        protocol?: 'tcp' | 'udp' | 'both';
+        stack?: 'v4' | 'v6' | 'dual';
+      },
     ): Promise<FirewallRuleItem[]> => {
       if (payload.id) {
         const updated = await apiRequest<FirewallRuleItem>(
@@ -1761,6 +1784,34 @@ export function useCreateProtectionBanMutation() {
       ),
     onSuccess: (_d, vars) =>
       void qc.invalidateQueries({ queryKey: ['protection', vars.node_uuid, 'bans'] }),
+  });
+}
+
+export function useBroadcastGroupBanMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      group_id: string;
+      source_node_uuid?: string;
+      ip: string;
+      duration_sec: number;
+      detail?: string;
+    }) =>
+      apiRequest<{ ok: boolean; broadcast_count: number }>(
+        `/api/v1/protection/groups/${encodeURIComponent(payload.group_id)}/broadcast-ban`,
+        {
+          method: 'POST',
+          body: {
+            source_node_uuid: payload.source_node_uuid ?? '',
+            ip: payload.ip,
+            duration_sec: payload.duration_sec,
+            detail: payload.detail ?? '',
+          },
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['protection'] });
+    },
   });
 }
 
@@ -1907,6 +1958,32 @@ export function useSshTempActionMutation() {
         method: 'POST',
         body: payload,
       }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['firewall', 'ssh'] }),
+  });
+}
+
+export function useSshKnockTestMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      node_uuid: string;
+      action: 'open' | 'close';
+      scope?: 'my_ip' | 'all';
+      ttl_sec?: number;
+      totp_code: string;
+    }) =>
+      apiRequest<SshTempGrant>(
+        `/api/v1/firewall/ssh/nodes/${encodeURIComponent(payload.node_uuid)}/knock-test`,
+        {
+          method: 'POST',
+          body: {
+            action: payload.action,
+            scope: payload.scope ?? 'my_ip',
+            ttl_sec: payload.ttl_sec ?? 1800,
+            totp_code: payload.totp_code,
+          },
+        },
+      ),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['firewall', 'ssh'] }),
   });
 }

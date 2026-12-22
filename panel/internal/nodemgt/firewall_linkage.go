@@ -316,23 +316,27 @@ func (s *Service) syncInboundConnLimit(ctx context.Context, inb *Inbound, oldNod
 
 	nowStr := db.FormatUTC(s.now())
 	var rev int64
-	var wlJSON, polJSON string
+	var wlJSON, polJSON, logJSON string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT revision, whitelist_json, policies_json
+		SELECT revision, whitelist_json, policies_json, log_sources_json
 		FROM protection_node_configs WHERE node_uuid = ?
-	`, inb.NodeUUID).Scan(&rev, &wlJSON, &polJSON)
+	`, inb.NodeUUID).Scan(&rev, &wlJSON, &polJSON, &logJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		rev = 0
 		wlJSON = "[]"
 		polJSON = "[]"
+		logJSON = "[]"
 	} else if err != nil {
 		return err
 	}
 
 	var whitelist []string
-	var policies []wsproto.ProtectionPolicySpec
+	var rawPolicies []map[string]any
 	_ = json.Unmarshal([]byte(wlJSON), &whitelist)
-	_ = json.Unmarshal([]byte(polJSON), &policies)
+	_ = json.Unmarshal([]byte(polJSON), &rawPolicies)
+	if rawPolicies == nil {
+		rawPolicies = make([]map[string]any, 0)
+	}
 
 	// Automatically whitelist all firewall_allow_nodes IPs (/32 & /128) in @wl4/@wl6 so relays are never throttled.
 	for _, nid := range inb.FirewallAllowNodes {
@@ -349,31 +353,32 @@ func (s *Service) syncInboundConnLimit(ctx context.Context, inb *Inbound, oldNod
 	whitelist = dedupStrings(whitelist)
 
 	polID := inboundProtectionPolicyID(inb.ID)
-	newPol := wsproto.ProtectionPolicySpec{
-		ID:        polID,
-		Mode:      "enforce",
-		Protocol:  "tcp",
-		Port:      inb.Port,
-		ConnLimit: inb.MaxConnsPerIP,
+	newPolMap := map[string]any{
+		"id":         polID,
+		"name":       fmt.Sprintf("入站限流 · %s", inb.Name),
+		"mode":       "enforce",
+		"protocol":   "tcp",
+		"port":       inb.Port,
+		"conn_limit": inb.MaxConnsPerIP,
 	}
 	replaced := false
-	for i := range policies {
-		if policies[i].ID == polID {
-			policies[i] = newPol
+	for i := range rawPolicies {
+		if idStr, _ := rawPolicies[i]["id"].(string); idStr == polID {
+			rawPolicies[i] = newPolMap
 			replaced = true
 			break
 		}
 	}
 	if !replaced {
-		policies = append(policies, newPol)
+		rawPolicies = append(rawPolicies, newPolMap)
 	}
 
 	rev++
 	newWLBytes, _ := json.Marshal(whitelist)
-	newPolBytes, _ := json.Marshal(policies)
+	newPolBytes, _ := json.Marshal(rawPolicies)
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO protection_node_configs(node_uuid, revision, enabled, runtime_enabled, whitelist_json, policies_json, updated_at)
-		VALUES(?, ?, 1, 1, ?, ?, ?)
+		INSERT INTO protection_node_configs(node_uuid, revision, enabled, runtime_enabled, whitelist_json, policies_json, log_sources_json, updated_at)
+		VALUES(?, ?, 1, 1, ?, ?, ?, ?)
 		ON CONFLICT(node_uuid) DO UPDATE SET
 			revision = excluded.revision,
 			enabled = 1,
@@ -381,30 +386,35 @@ func (s *Service) syncInboundConnLimit(ctx context.Context, inb *Inbound, oldNod
 			whitelist_json = excluded.whitelist_json,
 			policies_json = excluded.policies_json,
 			updated_at = excluded.updated_at
-	`, inb.NodeUUID, rev, string(newWLBytes), string(newPolBytes), nowStr)
+	`, inb.NodeUUID, rev, string(newWLBytes), string(newPolBytes), logJSON, nowStr)
 	if err != nil {
 		return fmt.Errorf("upsert inbound conn limit protection: %w", err)
 	}
 
-	s.pushProtectionApply(inb.NodeUUID, wsproto.ProtectionApplyPayload{
+	var rawLogSources []map[string]any
+	_ = json.Unmarshal([]byte(logJSON), &rawLogSources)
+
+	s.pushProtectionApply(inb.NodeUUID, protectionApplyWirePayload{
 		Revision:       rev,
 		Enabled:        true,
 		RuntimeEnabled: true,
 		WhitelistCIDRs: whitelist,
-		Policies:       policies,
+		Policies:       rawPolicies,
+		LogSources:     rawLogSources,
 	})
 	return nil
 }
 
-// removeInboundConnLimit removes `inb-<id>` policy without disabling the node's global protection switches.
+// removeInboundConnLimit removes `inb-<id>` policy without disabling the node's global protection switches,
+// while preserving all L7 policy fields and log_sources verbatim.
 func (s *Service) removeInboundConnLimit(ctx context.Context, nodeUUID, inboundID string) error {
 	var rev int64
 	var enabledInt, runtimeInt int
-	var wlJSON, polJSON string
+	var wlJSON, polJSON, logJSON string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT revision, enabled, runtime_enabled, whitelist_json, policies_json
+		SELECT revision, enabled, runtime_enabled, whitelist_json, policies_json, log_sources_json
 		FROM protection_node_configs WHERE node_uuid = ?
-	`, nodeUUID).Scan(&rev, &enabledInt, &runtimeInt, &wlJSON, &polJSON)
+	`, nodeUUID).Scan(&rev, &enabledInt, &runtimeInt, &wlJSON, &polJSON, &logJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -413,15 +423,15 @@ func (s *Service) removeInboundConnLimit(ctx context.Context, nodeUUID, inboundI
 	}
 
 	var whitelist []string
-	var policies []wsproto.ProtectionPolicySpec
+	var rawPolicies []map[string]any
 	_ = json.Unmarshal([]byte(wlJSON), &whitelist)
-	_ = json.Unmarshal([]byte(polJSON), &policies)
+	_ = json.Unmarshal([]byte(polJSON), &rawPolicies)
 
 	polID := inboundProtectionPolicyID(inboundID)
-	filtered := make([]wsproto.ProtectionPolicySpec, 0, len(policies))
+	filtered := make([]map[string]any, 0, len(rawPolicies))
 	removed := false
-	for _, p := range policies {
-		if p.ID == polID {
+	for _, p := range rawPolicies {
+		if idStr, _ := p["id"].(string); idStr == polID {
 			removed = true
 			continue
 		}
@@ -442,17 +452,30 @@ func (s *Service) removeInboundConnLimit(ctx context.Context, nodeUUID, inboundI
 		return err
 	}
 
-	s.pushProtectionApply(nodeUUID, wsproto.ProtectionApplyPayload{
+	var rawLogSources []map[string]any
+	_ = json.Unmarshal([]byte(logJSON), &rawLogSources)
+
+	s.pushProtectionApply(nodeUUID, protectionApplyWirePayload{
 		Revision:       rev,
 		Enabled:        enabledInt == 1,
 		RuntimeEnabled: runtimeInt == 1,
 		WhitelistCIDRs: whitelist,
 		Policies:       filtered,
+		LogSources:     rawLogSources,
 	})
 	return nil
 }
 
-func (s *Service) pushProtectionApply(nodeUUID string, payload wsproto.ProtectionApplyPayload) {
+type protectionApplyWirePayload struct {
+	Revision       int64            `json:"revision"`
+	Enabled        bool             `json:"enabled"`
+	RuntimeEnabled bool             `json:"runtime_enabled"`
+	WhitelistCIDRs []string         `json:"whitelist_cidrs,omitempty"`
+	Policies       []map[string]any `json:"policies,omitempty"`
+	LogSources     []map[string]any `json:"log_sources,omitempty"`
+}
+
+func (s *Service) pushProtectionApply(nodeUUID string, payload protectionApplyWirePayload) {
 	if s.hub == nil || !s.isNodeOnline(nodeUUID) {
 		return
 	}

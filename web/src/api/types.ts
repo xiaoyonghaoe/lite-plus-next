@@ -42,6 +42,8 @@ export interface ServerItem {
   traffic_limit_bytes: number;
   traffic_limit_type: 'sum' | 'max' | 'min' | 'up' | 'down';
   traffic_reset_day: number;
+  traffic_reset_time?: string;
+  traffic_reset_tz?: string;
   billing_price_micros: number;
   billing_currency: string;
   billing_cycle_days: number;

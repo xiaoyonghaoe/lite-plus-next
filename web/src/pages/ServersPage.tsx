@@ -3,6 +3,7 @@ import {
   useCalibrateTrafficMutation,
   useDeleteServerMutation,
   useFxRates,
+  useResetTrafficCalibrationMutation,
   useRotateAgentTokenMutation,
   useServerInstallCommand,
   useServers,
@@ -40,6 +41,8 @@ interface ServerDraft {
   traffic_limit_gb: string;
   traffic_limit_type: ServerItem['traffic_limit_type'];
   traffic_reset_day: number;
+  traffic_reset_time: string;
+  traffic_reset_tz: string;
   billing_price: string;
   billing_currency: string;
   billing_cycle_days: number;
@@ -79,6 +82,8 @@ const EMPTY_DRAFT: ServerDraft = {
   traffic_limit_gb: '1024',
   traffic_limit_type: 'sum',
   traffic_reset_day: 1,
+  traffic_reset_time: '00:00',
+  traffic_reset_tz: 'Asia/Shanghai',
   billing_price: '0',
   billing_currency: 'USD',
   billing_cycle_days: 30,
@@ -102,9 +107,11 @@ function toDraft(s: ServerItem): ServerDraft {
       s.traffic_limit_bytes > 0 ? String(Math.round(s.traffic_limit_bytes / 1024 ** 3)) : '0',
     traffic_limit_type: s.traffic_limit_type,
     traffic_reset_day: s.traffic_reset_day,
+    traffic_reset_time: (s.traffic_reset_time || '00:00').slice(0, 5),
+    traffic_reset_tz: s.traffic_reset_tz || 'Asia/Shanghai',
     billing_price: (s.billing_price_micros / MICROS_PER_UNIT).toFixed(2),
     billing_currency: s.billing_currency || 'USD',
-    billing_cycle_days: s.billing_cycle_days || 30,
+    billing_cycle_days: s.billing_cycle_days ?? 30,
     billing_expired_at: s.billing_expired_at ? s.billing_expired_at.slice(0, 10) : '',
     auto_renewal: s.auto_renewal,
   };
@@ -116,6 +123,7 @@ export function ServersPage() {
   const upsertMutation = useUpsertServerMutation();
   const deleteMutation = useDeleteServerMutation();
   const calibrateMutation = useCalibrateTrafficMutation();
+  const resetCalibMutation = useResetTrafficCalibrationMutation();
   const rotateMutation = useRotateAgentTokenMutation();
 
   const [search, setSearch] = useState('');
@@ -151,7 +159,9 @@ export function ServersPage() {
       (s) =>
         s.name.toLowerCase().includes(q) ||
         s.ipv4.toLowerCase().includes(q) ||
+        s.ipv6.toLowerCase().includes(q) ||
         s.region.toLowerCase().includes(q) ||
+        s.region_override.toLowerCase().includes(q) ||
         s.public_remark.toLowerCase().includes(q),
     );
   }, [servers, search]);
@@ -161,6 +171,7 @@ export function ServersPage() {
   const monthlyBillCnyMicros = useMemo(
     () =>
       servers.reduce((acc, s) => {
+        if (!s.billing_cycle_days || s.billing_cycle_days <= 0) return acc;
         const months = Math.max(1, billingCycleDaysToMonths(s.billing_cycle_days));
         const perMonthMicros = Math.round(s.billing_price_micros / months);
         return acc + convertMicros(perMonthMicros, s.billing_currency || 'USD', 'CNY', fxRates);
@@ -217,11 +228,17 @@ export function ServersPage() {
           Number.isFinite(limitGb) && limitGb > 0 ? Math.round(limitGb * 1024 ** 3) : 0,
         traffic_limit_type: draft.traffic_limit_type,
         traffic_reset_day: Math.max(0, Math.min(31, Math.floor(draft.traffic_reset_day))),
+        traffic_reset_time: draft.traffic_reset_time.trim() || '00:00',
+        traffic_reset_tz: draft.traffic_reset_tz.trim() || 'Asia/Shanghai',
         billing_price_micros:
           Number.isFinite(priceNum) && priceNum > 0 ? Math.round(priceNum * MICROS_PER_UNIT) : 0,
         billing_currency: draft.billing_currency.toUpperCase(),
         billing_cycle_days: Math.max(0, Math.floor(draft.billing_cycle_days)),
-        billing_expired_at: draft.billing_expired_at ? `${draft.billing_expired_at}T00:00:00Z` : null,
+        billing_expired_at: draft.billing_expired_at
+          ? `${draft.billing_expired_at}T00:00:00Z`
+          : draft.uuid
+            ? ''
+            : null,
         auto_renewal: draft.auto_renewal,
       });
       setEditOpen(false);
@@ -233,6 +250,20 @@ export function ServersPage() {
       } else {
         setNotice(`服务器「${draft.name}」已更新`);
       }
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleResetCalibration = async () => {
+    if (!draft.uuid) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      await resetCalibMutation.mutateAsync(draft.uuid);
+      setCalibGb('');
+      setCalibNote('');
+      setNotice('已清除本周期人工校准差额，恢复原始计量数据');
     } catch (err) {
       setErrorState(err);
     }
@@ -768,26 +799,57 @@ export function ServersPage() {
             </div>
 
             <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
-              <div className="font-semibold">流量重置日与非破坏性校准</div>
-              <label className="block space-y-1 max-w-xs">
-                <span className="text-[var(--muted-foreground)]">每月重置日（1~31，0=不重置）</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={31}
-                  value={draft.traffic_reset_day}
-                  onChange={(e) => setDraft({ ...draft, traffic_reset_day: Number(e.target.value) })}
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
-                />
-              </label>
+              <div className="font-semibold">流量重置时间与非破坏性校准</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[var(--muted-foreground)]">每月重置日（1~31，0=不重置）</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={31}
+                    value={draft.traffic_reset_day}
+                    onChange={(e) => setDraft({ ...draft, traffic_reset_day: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--muted-foreground)]">重置时刻</span>
+                  <input
+                    type="time"
+                    value={draft.traffic_reset_time}
+                    onChange={(e) => setDraft({ ...draft, traffic_reset_time: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--muted-foreground)]">重置时区</span>
+                  <select
+                    value={draft.traffic_reset_tz}
+                    onChange={(e) => setDraft({ ...draft, traffic_reset_tz: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+                  >
+                    <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
+                    <option value="UTC">UTC (格林威治)</option>
+                    <option value="America/Los_Angeles">America/Los_Angeles</option>
+                  </select>
+                </label>
+              </div>
 
               {draft.uuid && (
                 <div className="pt-2.5 border-t border-[var(--card-border)] space-y-2.5">
-                  <div>
+                  <div className="flex items-center justify-between gap-2">
                     <div className="font-medium">流量校准（GiB · 按服务商后台填）</div>
-                    <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                      流量校准采用非破坏性差额记录，不篡改原始采集指标，写入后立即同步报表与告警。
-                    </div>
+                    <button
+                      type="button"
+                      disabled={resetCalibMutation.isPending}
+                      onClick={() => void handleResetCalibration()}
+                      className="text-[11px] text-[var(--primary)] hover:underline disabled:opacity-50"
+                    >
+                      恢复原始计量
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    流量校准采用非破坏性差额记录（正差额计入今日，负差额逐日倒扣并保证净值 ≥ 0），不篡改原始采集指标。
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input

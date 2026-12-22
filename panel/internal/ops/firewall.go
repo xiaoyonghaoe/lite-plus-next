@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
+
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
 	"github.com/lite-plus/lite-plus-next/panel/internal/auth"
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
@@ -341,14 +344,14 @@ func (s *Service) ListFirewallRules(ctx context.Context, nodeUUID, originFilter 
 	return out, rows.Err()
 }
 
-// CreateFirewallRule validates and creates 1 (or 2 when protocol="both") Tab 1 manual rules.
+// CreateFirewallRule validates and creates 1..4 Tab 1 manual rules (protocol="both" and/or stack="dual" expand cleanly).
 func (s *Service) CreateFirewallRule(ctx context.Context, nodeUUID string, req UpsertFirewallRuleRequest) ([]FirewallRule, error) {
 	srv, err := s.GetServer(ctx, nodeUUID)
 	if err != nil {
 		return nil, err
 	}
 
-	protos, normSource, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
+	protos, stacks, normSource, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
 	if err != nil {
 		return nil, err
 	}
@@ -358,32 +361,35 @@ func (s *Service) CreateFirewallRule(ctx context.Context, nodeUUID string, req U
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM firewall_rules WHERE node_uuid = ? AND origin != 'inbound'`, nodeUUID).Scan(&curCount); err != nil {
 		return nil, err
 	}
-	if curCount+len(protos) > MaxManualFirewallRules {
+	totalNew := len(protos) * len(stacks)
+	if curCount+totalNew > MaxManualFirewallRules {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("manual firewall rules limit (%d) exceeded", MaxManualFirewallRules))
 	}
 
 	nowStr := db.FormatUTC(s.now().UTC())
-	created := make([]FirewallRule, 0, len(protos))
+	created := make([]FirewallRule, 0, totalNew)
 	for _, proto := range protos {
-		id, err := crypto.NewUUIDv4()
-		if err != nil {
-			return nil, err
+		for _, stk := range stacks {
+			id, err := crypto.NewUUIDv4()
+			if err != nil {
+				return nil, err
+			}
+			created = append(created, FirewallRule{
+				ID:        id,
+				NodeUUID:  nodeUUID,
+				Origin:    "web",
+				Action:    req.Action,
+				Protocol:  proto,
+				Port:      strings.TrimSpace(req.Port),
+				Source:    normSource,
+				Stack:     stk,
+				Priority:  priority,
+				Enabled:   enabled,
+				Comment:   strings.TrimSpace(req.Comment),
+				CreatedAt: nowStr,
+				UpdatedAt: nowStr,
+			})
 		}
-		created = append(created, FirewallRule{
-			ID:        id,
-			NodeUUID:  nodeUUID,
-			Origin:    "web",
-			Action:    req.Action,
-			Protocol:  proto,
-			Port:      strings.TrimSpace(req.Port),
-			Source:    normSource,
-			Stack:     req.Stack,
-			Priority:  priority,
-			Enabled:   enabled,
-			Comment:   strings.TrimSpace(req.Comment),
-			CreatedAt: nowStr,
-			UpdatedAt: nowStr,
-		})
 	}
 	if req.DryRun {
 		return created, nil
@@ -434,12 +440,15 @@ func (s *Service) UpdateFirewallRule(ctx context.Context, nodeUUID, ruleID strin
 		return nil, apierr.Conflict(apierr.CodeConflict, "inbound-linked firewall rules must be edited via inbound management")
 	}
 
-	protos, normSource, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
+	protos, stacks, normSource, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
 	if err != nil {
 		return nil, err
 	}
 	if len(protos) != 1 {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "protocol must be tcp or udp when editing an existing rule").WithField("protocol")
+	}
+	if len(stacks) != 1 {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "stack must be v4 or v6 when editing an existing rule").WithField("stack")
 	}
 
 	nowStr := db.FormatUTC(s.now().UTC())
@@ -451,7 +460,7 @@ func (s *Service) UpdateFirewallRule(ctx context.Context, nodeUUID, ruleID strin
 		Protocol:  protos[0],
 		Port:      strings.TrimSpace(req.Port),
 		Source:    normSource,
-		Stack:     req.Stack,
+		Stack:     stacks[0],
 		Priority:  priority,
 		Enabled:   enabled,
 		Comment:   strings.TrimSpace(req.Comment),
@@ -1115,9 +1124,9 @@ func (s *Service) effectiveSSHCIDRs(ctx context.Context, nodeUUID string) ([]str
 	return out, rows.Err()
 }
 
-func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]string, string, int, bool, error) {
+func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]string, []string, string, int, bool, error) {
 	if req.Action != "allow" && req.Action != "deny" {
-		return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "action must be allow or deny").
+		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "action must be allow or deny").
 			WithField("action").
 			WithAllowedValues("allow", "deny")
 	}
@@ -1130,35 +1139,48 @@ func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]
 	case "both":
 		protos = []string{"tcp", "udp"}
 	default:
-		return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "protocol must be tcp, udp, or both").
+		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "protocol must be tcp, udp, or both").
 			WithField("protocol").
 			WithAllowedValues("tcp", "udp", "both")
 	}
 
 	port := strings.TrimSpace(req.Port)
 	if err := validatePortExpr(port); err != nil {
-		return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("port")
+		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("port")
 	}
 	// Hard Red Line: SSH port rules MUST be managed exclusively under Tab 2 (/api/v1/firewall/ssh).
 	if port == strconv.Itoa(sshPort) && containsString(protos, "tcp") {
-		return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "SSH port rules must be managed exclusively under Tab 2 (/api/v1/firewall/ssh)").
+		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "SSH port rules must be managed exclusively under Tab 2 (/api/v1/firewall/ssh)").
 			WithField("port")
 	}
 
-	if req.Stack != "v4" && req.Stack != "v6" {
-		return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "stack must be v4 or v6").
+	var stacks []string
+	switch strings.ToLower(strings.TrimSpace(req.Stack)) {
+	case "v4":
+		stacks = []string{"v4"}
+	case "v6":
+		stacks = []string{"v6"}
+	case "dual", "both":
+		stacks = []string{"v4", "v6"}
+	default:
+		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "stack must be v4, v6, or dual").
 			WithField("stack").
-			WithAllowedValues("v4", "v6")
+			WithAllowedValues("v4", "v6", "dual")
 	}
 
 	normSource := ""
 	if strings.TrimSpace(req.Source) != "" {
+		if len(stacks) > 1 {
+			return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "dual stack cannot be combined with a single-family source IP/CIDR").
+				WithField("stack").
+				WithSuggestion("choose v4 or v6 matching your source CIDR, or leave source empty for dual-stack")
+		}
 		cidr, stack, err := NormalizeCIDR(req.Source)
 		if err != nil {
-			return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("source")
+			return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("source")
 		}
-		if stack != req.Stack {
-			return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "source IP/CIDR stack does not match rule stack").WithField("source")
+		if stack != stacks[0] {
+			return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "source IP/CIDR stack does not match rule stack").WithField("source")
 		}
 		normSource = cidr
 	}
@@ -1168,18 +1190,18 @@ func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]
 		priority = 100
 	}
 	if priority < 2 || priority > 9999 {
-		return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "priority must be 2..9999 (priority 1 is reserved for SSH protection)").WithField("priority")
+		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "priority must be 2..9999 (priority 1 is reserved for SSH protection)").WithField("priority")
 	}
 
 	if len([]rune(strings.TrimSpace(req.Comment))) > 120 {
-		return nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "comment must be <= 120 characters").WithField("comment")
+		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "comment must be <= 120 characters").WithField("comment")
 	}
 
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	return protos, normSource, priority, enabled, nil
+	return protos, stacks, normSource, priority, enabled, nil
 }
 
 func validatePortExpr(port string) error {
@@ -1442,4 +1464,93 @@ func (s *Service) handleListSSHTempGrants(w http.ResponseWriter, r *http.Request
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// SSHKnockTestRequest verifies a 6-digit TOTP against cf_edge_config.ssh_totp_secret_enc
+// and triggers a real cf_2fa temporary SSH open/close action.
+type SSHKnockTestRequest struct {
+	Action   string `json:"action"` // open | close
+	Scope    string `json:"scope,omitempty"`
+	ClientIP string `json:"client_ip,omitempty"`
+	TTLSec   int    `json:"ttl_sec,omitempty"`
+	TOTPCode string `json:"totp_code"`
+}
+
+// VerifyAndExecuteSSHKnock validates the 6-digit TOTP against the encrypted SSH 2FA secret
+// in cf_edge_config and executes temporary SSH open/close with source="cf_2fa".
+func (s *Service) VerifyAndExecuteSSHKnock(ctx context.Context, nodeUUID string, req SSHKnockTestRequest) (*SSHTempGrant, error) {
+	code := strings.TrimSpace(req.TOTPCode)
+	if len(code) != 6 {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "请输入 6 位 TOTP 动态验证码").WithField("totp_code")
+	}
+	for _, ch := range code {
+		if ch < '0' || ch > '9' {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "TOTP 动态验证码必须为 6 位纯数字").WithField("totp_code")
+		}
+	}
+
+	var totpEnc string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(ssh_totp_secret_enc, '') FROM cf_edge_config WHERE id = 1`).Scan(&totpEnc)
+	if errors.Is(err, sql.ErrNoRows) || strings.TrimSpace(totpEnc) == "" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "尚未生成 SSH 2FA TOTP 密钥，请先前往「CF 凭证与订阅设置」生成并绑定验证器").
+			WithField("totp_code").
+			WithSuggestion("前往「CF 凭证与订阅设置 -> SSH 2FA 临时开门」生成 2FA 密钥后再试")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.keys == nil {
+		return nil, apierr.Internal("keyring unavailable for SSH 2FA verification")
+	}
+	rawSecret, err := s.keys.Decrypt(crypto.PurposeTOTPSecret, totpEnc, []byte("cf_edge_config:ssh_totp_secret"))
+	if err != nil {
+		return nil, apierr.Internal("failed to decrypt SSH 2FA TOTP secret")
+	}
+
+	ok, err := totp.ValidateCustom(code, strings.TrimSpace(string(rawSecret)), s.now().UTC(), totp.ValidateOpts{
+		Period:    30,
+		Skew:      1,
+		Digits:    otp.DigitsSix,
+		Algorithm: otp.AlgorithmSHA1,
+	})
+	if err != nil || !ok {
+		return nil, apierr.Unauthorized(apierr.CodeAuthTOTPInvalid, "SSH 2FA 6 位动态验证码错误或已过期").WithField("totp_code")
+	}
+
+	return s.ApplySSHTempAccess(ctx, nodeUUID, SSHTempAccessRequest{
+		Action:   req.Action,
+		Scope:    req.Scope,
+		ClientIP: req.ClientIP,
+		TTLSec:   req.TTLSec,
+	}, "cf_2fa")
+}
+
+func (s *Service) handleSSHKnockTest(w http.ResponseWriter, r *http.Request) {
+	uuid := r.PathValue("uuid")
+	var req SSHKnockTestRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+		return
+	}
+	if req.Scope == "" {
+		req.Scope = "my_ip"
+	}
+	if req.Action == "" {
+		req.Action = "open"
+	}
+	if req.Action == "open" && req.Scope == "my_ip" && strings.TrimSpace(req.ClientIP) == "" {
+		req.ClientIP = auth.ClientIP(r)
+	}
+	grant, err := s.VerifyAndExecuteSSHKnock(r.Context(), uuid, req)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "firewall.ssh.knock_test."+req.Action, "server", uuid, audit.StatusOK, map[string]any{
+		"scope":     grant.Scope,
+		"client_ip": grant.ClientIP,
+		"ttl_sec":   grant.TTLSec,
+		"source":    grant.Source,
+	})
+	apierr.WriteJSON(w, http.StatusOK, grant)
 }

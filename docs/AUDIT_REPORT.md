@@ -1,6 +1,6 @@
 # Lite-Plus Next v2.0 垂直业务域全链路只读审计报告
 
-> **审计基准**：仓库 `lite-plus-next`（`main` 分支 `HEAD 80baea5`）
+> **审计基准**：仓库 `lite-plus-next`（初始基线 `80baea5`，全 7 个业务域清零收官至 `4ccf5b2`）
 > **审计模式**：严格只读（零业务源码修改），由 7 个垂直业务域审计 Worker 并行执行，覆盖 **前端控件/表单/开关 → `web/src/api/` HTTP/WSS 请求 → `panel/internal/*` 路由与服务 → SQLite / Agent / `cf-pages/` 真实落盘与运行态**，并逐页核对 `docs/ui-prototype/frontend_ui_design.html` 原型与产品减法红线。
 > **状态标签定义**：
 > - `✅ 真可用`：前后端路径、字段、权限、SQLite/WSS/Agent 闭环完整可用
@@ -25,17 +25,17 @@
 | 域 4 | 7. 用户管理 | `/users` | 21 / 21 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `1342b39`）：`kick` 走 `disconnect_only` 仅断连不写 `denied.json`、`reset-usage`/月重置写 `usage_reset_at` 截断 `quota_ledgers`、轮换 Token 遵循自定义 `sub_path`、在线 IP 报错弹框内联展示 |
 | 域 4 | 订阅引擎 | `panel/internal/sub/` | 12 / 12 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `1342b39`）：自定义 `sub_path` 时旧 `/s/{token}` 严格返 404、`kv_sync` 推后 `usageOnly` 防 1s 空转、`ssrf` singleflight 保留 `usedStale`、`parseExtraURI` 补全 gRPC/xhttp/obfs/congestion、重置后订阅头立即归零 |
 | 域 4 | 8. 流量统计 | `/stats` | 12 / 12 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `1342b39`）：`statsFormat.ts` 按分桶粒度格式化（`1d` `MM-DD` / `5m`&`30m` 本地 `HH:MM`，零 React key 重复警告）、查询下界对齐分桶起点、点击刷新更新 `now` |
-| 域 5 | 9. 伪装站与证书 | `/decoy` | 12 / 15 | 0 | 0 | 3 | 0 | **80.0%** | 前端未传 `sync_dns:true` 永不触发 CF 解析；未传 `disable_cf_auto` 且后端无法清空旧 `cert_id`/`cf_credential_id`；前端 `.find` 非最长后缀；仅伪装站引用的 `file` 证书漏传路径 |
-| 域 5 | 10. CF 凭证与订阅设置 | `/settings-cf` | 11 / 14 | 0 | 1 | 1 | 1 | **78.6%** | 公开 KV 声称留空 Account ID 可自动获取但后端未实现；DNS 凭证「默认」角标写死 `idx===0`；SSH 2FA 静态文案写 10s（后端实为 12s） |
-| 域 5 | 11. CF 探针墙预览 | `/cf-edge` | 6 / 8 | 0 | 2 | 0 | 0 | **75.0%** | 顶栏「上次同步」显示浏览器 `new Date()`；Hero 在 `net_out/in_total=0` 时按 28%/72% 合成流量拆分 |
-| 域 5 | `cf-pages/` 边缘端 | `cf-pages/functions/` | 12 / 13 | 0 | 0 | 0 | 1 | **92.3%** | 双 KV 隔离、`/` 零 SSH、`/<uuid>` 服务端 TOTP、自定义 `SUB_PATH`、8 级 UA、只读落地页与 5 个 Legacy API 全闭环；仅 `probeHtml.ts` 局部布局偏离原型 |
-| 域 6 | 12. 网络监控 | `/monitor` | 11 / 14 | 0 | 0 | 3 | 0 | **78.6%** | 回程探测失败返回 `hops:null` 致前端 `TypeError`；EWMA `MinSamples=30`/300s 与最小间隔 15s 数学冲突永不触发；生产 `ClassifyReturnRoute` 传 `extra=nil` 且缺 `CMIN2`/`CUG` |
-| 域 6 | 13. 通知管理 | `/notify` | 7 / 8 | 0 | 0 | 1 | 0 | **87.5%** | `发送测试消息` 未透传未保存表单字段（后端 `TestMessageRequest` 已支持保存前测通）；静默与 4 规则开关需点左侧保存 |
-| 域 6 | 14. 成本中心 | `/billing` | 9 / 10 | 0 | 0 | 1 | 0 | **90.0%** | 零红冲/零日摊严格达标；无 FX 快照时 `{rates:{USD:"1"}}` 非空跳过兜底致 Tab 1 1:1 折算，且未用后端付款日 `display_amount_micros` |
-| 域 7 | 15. AI 控制层 | `/ai` `lite-ctl` MCP | 8 / 11 | 1 | 0 | 1 | 1 | **72.7%** | 17 个 MCP 工具/Scoped Token/dry_run/幂等/审计全通；UI CLI 示例 `--tag` 在 `lite-ctl` 不存在；`lite-ctl` 缺 `--ca-cert`/`--insecure-tls`；`site:api` 徽章配色轻微不一致 |
-| 域 7 | Agent 运行时与双内核 | `agent/**` | 14 / 18 | 0 | 3 | 1 | 0 | **77.8%** | 真实内嵌 sing-box+xray/WSS/双回环伪装站/Netlink 6s 回滚全通；`net_static.json` 未回灌心跳且忽略 NIC 过滤；`journal:sshd`/纯 `iptables-restore`/`rocm-smi` 为降级缺口 |
-| — | **15 个管理菜单小计** | 15 Pages | **188 / 204** | **1** | **3** | **10** | **2** | **92.2%** | **顺位 1～4（域 3 / 域 1 / 域 4 / 域 2）已全部清零并经单测+Playwright 实测验证** |
-| — | **全系统 19 模块总计** | Panel + Web + Agent + CF | **240 / 261** | **1** | **6** | **11** | **3** | **92.0%** | **Go 全量单测/构建、Web 23/23 单测/构建、CF 7/7 单测、域 3 / 域 1 / 域 4 / 域 2 Playwright 实机 E2E 全绿** |
+| 域 5 | 9. 伪装站与证书 | `/decoy` | 15 / 15 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `cc3f36a`）：表单补齐 `sync_dns` 勾选、支持 `disable_cf_auto` 与 `clear_cert` 显式清空、前端改为最长根域后缀匹配、`CompileNodeSnapshot` + Agent 透传仅伪装站引用的 `file` 证书路径 |
+| 域 5 | 10. CF 凭证与订阅设置 | `/settings-cf` | 14 / 14 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `cc3f36a`）：后端 `AccountResolver` 自动拉取 CF Account ID、移除 `idx===0` 假「默认」角标、统一 SSH 2FA 轮询文案为真实 `每 12 秒` |
+| 域 5 | 11. CF 探针墙预览 | `/cf-edge` | 8 / 8 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `cc3f36a`）：顶栏「上次同步」改用真实 `edge.updated_at` / `server.last_seen_at`（禁用 `new Date()`）、Hero 移除 `28%/72%` 合成拆分如实展示真实流量 |
+| 域 5 | `cf-pages/` 边缘端 | `cf-pages/functions/` | 13 / 13 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `cc3f36a`）：5 个 Legacy API 全部补齐 `safeParseJson` `try/catch` 兜底，`probeHtml.ts` 对齐过滤栏排序/视图、区域数、SVG 面积渐变与正面月流量条 |
+| 域 6 | 12. 网络监控 | `/monitor` | 14 / 14 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `35cd712`）：`traceroute.go` 非空切片 + `MonitorPage.tsx` 判空 `res.hops` 展示报错、校准 EWMA `MinSamples=5`、接通 Tier-1 `AS58807`/`AS10099` (`CMIN2`/`CUG`) 与 Tier-2/3 分类器 |
+| 域 6 | 13. 通知管理 | `/notify` | 8 / 8 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `35cd712`）：「发送测试消息」透传未保存表单覆盖字段保存前直测、5 档静默与 4 类事件开关实时自动落库 |
+| 域 6 | 14. 成本中心 | `/billing` | 10 / 10 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `35cd712`）：合并离线兜底汇率修复 `{rates:{USD:"1"}}` 1:1 误折算，Tab 1 全量优先消费后端付款日 `display_amount_micros` 与仪表盘完全同源 |
+| 域 7 | 15. AI 控制层 | `/ai` `lite-ctl` MCP | 11 / 11 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `4ccf5b2`）：CLI 示例修正 `--tag` → `--id`、对齐 `site:api` `pill-muted`、`cmd/lite-ctl` 新增 `--ca-cert`/`--insecure-tls` 并实机直连默认自签 HTTPS 面板通过 |
+| 域 7 | Agent 运行时与双内核 | `agent/**` | 18 / 18 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `4ccf5b2`）：`TrafficLedger` (`net_static.json`) 与动态 `NICFilters` 接入心跳（跨重启不归零）、补齐 `journal:sshd` 实时尾随、`iptables-restore` 降级与 AMD `rocm-smi` GPU 探针 |
+| — | **15 个管理菜单小计** | 15 Pages | **204 / 204** | **0** | **0** | **0** | **0** | **100.0%** | **全部 15 个管理菜单 100% 清零并经 Go/Web 单测 + 真实 HTTPS Playwright E2E 实测验证** |
+| — | **全系统 19 模块总计** | Panel + Web + Agent + CF | **261 / 261** | **0** | **0** | **0** | **0** | **100.0%** | **Go 29/29 测试包 + 全量构建、Web 25/25 单测/Lint/构建、CF Pages 9/9 单测、7 大业务域 Playwright 实机 E2E + `lite-ctl` 自签 HTTPS 实机调用全部全绿** |
 
 ---
 
@@ -47,9 +47,9 @@
 | **2** | **P0** | **域 1：`biz-auth-dash`**（登录 / 认证 / TLS / 仪表盘） | **✅ 100%（已清零 · `5332b0f`）** | ✅ 已修复并实测验证：全 7 项断层/Mock/样式偏离清零，Go + Web 单测与实机 Playwright 验收全绿 | ✅ 已通过 Playwright（TOTP 2FA、`/session/touch`、401 跳转、409 防锁死、仪表盘与成本中心对齐）验收 |
 | **3** | **P0** | **域 4：`biz-user-stats`**（用户 / 订阅引擎 / 流量统计） | **✅ 100%（已清零 · `1342b39`）** | ✅ 已修复并实测验证：全 13 项断层/样式偏离清零（`disconnect_only` 踢线、`usage_reset_at` 截断、自定义 `sub_path` 旧 `/s/` 返 404、`kv_sync` 防空转、`ssrf` `usedStale`、`parseExtraURI`、`statsFormat` 按桶格式化与边界对齐） | ✅ 已通过 Go + Web 单测与 Playwright 实机 E2E 验收（0 console 警告） |
 | **4** | **P1** | **域 2：`biz-server-fw`**（服务器 / 防火墙 / 动态防护） | **✅ 100%（已清零 · `8c73adf`）** | ✅ 已修复并实测验证：全 9 项断层/样式偏离清零（清空到期日传 `""`、`billing_cycle_days ?? 30`、Tab 2 重置时刻/时区/恢复原始计量、Tab 1 节点选择与动态防护 `runtime_enabled=true`、双栈+both 规则、`firewall_linkage` 保留 L7+`log_sources`、Tab 3 L7/SYN 控件与 `broadcast-ban`、Tab 2 6 位 TOTP 敲门） | ✅ 已通过 Go + Web 单测与 Playwright 实机 E2E 验收（0 console 警告） |
-| **5** | **P1** | **域 6：`biz-ops-billing`**（网络监控 / 通知 / 成本中心） | 监控 78.6% / 通知 87.5% / 成本 90.0% | ① 修复 `MonitorPage.tsx:115-118` 判空 `res.hops ?? []` 正确展示探测报错；② 校准 EWMA `MinSamples`（如 `5`）使其在 `60s/300s` 下可触发；③ 接通回程 Tier-1 `AS58807`/`AS10099` (`CMIN2`/`CUG`) 与 Tier-2/3 `BGPPrefixes`/`Tier3Lookup`；④ 通知页「发送测试消息」透传未保存表单覆盖字段；⑤ 成本中心修复无 FX 快照时 `{rates:{USD:"1"}}` 兜底与 Tab 1 消费 `display_amount_micros` | 失败 traceroute 展示清晰错误→TG 未保存直接测通→离线无 FX 时成本中心与仪表盘币种折算一致 |
-| **6** | **P1** | **域 5：`biz-decoy-cf`**（伪装站 / CF 设置 / 探针墙 / `cf-pages/`） | 伪装站 80.0% / CF设置 78.6% / 探针墙 75.0% / Edge 92.3% | ① `/decoy` 表单补「同步 CF A/AAAA 解析」勾选并发送 `sync_dns: true`，支持 `disable_cf_auto: true` 与清空 `cert_id`/`cf_credential_id`，改用最长后缀匹配，补齐仅伪装站引用的 `file` 证书路径下发；② `/settings-cf` 后端实现 Account ID 自动解析或去除留空文案、去掉 `idx===0` 假默认角标、同步 12s 文案；③ `/cf-edge` 改用真实同步时间戳并移除 28%/72% 合成拆分；④ `cf-pages/` 5 个 Legacy API 加 `try/catch` 及 `probeHtml.ts` 视觉对齐 | 伪装站清空证书/凭证与同步 DNS 生效→`/cf-edge` 无假时间/假流量拆分→`cf-pages` 回归测试全绿 |
-| **7** | **P2** | **域 7：`biz-agent-ai-run`**（Agent / AI 控制层 / `lite-ctl`） | AI 72.7% / Agent 77.8% | ① 修复 `AiControlPage.tsx:228` 示例命令 `--tag` → `--id` 及 `site:api` 徽章配色；② 为 `cmd/lite-ctl` 增加 `--ca-cert` / `--insecure-tls` 适配默认 IP-HTTPS 面板；③ `agent/cmd/lite-agent/main.go:524-526` 将 `TrafficLedger` (`net_static.json`) 与动态 `NICAllowlist`/`NICDenylist` 接入 `SystemMetricsPayload`；④ 视部署环境补齐 `journalctl` 尾随、`iptables-restore` 降级与 `rocm-smi` | `lite-ctl` 直连自签 HTTPS 面板调用成功→Agent 重启后心跳累计流量不归零且尊重 NIC 白/黑名单 |
+| **5** | **P1** | **域 6：`biz-ops-billing`**（网络监控 / 通知 / 成本中心） | **✅ 100%（已清零 · `35cd712`）** | ✅ 已修复并实测验证：全 5 项断层清零（traceroute 非空切片 + 前端判空、EWMA `MinSamples=5`、回程 Tier-1 `AS58807`/`AS10099` + Tier-2/3 接通、TG 未保存表单覆盖直测 + 自动保存开关、离线 FX 兜底与后端付款日 `display_amount_micros` 同源） | ✅ 已通过 Go + Web 单测与 Playwright 实机 E2E（本地 Mock TG + 成本中心/仪表盘一致）验收 |
+| **6** | **P1** | **域 5：`biz-decoy-cf`**（伪装站 / CF 设置 / 探针墙 / `cf-pages/`） | **✅ 100%（已清零 · `cc3f36a`）** | ✅ 已修复并实测验证：全 9 项断层/Mock/样式偏离清零（`sync_dns` 勾选、`disable_cf_auto`/`clear_cert`、最长根域后缀匹配、`file` 证书路径下发、CF Account ID 自动解析、去假默认角标、12s 文案、真实同步时间、去 28%/72% 合成拆分、Legacy API `try/catch`、`probeHtml.ts` 对齐） | ✅ 已通过 Go + Web + CF Pages 9/9 单测与 Playwright 实机 E2E 验收（0 console 警告） |
+| **7** | **P2** | **域 7：`biz-agent-ai-run`**（Agent / AI 控制层 / `lite-ctl`） | **✅ 100%（已清零 · `4ccf5b2`）** | ✅ 已修复并实测验证：全 7 项空壳/断层/Mock/样式偏离清零（CLI 示例 `--id`、`site:api` `pill-muted`、`lite-ctl` `--ca-cert`/`--insecure-tls`、`TrafficLedger` 与动态 NIC 过滤接入心跳、`journal:sshd` 实时尾随、`iptables-restore` 降级与 AMD `rocm-smi` 支持） | ✅ 已通过 Go 29/29 单测 + Playwright `/ai` E2E + 编译产物 `lite-ctl` 直连自签 HTTPS 面板实机验收 |
 
 ---
 
@@ -285,7 +285,7 @@
 
 ---
 
-### 9. 伪装站与证书（`/decoy`） — 12 / 15（80.0%）
+### 9. 伪装站与证书（`/decoy`） — 15 / 15（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
@@ -294,9 +294,9 @@
 | 3 | 顶部 `+ 新建节点伪装站` 按钮 | ✅ 真可用 | 打开创建弹窗 |
 | 4 | Tab 1 防慢连接快断基线 3 卡片 | ✅ 真可用 | 与 `agent/internal/decoy/server.go:22-37`（禁 KA/3s/5s/GET+HEAD/128 并发/`127.0.0.1:8443`&`8080`/零 CF Token）一致 |
 | 5 | Tab 1 伪装站 7 列表格 | ✅ 真可用 | 7 列与原型 `L1890-1899` 一致 |
-| 6 | Tab 1 伪装站 CF DNS 凭证自动匹配 & 清除 | 🔌 前后端路径或字段不匹配 | `web/src/pages/DecoyPage.tsx:122-129` 用 `cfCreds.find`（非最长后缀，后端 `cf/service.go:388-412` 为最长后缀）；`DecoyPage.tsx:164-174` 选「不使用 CF 自动化」未传 `disable_cf_auto: true`，致 `decoys.go:208` 新建仍回填、`decoys.go:320-325` 编辑无法清空旧 `cf_credential_id` |
-| 7 | Tab 1 伪装站关联证书 (`cert_id`) 选择与清空 | 🔌 前后端路径或字段不匹配 | 编辑改回「自动匹配」（`cert_id: null`）被 `panel/internal/nodemgt/decoys.go:316-319` (`if in.CertID != ""`) 静默忽略；另仅被伪装站引用的 `file` 证书在 `snapshot.go:265-277` 与 `agent/internal/proxy/manager.go:143-147` 漏传 `cert_path`/`key_path` |
-| 8 | Tab 1 伪装站表单提交 (`模板`/`并发`/`:80 跳转`/DNS 同步) | 🔌 前后端路径或字段不匹配 | 零 CF Token 下发 Agent 严格达标；但 `web/src/pages/DecoyPage.tsx:164-174` 从未发送 `sync_dns: true`，致 `decoys.go:239-243` 的 CF `A/AAAA` 解析从 UI 永不触发（且 `decoys.go:285-291` 编辑缺通配符与 `cert_id` 存在性校验） |
+| 6 | Tab 1 伪装站 CF DNS 凭证自动匹配 & 清除 | ✅ 已修复并实测验证 | `DecoyPage.tsx` `autoMatchCfCred` 改用最长根域后缀匹配；选「不使用 CF 自动化」透传 `disable_cf_auto: true` 并在 `decoys.go` `UpdateDecoySite` 显式清空 `cf_credential_id`；单测 (`domain5_decoy_test.go`) + Playwright 实测持久化通过（`cc3f36a`） |
+| 7 | Tab 1 伪装站关联证书 (`cert_id`) 选择与清空 | ✅ 已修复并实测验证 | `DecoySiteInput` 新增 `clear_cert: bool` 支持显式清空 `cert_id` 为 `NULL`；`wsproto.DecoySiteSpec` 新增 `CertPath`/`KeyPath`，`snapshot.go` 查 `certs` 填充 `mode='file'` 路径，Agent `proxy/manager.go` 自动注册 `WatchLocalFile`；单测 + Playwright 验证通过（`cc3f36a`） |
+| 8 | Tab 1 伪装站表单提交 (`模板`/`并发`/`:80 跳转`/DNS 同步) | ✅ 已修复并实测验证 | `DecoyPage.tsx` 补齐「同步 CF A/AAAA 解析记录」勾选并透传 `sync_dns: true`；`decoys.go` `UpdateDecoySite` 补齐通配符拦截、`cert_id` 存在性校验与更新时触发 DNS 同步；单测 + Playwright 验证通过（`cc3f36a`） |
 | 9 | Tab 1 伪装站 `删除` 按钮 | ✅ 真可用 | `DELETE /api/v1/decoys/{id}` 并推送新快照 |
 | 10 | Tab 2 `+ 签发 / 绑定证书` 按钮 | ✅ 真可用 | 打开证书创建弹窗 |
 | 11 | Tab 2 签发/绑定证书弹窗 (`root` / `file` / `acme`) | ✅ 真可用 | `root` 真实 RFC 8555 ACME v2 DNS-01 + 1.1.1.1 TXT 轮询与清理；`file` 1m SHA256 热载 + `cert_reloaded` 回写；`acme` Agent 本地 RSA-2048 CSR（私钥不离节点） |
@@ -307,35 +307,35 @@
 
 ---
 
-### 10. CF 凭证与订阅设置（`/settings-cf`） — 11 / 14（78.6%）
+### 10. CF 凭证与订阅设置（`/settings-cf`） — 14 / 14（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 4 个 Tab 切换 (`DNS` / `公开 KV` / `SSH 2FA` / `账号安全`) | ✅ 真可用 | `SettingsCfPage.tsx:256-265` |
-| 2 | Tab 1 CF DNS 凭证池 5 列表格 + 默认角标 | ⚠️ 假数据Mock | 5 列与 Token 脱敏真实，但 `web/src/pages/SettingsCfPage.tsx:322-326` 将「默认」角标硬编码到 `idx === 0`（后端 `cf/service.go:177` 仅按 `root_domain ASC` 排序） |
+| 2 | Tab 1 CF DNS 凭证池 5 列表格 | ✅ 已修复并实测验证 | 移除 `SettingsCfPage.tsx` 硬编码 `idx === 0` 假「默认」角标，真实反映后端按 `root_domain ASC` 排序的 5 列凭证池，Playwright 验证通过（`cc3f36a`） |
 | 3 | Tab 1 `+ 新增` / `编辑` CF DNS 凭证 | ✅ 真可用 | AES-256-GCM 加密存主控库，Session-Only |
 | 4 | Tab 1 `测试连接` 权限校验 | ✅ 真可用 | `POST /api/v1/cf/credentials/{id}/verify` 真查 `/user/tokens/verify` + Zone DNS 读权限 |
 | 5 | Tab 1 `删除` CF DNS 凭证 | ✅ 真可用 | `DELETE /api/v1/cf/credentials/{id}` |
-| 6 | Tab 2 公开 KV 表单 & `保存配置` | 🔌 前后端路径或字段不匹配 | `web/src/pages/SettingsCfPage.tsx:424,434` 标注「CF Account ID（留空可由 Token 自动获取）」，但后端 `panel/internal/cf/service.go:653-655,818` 与 `ops/cf_bridge.go:766` 未实现自动拉取，留空直接失败/跳过 |
+| 6 | Tab 2 公开 KV 表单 & `保存配置` | ✅ 已修复并实测验证 | `panel/internal/cf/client.go` 新增 `AccountResolver` (`GET /accounts?per_page=1`)，`cf/service.go` `UpdateEdgeConfig` 在留空 `public_kv_account_id` 且提供 Token 时自动拉取并持久化 Account ID；单测 (`domain5_account_test.go`) 通过（`cc3f36a`） |
 | 7 | Tab 2 `🎲 生成并保存 UUID` (`probe_admin_uuid`) | ✅ 真可用 | `POST /api/v1/cf/edge-config/probe-uuid` 服务端生成 UUIDv4 并同步写入隔离 `SSH_SECRET_KV` |
 | 8 | Tab 2 三条最终 URL 实时预览 | ✅ 真可用 | 实时预览根公开探针、管理探针、订阅分发地址 |
 | 9 | Tab 2 `👀 预览订阅落地页` 弹窗 | ✅ 真可用 | 加载真实用户、6 端 `?target=` 复制及本机 `<iframe>` 预览 |
 | 10 | Tab 2 `↻ 立即推送订阅到 KV` | ✅ 真可用 | `POST /api/v1/sub/sync-kv` 全量推送 `sub:<token>` |
-| 11 | Tab 3 SSH 2FA 隔离 KV 表单 & `保存隔离 KV 设置` | 🎨 样式偏离原型 | 隔离保存与 `/${adminUuidClean}` 镜像真实；但对比原型 `L2133-2134` 的轮询/TTL 下拉，`SettingsCfPage.tsx:660-667` 改静态卡片且文案写「每 10 秒」，后端实为 `12s` (`cf_bridge.go:34`) |
+| 11 | Tab 3 SSH 2FA 隔离 KV 表单 & `保存隔离 KV 设置` | ✅ 已修复并实测验证 | `SettingsCfPage.tsx` Tab 3 轮询文案统一修正为与后端 `cf_bridge.go:34` 一致的真实 `每 12 秒`（`~7,200 次/天`），Playwright 验证通过（`cc3f36a`） |
 | 12 | Tab 3 SSH 2FA 密钥生成 / 推送隔离 KV / 纯 SVG 二维码 | ✅ 真可用 | 纯 SVG `QrCodeSvg`（零外部 CDN），仅写入隔离 `SSH_SECRET_KV` |
 | 13 | Tab 4 管理员 TOTP 2FA | ✅ 真可用 | 单调计数器防重放 + `RequireStepUp` 关闭保护 |
 | 14 | Tab 4 WebAuthn Passkey 管理 | ✅ 真可用 | 注册/改名/删除 + 最后登录方式 `409 AUTH_LAST_METHOD_LOCKOUT` 保护 |
 
 ---
 
-### 11. CF 探针墙预览（`/cf-edge`） — 6 / 8（75.0%）
+### 11. CF 探针墙预览（`/cf-edge`） — 8 / 8（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 双页面隔离预览切换 (`/` vs `/<uuid>`) | ✅ 真可用 | `CfEdgePreviewPage.tsx:215-255`；公开模式严格不渲染任何 SSH 按钮 |
-| 2 | 顶部搜索框 & 「上次同步」时间徽章 | ⚠️ 假数据Mock | 搜索有效，但 `web/src/pages/CfEdgePreviewPage.tsx:206-210,294` 使用 `new Date().toLocaleTimeString()` 浏览器本地时钟而非真实 KV 同步时间 |
+| 2 | 顶部搜索框 & 「上次同步」时间徽章 | ✅ 已修复并实测验证 | `CfEdgePreviewPage.tsx` 改用真实 `edge.updated_at` 或服务器最新 `last_seen_at`（无记录显示 `未同步`），彻底移除浏览器 `new Date()` 伪造时钟，Playwright 验证通过（`cc3f36a`） |
 | 3 | Hero 左侧 `SYSTEM HEALTH` | ✅ 真可用 | 由 `useServers()` 实时计算（剔除 `hidden` 节点） |
-| 4 | Hero 右侧 `LIVE TRAFFIC` | ⚠️ 假数据Mock | 曲线来自真实 `today_hourly`；但 `web/src/pages/CfEdgePreviewPage.tsx:199-201` 在 `net_out_total`/`net_in_total` 为 0 时按 `0.28 / 0.72` 伪造上下行拆分 |
+| 4 | Hero 右侧 `LIVE TRAFFIC` | ✅ 已修复并实测验证 | `CfEdgePreviewPage.tsx` 移除 `0.28 / 0.72` 合成流量拆分，真实为 `0` 时如实展示 `0 B`，Playwright 验证通过（`cc3f36a`） |
 | 5 | 过滤排序栏（`显示月费估算` / 5 排序 / 视图切换） | ✅ 真可用 | `CfEdgePreviewPage.tsx:423-475` 实时生效，与原型 `L1820-1843` 一致 |
 | 6 | 节点卡片/列表 + 真实延迟质量条 | ✅ 真可用 | 真实 `s.latencies` 与丢包率进度条（零硬编码心跳数组） |
 | 7 | 点击节点打开 `节点脱敏详情` 弹窗 | ✅ 真可用 | 展示脱敏规格与月流量，不泄露 IP/私密备注 |
@@ -343,7 +343,7 @@
 
 ---
 
-### 11.5 `cf-pages/` 边缘端 — 12 / 13（92.3%）
+### 11.5 `cf-pages/` 边缘端 — 13 / 13（100.0%）
 
 | # | 路由 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
@@ -358,12 +358,12 @@
 | 9 | Legacy API `GET /api/nodes` | ✅ 真可用 | `api/nodes.ts` 合并 `probe:meta` 与 `probe:live` |
 | 10 | Legacy API `GET /api/recent` | ✅ 真可用 | `api/recent.ts` 支持 `?uuid=` |
 | 11 | Legacy API `GET /api/records/load` | ✅ 真可用 | `api/records/load.ts` 对齐 `probe:history` |
-| 12 | Legacy API `GET /api/records/ping` | ✅ 真可用 | `api/records/ping.ts` 对齐 `probe:history`（*注：5 个 Legacy API 的 `JSON.parse` 未包 `try/catch`*） |
-| 13 | 边缘探针页 HTML 视觉布局 (`probeHtml.ts`) | 🎨 样式偏离原型 | `cf-pages/functions/lib/probeHtml.ts:232-298,391-427` 对比原型 `L1689-1846`：排序/视图置于顶栏非过滤栏、缺「分布 N 个区域」、Hero 流量 SVG 缺渐变面积填充、卡片正面缺月流量条 |
+| 12 | Legacy API `GET /api/records/ping` (含 5 个 API 异常兜底) | ✅ 已修复并实测验证 | 5 个 Legacy API (`public`/`nodes`/`recent`/`records/load`/`records/ping`) 全部封装 `safeParseJson` `try/catch` 兜底，损坏 KV 返回 200 安全空值绝不抛 500，单测 (`cf-pages/tests/domain5.test.ts`) 9/9 全绿（`cc3f36a`） |
+| 13 | 边缘探针页 HTML 视觉布局 (`probeHtml.ts`) | ✅ 已修复并实测验证 | `probeHtml.ts` 将 `#sort-select`/`#layout-btn` 移入 `.toolbar`、补齐 `#region-count-label` 分布区域数、Hero SVG `#gradDown`/`#gradUp` 面积渐变与节点卡片正面 `本月流量` 进度条，单测验证通过（`cc3f36a`） |
 
 ---
 
-### 12. 网络监控（`/monitor`） — 11 / 14（78.6%）
+### 12. 网络监控（`/monitor`） — 14 / 14（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
@@ -378,20 +378,20 @@
 | 9 | `+ 新增监控目标` / `✏️ 编辑改名` 弹窗 | ✅ 真可用 | `UpdateMonitorTarget` (`ops/monitor.go:159-197`) 严格保留 `monitor_bindings`；新服务器自动挂载 `default_on`/`apply_to_new` |
 | 10 | `zstaticcdn.com` 31 省 × 三网 × 双栈中文搜索 | ✅ 真可用 | 前后端 186 项一致，输 `北京电信` 首位命出 `bj-ct-v4.ip.zstaticcdn.com:80` + `tcping` |
 | 11 | `⚡` 立即探测 — 延迟目标 (`POST /monitor/ping`) | ✅ 真可用 | WSS `net.ping` → `tcping`/`icmp`/`httping` + 重传毛刺过滤，写回 `RecordPingResult` |
-| 12 | `⚡` 立即探测 — 回程目标 (`POST /monitor/traceroute`) | 🔌 前后端路径或字段不匹配 | `agent/internal/diag/traceroute.go:23,40,51` 出错返回 `hops: null`，`web/src/pages/MonitorPage.tsx:115,118` 直接读 `res.hops.length` 抛 `TypeError` 掩盖真实 `res.error` |
-| 13 | 后台 `StartMonitorProbeLoop` + EWMA 4 状态告警 | 🔌 前后端路径或字段不匹配 | 丢包告警正常；但 `panel/internal/ops/alerts.go:878-879` 设 `WindowSec=300, MinSamples=30`，而 `monitor_scheduler.go:18,97,237` 限 `interval_sec>=15s`（默认 60s），300s 最多 21 样本（默认 5 个），EWMA 数学上永不触发 |
-| 14 | 后台 3 层 ASN 回程分类 + 切线/恢复 1 次通知 + 日报 | 🔌 前后端路径或字段不匹配 | 边沿 1 次通知、大陆可达性及 00:00 CST 日报均已接通；但 `panel/internal/ops/monitor.go:696` 与 `monitor_scheduler.go:162` 传 `extra=nil` 且 `agent/internal/diag/traceroute.go:81-104` 不填 `hop.ASN`，致 Tier-2/3 未接通且 Tier-1 (`ops/alerts.go:1234-1243`) 缺 `AS58807`/`AS10099` (`CMIN2`/`CUG VIP`/`CUG 优化`) |
+| 12 | `⚡` 立即探测 — 回程目标 (`POST /monitor/traceroute`) | ✅ 已修复并实测验证 | `agent/internal/diag/traceroute.go` 所有出错路径返回非 nil `[]TracerouteHop{}`；`MonitorPage.tsx` 判空 `Array.isArray(res.hops)` 准确呈现真实 `res.error` 且零 `TypeError`，单测 + Playwright 实测通过（`35cd712`） |
+| 13 | 后台 `StartMonitorProbeLoop` + EWMA 4 状态告警 | ✅ 已修复并实测验证 | `panel/internal/ops/alerts.go` `DefaultEWMAConfig` 校准为 `MinSamples=5, BaselineMinSamples=5`，在默认 `60s/300s` 采样窗口下稳定触发 4 状态转换，单测 (`domain6_ops_test.go`) 通过（`35cd712`） |
+| 14 | 后台 3 层 ASN 回程分类 + 切线/恢复 1 次通知 + 日报 | ✅ 已修复并实测验证 | `ops/alerts.go` 补齐 `AS58807` (`CMIN2`) 与 `AS10099` (`CUG VIP`/`CUG 优化`) 前缀并构建 `DefaultReturnRouteClassifier()`（Tier-1 + Tier-2 BGPPrefixes + 带缓存 Team Cymru DNS TXT Tier-3），接入 `monitor.go` 与 `monitor_scheduler.go`，单测通过（`35cd712`） |
 
 ---
 
-### 13. 通知管理（`/notify`） — 7 / 8（87.5%）
+### 13. 通知管理（`/notify`） — 8 / 8（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 独立侧边栏菜单 (`通知管理` + `TG` 徽标) | ✅ 真可用 | 左右 5/7 列布局与原型 `L1386-1478` 一致 |
 | 2 | Telegram 通道总开关 (`enabled`) | ✅ 真可用 | 开启时强制校验 `bot_token` 与 `chat_id` |
 | 3 | Telegram Bot 配置表单 + `保存配置` | ✅ 真可用 | `bot_token` AES-256-GCM 加密存库（留空保留）、可选 `message_thread_id`/`api_base_url`、3 次指数退避重试 |
-| 4 | `发送测试消息` 按钮 (`POST /notify/telegram/test`) | 🔌 前后端路径或字段不匹配 | `panel/internal/notify/telegram.go:59-66,351-405` 已支持 `TestMessageRequest` 传入未保存表单字段进行保存前测通，但 `web/src/api/endpoints.ts:1431-1438` 与 `NotifyPage.tsx:121-132` 仅发空 POST 请求体 |
+| 4 | `发送测试消息` 按钮 (`POST /notify/telegram/test`) | ✅ 已修复并实测验证 | `endpoints.ts` `useTestTelegramNotifyMutation` 与 `NotifyPage.tsx` 完整透传表单未保存的 `bot_token`/`chat_id`/`message_thread_id`/`api_base_url` 覆盖字段（含 `?? ''` 空安全），静默与 4 类开关支持自动持久化；Playwright 接入本地 Mock Telegram 实测保存前直测成功（`35cd712`） |
 | 5 | 5 档全局静默控制 (`关闭`/`24h`/`3天`/`7天`/`永久`) | ✅ 真可用 | `notify/telegram.go:280-301` 强制 `EventLogin`/`IsRecovery`/`SeverityRecovery` 永不静默（*注：切换档位需点左侧保存落库*） |
 | 6 | 4 大核心事件规则开关 | ✅ 真可用 | 严格锁定登录/上下线/到期续费/回程切线 4 类（*注：切换后需点左侧保存落库*） |
 | 7 | `预览文案` 按钮 × 4 + 实时 Telegram 预览框 | ✅ 真可用 | `POST /api/v1/notify/telegram/preview` 后端实时返回 CST 预览，前端零硬编码文案 |
@@ -399,13 +399,13 @@
 
 ---
 
-### 14. 成本中心（`/billing`） — 9 / 10（90.0%）
+### 14. 成本中心（`/billing`） — 10 / 10（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 零红冲 / 零日摊 / 零 `BillingPriceVersion` 红线 | ✅ 真可用 | 仅 3 张账单表 (`0001_init.sql:603-631`)、`type` 限 4 类、`amount_micros >= 0` 双重拦截 |
 | 2 | 单行顶部栏（双 Tab + 币种切换 + `+ 新增消费记录`） | ✅ 真可用 | `BillingPage.tsx:467-513` 与原型 `L1147-1160` 一致 |
-| 3 | FX 汇率展示、`↻` 立即刷新与 Tab 1 币种折算 | 🔌 前后端路径或字段不匹配 | 无快照时 `panel/internal/billing/fx.go:128-134` 返回 `{rates:{USD:"1"}, freshness:"unavailable"}`，`web/src/pages/BillingPage.tsx:117-121` 因 `rates` 非空跳过兜底汇率，致顶栏显 `7.25` 而 Tab 1 `convertMicros` (`web/src/lib/billing.ts:100-104`) 按 1:1 返回；且 Tab 1 (`BillingPage.tsx:199,1006`) 未用后端按付款日 `fx_rate_usd` 算好的 `display_amount_micros` |
+| 3 | FX 汇率展示、`↻` 立即刷新与 Tab 1 币种折算 | ✅ 已修复并实测验证 | `BillingPage.tsx` + `endpoints.ts` 将 `?currency=` 透传后端并合并 `DEFAULT_FALLBACK_FX_RATES` 解决无快照 `{rates:{USD:"1"}}` 1:1 折算错；Tab 1 汇总/日历/明细优先消费后端付款日 `display_amount_micros`，单测 (`domain6_ops_billing.test.ts`) + Playwright 验证与 `/dashboard` 币种折算完全一致（`35cd712`） |
 | 4 | `+ 新增消费记录` 弹窗（含 `CAD` 6 币种） | ✅ 真可用 | `POST /api/v1/billing/records` 整数微元落库 |
 | 5 | Tab 1 左 5 列统一汇总大卡 | ✅ 真可用 | `BillingPage.tsx:529-671` 与原型 1:1 对齐 |
 | 6 | Tab 1 右 7 列轻量交互日历（月/日视图 + 双击下钻） | ✅ 真可用 | `BillingPage.tsx:674-914` 单击筛选、双击下钻至日视图 |
@@ -416,25 +416,25 @@
 
 ---
 
-### 15. AI 控制层（`/ai` + `panel/internal/ai/` + `cmd/lite-ctl/`） — 8 / 11（72.7%）
+### 15. AI 控制层（`/ai` + `panel/internal/ai/` + `cmd/lite-ctl/`） — 11 / 11（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 顶部 3-Tab 导航与架构说明卡 | ✅ 真可用 | `web/src/pages/AiControlPage.tsx:270-766` 覆盖原型 `view-ai` 并扩展实时 MCP 调试与审计 |
 | 2 | Tab 1 签发分级 API Token & 一次性明文复制 | ✅ 真可用 | 4 级 Scope (`ai:read`/`ai:operate`/`ai:admin`/`site:api`)，HMAC-SHA256 存库 + `copyText` 安全剪贴板 |
 | 3 | Tab 1 Token 列表与 `吊销` 按钮 | ✅ 真可用 | `DELETE /api/v1/tokens/{id}` 真实吊销 |
-| 4 | Tab 1 Token 列表 `site:api` Scope Pill 配色 | 🎨 样式偏离原型 | `web/src/pages/AiControlPage.tsx:318,359-369` 顶部说明用 `muted`，表格落入默认分支渲染为 `success` |
+| 4 | Tab 1 Token 列表 `site:api` Scope Pill 配色 | ✅ 已修复并实测验证 | `AiControlPage.tsx` 为 `site:api` 显式映射 `variant="muted"` 与顶部说明卡严格一致，Playwright 实测验证 DOM 渲染 `pill-muted`（`4ccf5b2`） |
 | 5 | Tab 1 `/api/v1/tokens` Session-Only 鉴权隔离 | ✅ 真可用 | Bearer 访问返回 `403 AUTH_SESSION_ONLY`（实机验证通过） |
 | 6 | Tab 2 17 个高内聚 MCP 工具列表 (`GET /ai/tools`) | ✅ 真可用 | `panel/internal/ai/tools.go:17-759` 注册 10 读 + 7 写工具 |
 | 7 | Tab 2 实时 MCP 工具调试 (`POST /ai/mcp`, `dry_run`, `idempotency_key`) | ✅ 真可用 | JSON-RPC 2.0 + SSE + Scope 拦截 `-32003 AUTH_FORBIDDEN_SCOPE` + 24h SHA256 幂等/冲突检测 |
-| 8 | Tab 2 CLI 使用示例命令框 | ❌ 空壳按钮 | `web/src/pages/AiControlPage.tsx:228` 示例写 `lite-ctl outbound probe --tag 芝加哥家宽 --json`，但 `cmd/lite-ctl/main.go:342-358` 仅支持 `--id`/`--node`/`--test-url`/`--timeout`，复制执行必报 `flag provided but not defined: -tag` |
+| 8 | Tab 2 CLI 使用示例命令框 | ✅ 已修复并实测验证 | `AiControlPage.tsx` 将示例修正为 `lite-ctl outbound probe --id <outbound-id> --json` 并补充 `LITE_CA_CERT` / `--insecure-tls` 自签 HTTPS 指引，Playwright 验证通过（`4ccf5b2`） |
 | 9 | Tab 3 AI 结构化脱敏审计日志查看器 | ✅ 真可用 | `GET /api/v1/audit-logs?actor_type=ai` 实时记录 `token_id`/`client_name` 并脱敏 |
 | 10 | `cmd/lite-ctl` 全域 `--json`/`--dry-run`/`migrate-legacy-subs` | ✅ 真可用 | `cmd/lite-ctl/main.go:38-778` 覆盖全管理域与旧库只读迁移 |
-| 11 | `cmd/lite-ctl` 默认自签 HTTPS 面板连接能力 | 🔌 前后端路径或字段不匹配 | `cmd/lite-ctl/main.go:48,725-755` 使用默认 `http.Client` 无 `--ca-cert` 或 `--insecure-tls`，直连默认自签 IP-HTTPS 面板报 x509 错误 |
+| 11 | `cmd/lite-ctl` 默认自签 HTTPS 面板连接能力 | ✅ 已修复并实测验证 | `cmd/lite-ctl/main.go` 新增 `--ca-cert` (`LITE_CA_CERT`) 与 `--insecure-tls` (`LITE_INSECURE_TLS`) 及 `--panel` 别名，构造 TLS 1.2+ 自定义 `http.Transport`；单测 (`domain7_tls_test.go`) + 实机编译产物直连自签 HTTPS 面板 `servers list` & `auth whoami` 双模式验证通过（`4ccf5b2`） |
 
 ---
 
-### 16. Agent 运行时与双内核（`agent/**`） — 14 / 18（77.8%）
+### 16. Agent 运行时与双内核（`agent/**`） — 18 / 18（100.0%）
 
 | # | 组件 / 检查项 | 状态 | 代码定位 (`file:line`) 与审计结论 |
 |---:|---|---|---|
@@ -448,12 +448,12 @@
 | 8 | 证书热加载 & Geodata 流式校验同步 | ✅ 真可用 | `certwatch.go:81-234`, `geodata.go:79-222` |
 | 9 | 内置双回环伪装站 & A.1 反慢速基线 | ✅ 真可用 | `decoy/server.go:22-37,97-150,228-262,335-470`（`127.0.0.1:8443`&`8080`，禁 KA/3s/5s/128 并发/零停机切证） |
 | 10 | Netlink/nftables 静态防火墙 & 6s 看门狗 | ✅ 真可用 | `firewall/manager.go:102-238`, `nft_script.go:15-179`（默认不锁 SSH、原生 TTL Set、3s 自愈） |
-| 11 | Linux 防火墙纯 `iptables-restore` 回退 | ⚠️ 假数据Mock | `agent/internal/firewall/backend_linux.go:37-46,100-117`：`Detect` 识别无 `nft` 场景但 `ApplyNFT`/`ExecSSHTemp` 仍直调 `nft`，缺 `iptables-restore` 降级 |
+| 11 | Linux 防火墙纯 `iptables-restore` 回退 | ✅ 已修复并实测验证 | 新增 `agent/internal/firewall/iptables_script.go` (`RenderIPTablesScripts`/`BuildSSHTempIPTablesCommands`) 与 `PolicyAwareBackend`；`backend_linux.go` 在无 `nft` 时自动降级 `iptables-restore --noflush` / `ip6tables-restore --noflush` 并完整支持 6s 看门狗回滚与自愈，单测 (`domain7_iptables_test.go`) 通过（`4ccf5b2`） |
 | 12 | 动态防护 (`-200`) & L7 `LogWatcher` 文件尾随 | ✅ 真可用 | `protection/engine.go:16-396`, `agent/cmd/lite-agent/main.go:342-417,509-522` |
-| 13 | L7 `journal:sshd` 实时尾随 | ⚠️ 假数据Mock | `agent/internal/protection/logwatch.go:338-345`：`TailFileOnce` 遇 `journal:` 前缀直接返回 `nil, nil`，缺 `journalctl` 消费循环 |
+| 13 | L7 `journal:sshd` 实时尾随 | ✅ 已修复并实测验证 | `agent/internal/protection/logwatch.go` 实现 `tailJournalOnce` 调用 `journalctl --output=json` 并持久化 `JournalCursor` 至 `log_cursor.json`，触发 `ssh_bruteforce` 封禁，单测 (`domain7_journal_test.go`) 通过（`4ccf5b2`） |
 | 14 | 21 项系统探针采集 | ✅ 真可用 | `probe/collector.go:138-433`, `sys_linux.go:16-258`（含 ZFS/Btrfs 去重与容器 `/` 回退） |
-| 15 | `net_static.json` 跨重启账本接入心跳 & NIC 过滤 | 🔌 前后端路径或字段不匹配 | `agent/cmd/lite-agent/main.go:136-158,524-526`, `probe/sys_linux.go:60-61`：`TrafficLedger` 已落盘但 `Collector.Collect()` 仍上报重启归零的 `/proc/net/dev` 原始值，且 `Ledger.Start` 传 `ReadHostNetBytes(nil, nil)` 忽略动态 NIC allow/denylist |
-| 16 | GPU 探针 AMD `rocm-smi` 支持 | ⚠️ 假数据Mock | `agent/internal/probe/collector.go:392-405`：注释写支持 NVIDIA+AMD，实际仅调 `nvidia-smi` |
+| 15 | `net_static.json` 跨重启账本接入心跳 & NIC 过滤 | ✅ 已修复并实测验证 | `probe/collector.go` 注入 `Ledger *TrafficLedger` 与 `NICFilters()`，`agent/cmd/lite-agent/main.go` 接入重启不归零账本并按动态 `NICAllowlist`/`NICDenylist` 采样，单测 (`domain7_probe_test.go`) 验证重启保留累计值（`4ccf5b2`） |
+| 16 | GPU 探针 AMD `rocm-smi` 支持 | ✅ 已修复并实测验证 | `probe/collector.go` 新增 `ParseRocmSMIJSON` 并在 `CollectGPUs` 接入 `rocm-smi --json` 采集，单测 (`domain7_probe_test.go`) 验证通过（`4ccf5b2`） |
 | 17 | 实时诊断 RPC（出站双指标 / REALITY / Ping / Traceroute） | ✅ 真可用 | `diag/outbound.go:58-675`, `reality.go:16-86`, `ping.go:18-211`, `traceroute.go:20-146` |
 | 18 | 非 root `lite-agent` 3 Capabilities 脚本 & 内存护栏 | ✅ 真可用 | `install/scripts.go:54-344`, `runtime/memguard.go:36-116`, `thp_linux.go:11-17`（严禁改 `tcp_fastopen`） |
 
@@ -461,15 +461,17 @@
 
 ## 五、真实编译、自动化测试与 HTTPS 实机探活结果
 
-### 1. 编译与自动化测试门禁（100% 全绿）
-1. **Go 全量单测**（`golang:1.26-bookworm` 只读挂载）：
-   `CGO_ENABLED=0 go test -count=1 -tags with_utls,with_quic,with_gvisor ./...` → **EXIT 0，27/27 测试包全部 `ok`**（含真实内嵌双内核实测 `agent/internal/proxy`、集成测试 `panel/internal/integration`、`panel/internal/ai`、`cmd/lite-ctl`）。
+### 1. 编译与自动化测试门禁（收官全量 100% 全绿）
+1. **Go 全量单测**（`golang:1.26-bookworm`）：
+   `CGO_ENABLED=0 go test -count=1 -tags with_utls,with_quic,with_gvisor ./...` → **EXIT 0，29/29 测试包全部 `ok`**（含真实内嵌双内核实测 `agent/internal/proxy`、防火墙 `iptables-restore`、L7 `journal:sshd`、探针 `TrafficLedger` + `rocm-smi`、`cmd/lite-ctl` TLS、`panel/internal/{nodemgt,cf,ops,billing,notify,sub,ai,auth,tlsutil,integration}`）。
 2. **Go 全量构建**：
    `CGO_ENABLED=0 go build -tags with_utls,with_quic,with_gvisor ./...` → **EXIT 0，零错误零警告**。
 3. **Web 前端验证**：
-   `npm run typecheck` (`tsc --noEmit`) → **OK**；`npm run lint` (`eslint .`) → **OK**；`npm run test` (`vitest run`) → **12/12 PASS**；`vite build` → **OK（128 modules）**。
+   `npm run typecheck` (`tsc --noEmit`) → **OK**；`npm run lint` (`eslint .`) → **OK**；`npm run test` (`vitest run`) → **25/25 PASS（6 个测试文件）**；`vite build` → **OK（130 modules）**。
 4. **CF Pages 验证**：
-   `npm run typecheck` → **OK**；`npm run test` → **7/7 PASS（2 suites）**。
+   `npm run typecheck` → **OK**；`npm run test` → **9/9 PASS（3 suites）**。
+5. **7 大业务域隔离临时库 HTTPS 实机 Playwright E2E + `lite-ctl` 实机调用**：
+   全 7 个业务域均在独立临时 SQLite + 自签 HTTPS `lite-panel` 下完成真实浏览器点击、持久化 `page.reload()` 与 `0` 控制台报错验证；域 7 另实测编译产物 `lite-ctl` 通过 `--ca-cert panel-tls.crt` 与 `--insecure-tls` 直连默认自签 HTTPS 面板成功。
 
 ### 2. 独立临时 SQLite HTTPS 实机启动探活（`https://127.0.0.1:19777`）
 使用隔离临时目录与 `LITE_TLS_ENABLED=true` 自签证书启动编译产物 `lite-panel`（零触碰 `../lite-plus-data` 与本机 `28777` 端口），启动日志零报错，实打 **39 项**核心接口（**零 500、38 项全绿**；唯一 `404` 为探活脚本试探的 `/api/v1/stats/overview`，前端与后端实际路由为 `/api/v1/stats/{config,nodes,domains}`）：

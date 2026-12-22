@@ -12,6 +12,7 @@ import {
 import type { OutboundItem, OutboundProbeNodeResult } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import { ALL_PROTOCOLS } from '../lib/inboundRules';
@@ -519,12 +520,11 @@ export function OutboundsPage() {
                   </label>
                   <label className="space-y-1">
                     <span className="text-[var(--muted-foreground)]">目标端口 (Port)</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
                       max={65535}
                       value={draft.port}
-                      onChange={(e) => setDraft({ ...draft, port: Number(e.target.value) })}
+                      onChange={(v) => setDraft({ ...draft, port: v })}
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                     />
                   </label>
@@ -856,21 +856,19 @@ export function OutboundsPage() {
                   <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-1">
                       <span className="text-[var(--muted-foreground)]">上行 Mbps</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         value={draft.up_mbps}
-                        onChange={(e) => setDraft({ ...draft, up_mbps: Number(e.target.value) })}
+                        onChange={(v) => setDraft({ ...draft, up_mbps: v })}
                         className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                       />
                     </label>
                     <label className="space-y-1">
                       <span className="text-[var(--muted-foreground)]">下行 Mbps</span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
                         value={draft.down_mbps}
-                        onChange={(e) => setDraft({ ...draft, down_mbps: Number(e.target.value) })}
+                        onChange={(v) => setDraft({ ...draft, down_mbps: v })}
                         className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                       />
                     </label>

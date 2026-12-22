@@ -16,6 +16,7 @@ import {
 import type { ProxyUserItem, UserExtraLinkItem, UserGrantRef } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Switch } from '../components/ui/Switch';
 import { copyText, formatBytes, formatDateShort, formatDateTime } from '../lib/format';
 
@@ -969,14 +970,11 @@ export function UsersPage() {
                   <span className="text-[var(--muted-foreground)]">
                     每月流量重置日（1~31，0 为不重置）
                   </span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={0}
                     max={31}
                     value={draft.traffic_reset_day}
-                    onChange={(e) =>
-                      setDraft({ ...draft, traffic_reset_day: Number(e.target.value) })
-                    }
+                    onChange={(v) => setDraft({ ...draft, traffic_reset_day: v })}
                     className="w-full px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] tabular-nums text-sm text-[var(--foreground)]"
                   />
                 </label>
@@ -1054,11 +1052,10 @@ export function UsersPage() {
               </label>
               <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">同时在线 IP 上限（0 不限）</span>
-                <input
-                  type="number"
+                <NumberInput
                   min={0}
                   value={draft.device_limit}
-                  onChange={(e) => setDraft({ ...draft, device_limit: Number(e.target.value) })}
+                  onChange={(v) => setDraft({ ...draft, device_limit: v })}
                   className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                 />
               </label>

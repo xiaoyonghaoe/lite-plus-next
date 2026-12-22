@@ -16,6 +16,7 @@ import {
 import type { GeoDataSourceConfig, RouteHitTestResult, RouteItem, RouteSourceRef } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import { copyText } from '../lib/format';
@@ -647,15 +648,14 @@ export function RoutesPage() {
                 </label>
                 <label className="space-y-1">
                   <span className="text-[var(--muted-foreground)]">定时检查周期（小时，0=仅手动）</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={0}
                     max={720}
                     value={effectiveGeo.refresh_interval_hours}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       setGeoDraft({
                         ...effectiveGeo,
-                        refresh_interval_hours: Number(e.target.value),
+                        refresh_interval_hours: v,
                       })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
@@ -929,10 +929,11 @@ export function RoutesPage() {
             <div className="grid grid-cols-2 gap-2">
               <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">目标端口</span>
-                <input
-                  type="number"
+                <NumberInput
+                  min={1}
+                  max={65535}
                   value={testPort}
-                  onChange={(e) => setTestPort(Number(e.target.value))}
+                  onChange={(v) => setTestPort(v)}
                   className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-mono tabular-nums"
                 />
               </label>
@@ -1072,10 +1073,10 @@ export function RoutesPage() {
           </label>
           <label className="space-y-1">
             <span className="text-[var(--muted-foreground)]">优先级（越小越先）</span>
-            <input
-              type="number"
+            <NumberInput
+              min={0}
               value={draft.priority}
-              onChange={(e) => setDraft({ ...draft, priority: Number(e.target.value) })}
+              onChange={(v) => setDraft({ ...draft, priority: v })}
               className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>

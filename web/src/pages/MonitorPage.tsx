@@ -11,6 +11,7 @@ import {
 import type { MonitorTargetItem } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import { searchZstaticTargets } from '../lib/zstaticcdn';
@@ -756,11 +757,10 @@ export function MonitorPage() {
           </label>
           <label className="space-y-1">
             <span className="text-[var(--muted-foreground)]">探测间隔 (秒)</span>
-            <input
-              type="number"
+            <NumberInput
               min={15}
               value={draft.interval_sec}
-              onChange={(e) => setDraft({ ...draft, interval_sec: Number(e.target.value) })}
+              onChange={(v) => setDraft({ ...draft, interval_sec: v })}
               className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>

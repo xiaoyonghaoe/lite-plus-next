@@ -12,6 +12,7 @@ import {
 import type { ServerItem } from '../api/types';
 import { EmptyState, FeedbackBanner, KpiCard, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import {
@@ -645,12 +646,11 @@ export function ServersPage() {
                 </label>
                 <label className="sm:col-span-3 space-y-1">
                   <span className="text-[var(--muted-foreground)]">SSH 端口（手动登记）</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
                     max={65535}
                     value={draft.ssh_port}
-                    onChange={(e) => setDraft({ ...draft, ssh_port: Number(e.target.value) })}
+                    onChange={(v) => setDraft({ ...draft, ssh_port: v })}
                     className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono tabular-nums text-[var(--foreground)]"
                   />
                 </label>
@@ -803,12 +803,11 @@ export function ServersPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="space-y-1">
                   <span className="text-[var(--muted-foreground)]">每月重置日（1~31，0=不重置）</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={0}
                     max={31}
                     value={draft.traffic_reset_day}
-                    onChange={(e) => setDraft({ ...draft, traffic_reset_day: Number(e.target.value) })}
+                    onChange={(v) => setDraft({ ...draft, traffic_reset_day: v })}
                     className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                   />
                 </label>

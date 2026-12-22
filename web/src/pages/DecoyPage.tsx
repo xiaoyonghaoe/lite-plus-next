@@ -16,6 +16,7 @@ import {
 import type { CertItem, DecoySiteItem } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import { formatDateShort } from '../lib/format';
@@ -789,11 +790,10 @@ export function DecoyPage() {
           </label>
           <label className="space-y-1">
             <span className="text-[var(--muted-foreground)]">独立并发连接上限</span>
-            <input
-              type="number"
+            <NumberInput
               min={16}
               value={decoyDraft.max_conns}
-              onChange={(e) => setDecoyDraft({ ...decoyDraft, max_conns: Number(e.target.value) })}
+              onChange={(v) => setDecoyDraft({ ...decoyDraft, max_conns: v })}
               className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
             />
           </label>

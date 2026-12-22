@@ -452,7 +452,7 @@ export function AppShell({ me, children }: AppShellProps) {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-[1380px] w-full mx-auto space-y-5">
+        <main className="flex-1 px-4 py-4 sm:px-5 sm:py-5 lg:px-6 lg:py-6 w-full space-y-5">
           {children}
         </main>
       </div>

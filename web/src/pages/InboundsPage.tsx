@@ -27,6 +27,7 @@ import type {
 } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import { copyText, formatDateTime } from '../lib/format';
@@ -1643,11 +1644,10 @@ export function InboundsPage() {
                 </label>
                 <label className="sm:col-span-2 space-y-1">
                   <span className="text-[var(--muted-foreground)]">订阅排序（越小越靠前）</span>
-                  <input
-                    type="number"
+                  <NumberInput
                     min={0}
                     value={draft.sort_index}
-                    onChange={(e) => setDraft({ ...draft, sort_index: Number(e.target.value) })}
+                    onChange={(v) => setDraft({ ...draft, sort_index: v })}
                     className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                   />
                 </label>
@@ -1687,12 +1687,11 @@ export function InboundsPage() {
                 <div className="sm:col-span-2 space-y-1">
                   <span className="text-[var(--muted-foreground)]">监听端口</span>
                   <div className="flex gap-1.5">
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
                       max={65535}
                       value={draft.port}
-                      onChange={(e) => setDraft({ ...draft, port: Number(e.target.value) })}
+                      onChange={(v) => setDraft({ ...draft, port: v })}
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                     />
                     <button
@@ -2008,12 +2007,11 @@ export function InboundsPage() {
                   </label>
                   <label className="sm:col-span-1 space-y-1">
                     <span className="text-[var(--muted-foreground)]">公开端口（0=同监听）</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
                       max={65535}
                       value={draft.public_port}
-                      onChange={(e) => setDraft({ ...draft, public_port: Number(e.target.value) })}
+                      onChange={(v) => setDraft({ ...draft, public_port: v })}
                       placeholder="留空同监听端口"
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                     />
@@ -2240,14 +2238,13 @@ export function InboundsPage() {
                         独立于防火墙联动生效；默认 50，填 0 不限制（不拦 UDP）；白名单落地模式自动置 0 防误伤中转。
                       </div>
                     </div>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
                       value={draft.max_conns_per_ip}
-                      onChange={(e) =>
+                      onChange={(v) =>
                         setDraft({
                           ...draft,
-                          max_conns_per_ip: Math.max(0, Number(e.target.value)),
+                          max_conns_per_ip: Math.max(0, v),
                         })
                       }
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] tabular-nums"
@@ -2353,24 +2350,22 @@ export function InboundsPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="space-y-1">
                     <span className="text-[var(--muted-foreground)]">上行带宽上限 (up_mbps，0=不限)</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
                       value={draft.up_mbps}
-                      onChange={(e) =>
-                        setDraft({ ...draft, up_mbps: Math.max(0, Number(e.target.value)) })
+                      onChange={(v) =>
+                        setDraft({ ...draft, up_mbps: Math.max(0, v) })
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                     />
                   </label>
                   <label className="space-y-1">
                     <span className="text-[var(--muted-foreground)]">下行带宽上限 (down_mbps，0=不限)</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
                       value={draft.down_mbps}
-                      onChange={(e) =>
-                        setDraft({ ...draft, down_mbps: Math.max(0, Number(e.target.value)) })
+                      onChange={(v) =>
+                        setDraft({ ...draft, down_mbps: Math.max(0, v) })
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                     />

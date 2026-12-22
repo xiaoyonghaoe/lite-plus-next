@@ -31,6 +31,7 @@ import type {
 } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
+import { NumberInput } from '../components/ui/NumberInput';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import { formatDateTime, generateUuidV4 } from '../lib/format';
@@ -1037,15 +1038,14 @@ export function FirewallPage() {
                         </td>
                         <td className="py-3 px-4">
                           <div className="inline-flex items-center gap-1.5">
-                            <input
-                              type="number"
+                            <NumberInput
                               min={1}
                               max={65535}
                               value={portVal}
-                              onChange={(e) =>
+                              onChange={(v) =>
                                 setSshPortEdits((prev) => ({
                                   ...prev,
-                                  [srv.uuid]: Number(e.target.value),
+                                  [srv.uuid]: v,
                                 }))
                               }
                               className="w-20 px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
@@ -1339,13 +1339,12 @@ export function FirewallPage() {
                         </label>
                         <label className="space-y-0.5">
                           <span className="text-[10px] text-[var(--muted-foreground)]">目标端口</span>
-                          <input
-                            type="number"
+                          <NumberInput
                             min={1}
                             max={65535}
                             value={newPolicyDraft.port}
-                            onChange={(e) =>
-                              setNewPolicyDraft((p) => ({ ...p, port: Number(e.target.value) }))
+                            onChange={(v) =>
+                              setNewPolicyDraft((p) => ({ ...p, port: v }))
                             }
                             placeholder="端口"
                             className="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
@@ -1353,12 +1352,11 @@ export function FirewallPage() {
                         </label>
                         <label className="space-y-0.5">
                           <span className="text-[10px] text-[var(--muted-foreground)]">SYN 限速 (/s)</span>
-                          <input
-                            type="number"
+                          <NumberInput
                             min={0}
                             value={newPolicyDraft.syn_rate}
-                            onChange={(e) =>
-                              setNewPolicyDraft((p) => ({ ...p, syn_rate: Number(e.target.value) }))
+                            onChange={(v) =>
+                              setNewPolicyDraft((p) => ({ ...p, syn_rate: v }))
                             }
                             placeholder="syn_rate"
                             className="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
@@ -1366,12 +1364,11 @@ export function FirewallPage() {
                         </label>
                         <label className="space-y-0.5">
                           <span className="text-[10px] text-[var(--muted-foreground)]">单 IP 并发上限</span>
-                          <input
-                            type="number"
+                          <NumberInput
                             min={0}
                             value={newPolicyDraft.conn_limit}
-                            onChange={(e) =>
-                              setNewPolicyDraft((p) => ({ ...p, conn_limit: Number(e.target.value) }))
+                            onChange={(v) =>
+                              setNewPolicyDraft((p) => ({ ...p, conn_limit: v }))
                             }
                             placeholder="conn_limit"
                             className="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
@@ -1379,13 +1376,13 @@ export function FirewallPage() {
                         </label>
                         <label className="space-y-0.5">
                           <span className="text-[10px] text-[var(--muted-foreground)]">封禁时长 (秒, -1永久)</span>
-                          <input
-                            type="number"
+                          <NumberInput
+                            min={0}
                             value={newPolicyDraft.ban_duration_sec}
-                            onChange={(e) =>
+                            onChange={(v) =>
                               setNewPolicyDraft((p) => ({
                                 ...p,
-                                ban_duration_sec: Number(e.target.value),
+                                ban_duration_sec: v,
                               }))
                             }
                             placeholder="600"
@@ -1431,14 +1428,13 @@ export function FirewallPage() {
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[var(--card-border)]">
                           <label className="space-y-0.5">
                             <span className="text-[10px] text-[var(--muted-foreground)]">L7 请求阈值</span>
-                            <input
-                              type="number"
+                            <NumberInput
                               min={0}
                               value={newPolicyDraft.request_threshold}
-                              onChange={(e) =>
+                              onChange={(v) =>
                                 setNewPolicyDraft((p) => ({
                                   ...p,
-                                  request_threshold: Number(e.target.value),
+                                  request_threshold: v,
                                 }))
                               }
                               className="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
@@ -1446,14 +1442,13 @@ export function FirewallPage() {
                           </label>
                           <label className="space-y-0.5">
                             <span className="text-[10px] text-[var(--muted-foreground)]">统计窗口 (秒)</span>
-                            <input
-                              type="number"
+                            <NumberInput
                               min={1}
                               value={newPolicyDraft.request_window_sec}
-                              onChange={(e) =>
+                              onChange={(v) =>
                                 setNewPolicyDraft((p) => ({
                                   ...p,
-                                  request_window_sec: Number(e.target.value),
+                                  request_window_sec: v,
                                 }))
                               }
                               className="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
@@ -1964,12 +1959,11 @@ export function FirewallPage() {
             </label>
             <label className="space-y-1">
               <span className="text-[var(--muted-foreground)]">优先级 (2..9999)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={2}
                 max={9999}
                 value={ruleDraft.priority}
-                onChange={(e) => setRuleDraft({ ...ruleDraft, priority: Number(e.target.value) })}
+                onChange={(v) => setRuleDraft({ ...ruleDraft, priority: v })}
                 className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
               />
             </label>

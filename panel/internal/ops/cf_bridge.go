@@ -182,9 +182,11 @@ type SanitizedRouteItem struct {
 
 // SanitizedProbeMeta is written to PUBLIC_KV under "probe:meta" (aligned with cf-pages/functions/types.ts ProbeMetaKV).
 type SanitizedProbeMeta struct {
-	SiteTitle string                   `json:"site_title"`
-	UpdatedAt string                   `json:"updated_at"`
-	Nodes     []SanitizedProbeMetaNode `json:"nodes"`
+	SiteTitle     string                   `json:"site_title"`
+	Theme         string                   `json:"theme,omitempty"`
+	ThemeSettings map[string]any           `json:"theme_settings,omitempty"`
+	UpdatedAt     string                   `json:"updated_at"`
+	Nodes         []SanitizedProbeMetaNode `json:"nodes"`
 }
 
 type SanitizedProbeMetaNode struct {
@@ -263,7 +265,14 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 	}
 
 	live := &SanitizedProbeLive{UpdatedAt: nowStr, Nodes: make([]SanitizedProbeLiveNode, 0)}
-	meta := &SanitizedProbeMeta{SiteTitle: siteTitle, UpdatedAt: nowStr, Nodes: make([]SanitizedProbeMetaNode, 0)}
+	activeTheme := s.GetActiveProbeTheme(ctx)
+	meta := &SanitizedProbeMeta{
+		SiteTitle:     siteTitle,
+		Theme:         activeTheme,
+		ThemeSettings: s.GetProbeThemeSettings(ctx, activeTheme),
+		UpdatedAt:     nowStr,
+		Nodes:         make([]SanitizedProbeMetaNode, 0),
+	}
 	hist := &SanitizedProbeHistory{
 		UpdatedAt: nowStr,
 		Aggregate: make([]SanitizedAggregateHistoryPoint, 0),

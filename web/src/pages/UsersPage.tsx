@@ -41,6 +41,7 @@ import {
   TableRow,
 } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import { DatePicker } from '@/components/ui/date-picker';
 import { EmptyState, FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
 import { Input, Label } from '@/components/ui/input';
@@ -434,9 +435,11 @@ export function UsersPage() {
 
   const handleRotateSubToken = async (u: ProxyUserItem) => {
     if (
-      !window.confirm(
-        `确认为用户「${u.username}」轮换订阅 Token？旧订阅链接将立即失效并从 CF KV 移除（仅管理员后台可执行）。`,
-      )
+      !(await confirmAction({
+        title: '轮换订阅 Token',
+        description: `确认为用户「${u.username}」轮换订阅 Token？旧订阅链接将立即失效并从 CF KV 移除（仅管理员后台可执行）。`,
+        confirmText: '确认轮换',
+      }))
     ) {
       return;
     }
@@ -462,9 +465,11 @@ export function UsersPage() {
   const handleModalRotateCreds = async () => {
     if (!draft.id) return;
     if (
-      !window.confirm(
-        `确认为用户「${draft.username}」轮换全部授权入站的独立密钥？所有设备需刷新订阅重新连接。`,
-      )
+      !(await confirmAction({
+        title: '轮换全部入站密钥',
+        description: `确认为用户「${draft.username}」轮换全部授权入站的独立密钥？所有设备需刷新订阅重新连接。`,
+        confirmText: '确认轮换',
+      }))
     ) {
       return;
     }
@@ -481,9 +486,11 @@ export function UsersPage() {
   const handleModalRotateSub = async () => {
     if (!draft.id) return;
     if (
-      !window.confirm(
-        `确认为用户「${draft.username}」重置 32 位订阅 Token？旧订阅链接将立即失效并从 CF KV 移除。`,
-      )
+      !(await confirmAction({
+        title: '重置订阅 Token',
+        description: `确认为用户「${draft.username}」重置 32 位订阅 Token？旧订阅链接将立即失效并从 CF KV 移除。`,
+        confirmText: '确认重置',
+      }))
     ) {
       return;
     }
@@ -515,7 +522,13 @@ export function UsersPage() {
       setModalSuccess('本期已用流量已归零');
       return;
     }
-    if (!window.confirm(`确认清零用户「${draft.username}」的本期已用流量？`)) {
+    if (
+      !(await confirmAction({
+        title: '清零本期已用流量',
+        description: `确认清零用户「${draft.username}」的本期已用流量？`,
+        confirmText: '确认清零',
+      }))
+    ) {
       return;
     }
     setModalError(null);
@@ -799,12 +812,17 @@ export function UsersPage() {
                           size="icon"
                           className="text-destructive hover:text-destructive hover:bg-destructive/10"
                           onClick={() => {
-                            if (window.confirm(`确认删除用户「${u.username}」？`)) {
+                            void confirmAction({
+                              title: '删除用户',
+                              description: `确认删除用户「${u.username}」？`,
+                              confirmText: '删除',
+                            }).then((ok) => {
+                              if (!ok) return;
                               deleteMutation.mutate(u.id, {
                                 onSuccess: () => setNotice(`用户「${u.username}」已删除`),
                                 onError: (err) => setErrorState(err),
                               });
-                            }
+                            });
                           }}
                           title="删除用户"
                           aria-label={`删除用户 ${u.username}`}

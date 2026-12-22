@@ -10,6 +10,7 @@ import {
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   Table,
@@ -1030,8 +1031,10 @@ export function BillingPage() {
               </div>
             </div>
 
-            <div className="overflow-x-auto max-h-[420px] overflow-y-auto scrollbar-thin">
-              <table className="w-full caption-bottom text-xs text-left border-collapse min-w-[660px]">
+            <Table
+              containerClassName="max-h-[420px] overflow-y-auto scrollbar-thin"
+              className="text-left border-collapse min-w-[660px]"
+            >
                 <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="px-3.5">消费日期</TableHead>
@@ -1100,16 +1103,17 @@ export function BillingPage() {
                                 variant="ghost"
                                 size="xs"
                                 onClick={() => {
-                                  if (
-                                    window.confirm(
-                                      '确认直接删除该条实付流水？（删除后汇总即时重算）',
-                                    )
-                                  ) {
+                                  void confirmAction({
+                                    title: '删除消费记录',
+                                    description: '确认直接删除该条实付流水？（删除后汇总即时重算）',
+                                    confirmText: '删除',
+                                  }).then((ok) => {
+                                    if (!ok) return;
                                     deleteMutation.mutate(r.id, {
                                       onSuccess: () => setNotice('消费记录已删除'),
                                       onError: (err) => setErrorState(err),
                                     });
-                                  }
+                                  });
                                 }}
                                 className="text-destructive hover:text-destructive hover:bg-destructive/10"
                                 title="退款或误录时直接删除该记账"
@@ -1124,8 +1128,7 @@ export function BillingPage() {
                     })
                   )}
                 </TableBody>
-              </table>
-            </div>
+            </Table>
 
             <div className="px-4 py-2.5 border-t border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-muted-foreground">

@@ -27,6 +27,7 @@ import {
 import type { CertItem, DecoySiteItem } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   CardContent,
@@ -433,12 +434,17 @@ export function DecoyPage() {
                               size="icon"
                               className="text-destructive hover:text-destructive hover:bg-destructive/10"
                               onClick={() => {
-                                if (window.confirm(`确认删除伪装站「${d.domain}」？`)) {
+                                void confirmAction({
+                                  title: '删除伪装站',
+                                  description: `确认删除伪装站「${d.domain}」？`,
+                                  confirmText: '删除',
+                                }).then((ok) => {
+                                  if (!ok) return;
                                   deleteDecoyMutation.mutate(d.id, {
                                     onSuccess: () => setNotice(`伪装站「${d.domain}」已删除`),
                                     onError: (err) => setErrorState(err),
                                   });
-                                }
+                                });
                               }}
                               title="删除伪装站"
                               aria-label={`删除伪装站 ${d.domain}`}

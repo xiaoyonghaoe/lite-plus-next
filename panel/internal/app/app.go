@@ -125,9 +125,15 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	billingSvc := billing.NewService(store.DB, notifySvc, opts.BillingOptions...)
 
 	// Share CF KV client between cf/sub and ops when a custom CFAPI or OpsKVClient is provided.
-	opsOpts := make([]ops.Option, 0, len(opts.OpsOptions)+3)
+	opsOpts := make([]ops.Option, 0, len(opts.OpsOptions)+5)
 	if cfg.DBPath != "" {
 		opsOpts = append(opsOpts, ops.WithDBPath(cfg.DBPath))
+	}
+	if cfg.DataDir != "" {
+		opsOpts = append(opsOpts, ops.WithDataDir(cfg.DataDir))
+	}
+	if cfg.StaticWebDir != "" {
+		opsOpts = append(opsOpts, ops.WithStaticWebDir(cfg.StaticWebDir))
 	}
 	if panelURL != "" {
 		opsOpts = append(opsOpts, ops.WithPanelURL(panelURL))

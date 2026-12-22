@@ -14,6 +14,7 @@ import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import { Input, Label } from '@/components/ui/input';
 import { AppSelect, type SelectOption } from '@/components/ui/select';
 import { SegmentedTabs } from '@/components/ui/tabs';
@@ -671,12 +672,17 @@ export function MonitorPage() {
                     variant="ghost"
                     size="icon"
                     onClick={() => {
-                      if (window.confirm(`确认移除监控目标「${t.name}」？`)) {
+                      void confirmAction({
+                        title: '移除监控目标',
+                        description: `确认移除监控目标「${t.name}」？`,
+                        confirmText: '移除',
+                      }).then((ok) => {
+                        if (!ok) return;
                         deleteMutation.mutate(t.id, {
                           onSuccess: () => setNotice(`监控目标「${t.name}」已移除`),
                           onError: (err) => setErrorState(err),
                         });
-                      }
+                      });
                     }}
                     title={`删除目标 ${t.name}`}
                     className="h-6 w-6 text-muted-foreground hover:text-[var(--error)] hover:bg-destructive/10"

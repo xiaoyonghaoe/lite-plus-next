@@ -42,6 +42,7 @@ import type {
 } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   Card,
@@ -1880,16 +1881,17 @@ export function FirewallPage() {
                               className="text-destructive hover:text-destructive hover:bg-destructive/10"
                               disabled={deleteGroupMutation.isPending}
                               onClick={() => {
-                                if (
-                                  window.confirm(
-                                    `确认删除联动组「${g.name}」？（将清空所有成员节点的共享封禁）`,
-                                  )
-                                ) {
+                                void confirmAction({
+                                  title: '删除联动组',
+                                  description: `确认删除联动组「${g.name}」？（将清空所有成员节点的共享封禁）`,
+                                  confirmText: '删除',
+                                }).then((ok) => {
+                                  if (!ok) return;
                                   deleteGroupMutation.mutate(g.id, {
                                     onSuccess: () => setNotice(`联动组「${g.name}」已删除`),
                                     onError: (err) => setErrorState(err),
                                   });
-                                }
+                                });
                               }}
                               title="删除联动组"
                               aria-label={`删除联动组 ${g.name}`}

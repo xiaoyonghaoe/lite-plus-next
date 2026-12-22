@@ -603,63 +603,66 @@ export function StatsPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border overflow-x-auto scrollbar-thin">
-            <table className="w-full text-xs text-left border-separate border-spacing-0 tabular-nums">
-              <thead>
-                <tr className="text-muted-foreground">
-                  <th className="sticky left-0 z-20 bg-muted py-2.5 px-3 text-center border-b border-border w-12 font-medium">
+          <div className="rounded-xl border border-border overflow-hidden">
+            <Table
+              containerClassName="scrollbar-thin"
+              className="text-left border-separate border-spacing-0 tabular-nums"
+            >
+              <TableHeader className="[&_tr]:border-0">
+                <TableRow className="border-0 hover:bg-transparent text-muted-foreground">
+                  <TableHead className="sticky left-0 z-20 bg-muted h-auto py-2.5 px-3 text-center border-b border-border w-12 font-medium">
                     排名
-                  </th>
-                  <th className="sticky left-12 z-20 bg-muted py-2.5 px-3 text-left border-b border-r border-border min-w-[165px] font-medium">
+                  </TableHead>
+                  <TableHead className="sticky left-12 z-20 bg-muted h-auto py-2.5 px-3 text-left border-b border-r border-border min-w-[165px] font-medium">
                     主域名
-                  </th>
+                  </TableHead>
                   {buckets.map((b, idx) => (
-                    <th
+                    <TableHead
                       key={b.bucket_start ?? `${b.label}-${idx}`}
-                      className="bg-muted py-2.5 px-3 text-right border-b border-border min-w-[78px] font-medium"
+                      className="bg-muted h-auto py-2.5 px-3 text-right border-b border-border min-w-[78px] font-medium"
                     >
                       {b.label}
-                    </th>
+                    </TableHead>
                   ))}
-                  <th className="sticky right-[172px] z-20 bg-muted py-2.5 px-3 text-right border-b border-l border-border min-w-[82px] font-medium">
+                  <TableHead className="sticky right-[172px] z-20 bg-muted h-auto py-2.5 px-3 text-right border-b border-l border-border min-w-[82px] font-medium">
                     上传
-                  </th>
-                  <th className="sticky right-[86px] z-20 bg-muted py-2.5 px-3 text-right border-b border-border min-w-[86px] font-medium">
+                  </TableHead>
+                  <TableHead className="sticky right-[86px] z-20 bg-muted h-auto py-2.5 px-3 text-right border-b border-border min-w-[86px] font-medium">
                     下载
-                  </th>
-                  <th className="sticky right-0 z-20 bg-muted py-2.5 px-3 text-right border-b border-border min-w-[86px] font-medium">
+                  </TableHead>
+                  <TableHead className="sticky right-0 z-20 bg-muted h-auto py-2.5 px-3 text-right border-b border-border min-w-[86px] font-medium">
                     总流量 ↓
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody className="[&_tr:last-child]:border-0">
                 {topDomains.length === 0 ? (
-                  <tr>
-                    <td
+                  <TableRow className="border-0 hover:bg-transparent">
+                    <TableCell
                       colSpan={buckets.length + 5}
                       className="py-10 text-center text-muted-foreground"
                     >
                       {statsEnabled
                         ? '当前筛选条件下暂无域名流量数据'
                         : '统计已关闭，开启右上角开关后自动采集'}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ) : (
                   topDomains.slice(0, 20).map((row, rowIdx) => (
-                    <tr key={row.root_domain}>
-                      <td className="sticky left-0 z-10 bg-card py-2 px-3 text-center text-muted-foreground border-b border-border">
+                    <TableRow key={row.root_domain} className="border-0 hover:bg-transparent">
+                      <TableCell className="sticky left-0 z-10 bg-card py-2 px-3 text-center text-muted-foreground border-b border-border">
                         {String(row.rank || rowIdx + 1).padStart(2, '0')}
-                      </td>
-                      <td className="sticky left-12 z-10 bg-card py-2 px-3 font-mono font-semibold border-b border-r border-border whitespace-nowrap">
+                      </TableCell>
+                      <TableCell className="sticky left-12 z-10 bg-card py-2 px-3 font-mono font-semibold border-b border-r border-border whitespace-nowrap">
                         {row.root_domain}
-                      </td>
+                      </TableCell>
                       {row.bucket_bytes.map((val, idx) => {
                         const heatBg =
                           val > 0 && maxHeatCell > 0
                             ? `rgba(37,99,235,${(0.08 + (val / maxHeatCell) * 0.52).toFixed(2)})`
                             : 'transparent';
                         return (
-                          <td
+                          <TableCell
                             key={idx}
                             title={val > 0 ? formatBytes(val) : '0 B'}
                             style={{ background: heatBg }}
@@ -668,23 +671,23 @@ export function StatsPage() {
                             }`}
                           >
                             {val > 0 ? formatBytes(val) : '—'}
-                          </td>
+                          </TableCell>
                         );
                       })}
-                      <td className="sticky right-[172px] z-10 bg-card py-2 px-3 text-right border-b border-l border-border whitespace-nowrap">
+                      <TableCell className="sticky right-[172px] z-10 bg-card py-2 px-3 text-right border-b border-l border-border whitespace-nowrap">
                         {formatBytes(row.upload_bytes)}
-                      </td>
-                      <td className="sticky right-[86px] z-10 bg-card py-2 px-3 text-right border-b border-border whitespace-nowrap">
+                      </TableCell>
+                      <TableCell className="sticky right-[86px] z-10 bg-card py-2 px-3 text-right border-b border-border whitespace-nowrap">
                         {formatBytes(row.download_bytes)}
-                      </td>
-                      <td className="sticky right-0 z-10 bg-card py-2 px-3 text-right font-bold border-b border-border whitespace-nowrap">
+                      </TableCell>
+                      <TableCell className="sticky right-0 z-10 bg-card py-2 px-3 text-right font-bold border-b border-border whitespace-nowrap">
                         {formatBytes(row.total_bytes)}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))
                 )}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">

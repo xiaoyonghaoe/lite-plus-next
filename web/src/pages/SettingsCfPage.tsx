@@ -14,6 +14,7 @@ import {
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   Table,
@@ -407,12 +408,17 @@ export function SettingsCfPage() {
                         variant="ghost"
                         size="xs"
                         onClick={() => {
-                          if (window.confirm(`确认删除凭证「${c.name}」？`)) {
+                          void confirmAction({
+                            title: '删除 CF 凭证',
+                            description: `确认删除凭证「${c.name}」？`,
+                            confirmText: '删除',
+                          }).then((ok) => {
+                            if (!ok) return;
                             deleteCredMutation.mutate(c.id, {
                               onSuccess: () => setNotice(`凭证「${c.name}」已删除`),
                               onError: (err) => setErrorState(err),
                             });
-                          }
+                          });
                         }}
                         className="text-destructive hover:text-destructive hover:bg-destructive/10"
                       >

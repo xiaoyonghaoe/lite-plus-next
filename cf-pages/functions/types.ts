@@ -38,6 +38,9 @@ export interface EdgeEnv {
   PUBLIC_KV: KVNamespace;
   SSH_SECRET_KV: KVNamespace;
   SUB_PATH?: string;
+  ASSETS?: {
+    fetch: (input: Request | string) => Promise<Response>;
+  };
 }
 
 export interface SubNodePreview {
@@ -130,11 +133,15 @@ export interface ProbeHistoryKV {
 export interface ProbeMetaKV {
   site_title: string;
   site_description?: string;
+  theme?: string;
+  theme_settings?: Record<string, unknown>;
   allow_public_billing?: boolean;
   updated_at: string;
   nodes: Array<{
     uuid: string;
     name: string;
+    tags?: string;
+    public_remark?: string;
     region: string;
     os: string;
     arch: string;

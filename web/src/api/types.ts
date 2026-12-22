@@ -722,3 +722,41 @@ export interface DashboardSummary {
   today_hourly: Array<{ hour: string; up_gib: number; down_gib: number }>;
   daily_billed_30d: Array<{ date: string; gib: number }>;
 }
+
+export type KomariI18nText = string | Record<string, string>;
+
+export interface KomariThemeConfigRow {
+  key?: string;
+  type: 'title' | 'string' | 'input' | 'number' | 'select' | 'switch' | string;
+  name?: KomariI18nText;
+  help?: KomariI18nText;
+  options?: string;
+  default?: unknown;
+}
+
+export interface KomariThemeConfigSpec {
+  type: string;
+  icon?: string;
+  name?: KomariI18nText;
+  data?: KomariThemeConfigRow[];
+}
+
+export interface InstalledProbeTheme {
+  short: string;
+  name: string;
+  description: string;
+  version: string;
+  author: string;
+  url?: string;
+  preview_url?: string;
+  builtin: boolean;
+  active: boolean;
+  configuration?: KomariThemeConfigSpec;
+  settings: Record<string, unknown>;
+}
+
+export interface ProbeThemesListResponse {
+  active_theme: string;
+  probe_url: string;
+  themes: InstalledProbeTheme[];
+}

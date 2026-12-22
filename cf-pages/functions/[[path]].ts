@@ -22,26 +22,40 @@ export async function handleEdgeRoute(request: Request, env: EdgeEnv): Promise<R
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
 
-  // 1. Root Public Probe (`/`) — strictly read-only, ZERO SSH controls or admin UUID
-  if (path === '/') {
-    const metaRaw = await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta);
-    let siteTitle = 'Lite-Plus Next';
-    if (metaRaw) {
+  // 1. Root Public Probe (`/`) or Komari theme SPA `/instance/<uuid>` — strictly read-only, ZERO SSH controls or admin UUID
+  if (path === '/' || path.startsWith('/instance/')) {
+    // If a Komari theme dist/ was bundled into CF Pages static assets, serve its index.html directly.
+    if (env.ASSETS) {
       try {
-        const meta = JSON.parse(metaRaw) as Partial<ProbeMetaKV>;
-        if (meta.site_title) siteTitle = meta.site_title;
+        const assetUrl = new URL('/index.html', url.origin);
+        const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: 'GET' }));
+        if (assetRes.ok) {
+          return assetRes;
+        }
       } catch {
-        // Ignore malformed meta JSON and fall back to default title
+        // Fall back to built-in probeHtml renderer
       }
     }
-    const html = renderProbePageHtml({ mode: 'public', siteTitle });
-    return new Response(html, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-      },
-    });
+    if (path === '/') {
+      const metaRaw = await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta);
+      let siteTitle = 'Lite-Plus Next';
+      if (metaRaw) {
+        try {
+          const meta = JSON.parse(metaRaw) as Partial<ProbeMetaKV>;
+          if (meta.site_title) siteTitle = meta.site_title;
+        } catch {
+          // Ignore malformed meta JSON and fall back to default title
+        }
+      }
+      const html = renderProbePageHtml({ mode: 'public', siteTitle });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
   }
 
   const segments = path.slice(1).split('/');
@@ -108,6 +122,18 @@ export async function handleEdgeRoute(request: Request, env: EdgeEnv): Promise<R
           'X-Robots-Tag': 'noindex, nofollow',
         },
       });
+    }
+  }
+
+  // 4. Static assets belonging to an uploaded Komari theme (e.g. /_next/*, /assets/*)
+  if (env.ASSETS && (path.startsWith('/_next/') || path.startsWith('/assets/') || path.startsWith('/themes/'))) {
+    try {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.ok) {
+        return assetRes;
+      }
+    } catch {
+      // fall through to 404
     }
   }
 

@@ -12,6 +12,7 @@ import {
 } from '../api/endpoints';
 import type { OutboundItem, OutboundProbeNodeResult } from '../api/types';
 import { Button } from '@/components/ui/button';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   Table,
@@ -411,12 +412,17 @@ export function OutboundsPage() {
                           variant="ghost"
                           size="icon"
                           onClick={() => {
-                            if (window.confirm(`确认删除出站「${o.tag}」？`)) {
+                            void confirmAction({
+                              title: '删除出站',
+                              description: `确认删除出站「${o.tag}」？`,
+                              confirmText: '删除',
+                            }).then((ok) => {
+                              if (!ok) return;
                               deleteMutation.mutate(o.id, {
                                 onSuccess: () => setNotice(`出站「${o.tag}」已删除`),
                                 onError: (err) => setErrorState(err),
                               });
-                            }
+                            });
                           }}
                           title="删除出站"
                           aria-label={`删除出站 ${o.tag}`}

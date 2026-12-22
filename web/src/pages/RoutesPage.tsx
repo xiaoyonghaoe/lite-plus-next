@@ -26,6 +26,7 @@ import {
 } from '../api/endpoints';
 import type { GeoDataSourceConfig, RouteHitTestResult, RouteItem, RouteSourceRef } from '../api/types';
 import { Button } from '@/components/ui/button';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   Table,
@@ -650,12 +651,17 @@ export function RoutesPage() {
                             variant="ghost"
                             size="icon"
                             onClick={() => {
-                              if (window.confirm(`确认删除路由规则「${r.name}」？`)) {
+                              void confirmAction({
+                                title: '删除路由规则',
+                                description: `确认删除路由规则「${r.name}」？`,
+                                confirmText: '删除',
+                              }).then((ok) => {
+                                if (!ok) return;
                                 deleteRouteMutation.mutate(r.id, {
                                   onSuccess: () => setNotice(`路由规则「${r.name}」已删除`),
                                   onError: (err) => setErrorState(err),
                                 });
-                              }
+                              });
                             }}
                             title="删除路由规则"
                             aria-label={`删除路由规则 ${r.name}`}

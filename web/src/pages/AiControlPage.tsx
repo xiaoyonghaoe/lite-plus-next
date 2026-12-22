@@ -1,6 +1,7 @@
 import { Check, Copy, KeyRound, Play, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   Table,
@@ -398,12 +399,17 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                               variant="ghost"
                               size="xs"
                               onClick={() => {
-                                if (window.confirm(`确认立即吊销 Token「${tok.name}」？`)) {
+                                void confirmAction({
+                                  title: '吊销 API Token',
+                                  description: `确认立即吊销 Token「${tok.name}」？`,
+                                  confirmText: '立即吊销',
+                                }).then((ok) => {
+                                  if (!ok) return;
                                   revokeTokenMutation.mutate(tok.id, {
                                     onSuccess: () => setNotice(`Token「${tok.name}」已吊销`),
                                     onError: (err) => setErrorState(err),
                                   });
-                                }
+                                });
                               }}
                               className="text-destructive hover:text-destructive hover:bg-destructive/10"
                             >

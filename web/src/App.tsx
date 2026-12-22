@@ -5,6 +5,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { authKeys, useInstallStatus, useMe } from './api/auth';
 import { setUnauthorizedHandler } from './api/client';
+import { ConfirmDialogHost } from './components/ui/confirm-dialog';
 import { LoadingBar } from './components/ui/Feedback';
 import { TooltipProvider } from './components/ui/overlays';
 import { AppShell } from './layouts/AppShell';
@@ -130,6 +131,7 @@ export function App() {
     <TooltipProvider delayDuration={200}>
       <BrowserRouter>
         <RootGate />
+        <ConfirmDialogHost />
         <Toaster
           position="top-center"
           richColors

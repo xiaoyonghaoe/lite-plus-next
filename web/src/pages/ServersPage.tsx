@@ -1,6 +1,7 @@
 import { Check, Copy, Pencil, Plus, RefreshCw, Search, Terminal, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   Table,
@@ -375,7 +376,13 @@ export function ServersPage() {
   };
 
   const handleDelete = async (srv: ServerItem) => {
-    if (!window.confirm(`确认删除服务器「${srv.name}」？关联入站、监控与防护配置将级联清理。`)) {
+    if (
+      !(await confirmAction({
+        title: '删除服务器',
+        description: `确认删除服务器「${srv.name}」？关联入站、监控与防护配置将级联清理。`,
+        confirmText: '确认删除',
+      }))
+    ) {
       return;
     }
     setErrorState(null);

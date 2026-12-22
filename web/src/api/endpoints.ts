@@ -17,6 +17,7 @@ import type {
   GeoDataSourceConfig,
   InboundItem,
   InboundUpsertPayload,
+  InstalledProbeTheme,
   McpJsonRpcResponse,
   MonitorNodeReading,
   MonitorTargetItem,
@@ -25,6 +26,7 @@ import type {
   OutboundItem,
   OutboundProbeNodeResult,
   PingProbeResult,
+  ProbeThemesListResponse,
   ProtectionBan,
   ProtectionGroup,
   ProtectionNodeConfig,
@@ -2359,5 +2361,93 @@ export function useTotpDisableMutation() {
       return apiRequest<{ ok: boolean }>('/api/v1/auth/totp/disable', { method: 'POST' });
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['auth', 'me'] }),
+  });
+}
+
+// ============================================================================
+// Komari-compatible Probe Theme Management
+// ============================================================================
+export function useProbeThemes() {
+  return useQuery({
+    queryKey: ['probe', 'themes'],
+    queryFn: () => apiRequest<ProbeThemesListResponse>('/api/v1/probe/themes'),
+    retry: false,
+  });
+}
+
+export function useInstallProbeThemeUrlMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { url: string; activate?: boolean }) =>
+      apiRequest<InstalledProbeTheme>('/api/v1/probe/themes/install-url', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['probe', 'themes'] }),
+  });
+}
+
+export function useUploadProbeThemeMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: { file: File; activate?: boolean }) => {
+      const fd = new FormData();
+      fd.append('file', payload.file);
+      if (payload.activate) fd.append('activate', '1');
+      const res = await fetch('/api/v1/probe/themes/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: fd,
+      });
+      const text = await res.text();
+      const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (!res.ok) {
+        const msg =
+          typeof parsed.message === 'string' && parsed.message
+            ? parsed.message
+            : `上传失败 (HTTP ${res.status})`;
+        throw new Error(msg);
+      }
+      return parsed as unknown as InstalledProbeTheme;
+    },
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['probe', 'themes'] }),
+  });
+}
+
+export function useActivateProbeThemeMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (short: string) =>
+      apiRequest<ProbeThemesListResponse>('/api/v1/probe/themes/active', {
+        method: 'PUT',
+        body: { short },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['probe', 'themes'] }),
+  });
+}
+
+export function useSaveProbeThemeSettingsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { short: string; settings: Record<string, unknown> }) =>
+      apiRequest<{ short: string; settings: Record<string, unknown> }>(
+        `/api/v1/probe/themes/${encodeURIComponent(payload.short)}/settings`,
+        {
+          method: 'PUT',
+          body: payload.settings,
+        },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['probe', 'themes'] }),
+  });
+}
+
+export function useDeleteProbeThemeMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (short: string) =>
+      apiRequest<{ deleted: string }>(`/api/v1/probe/themes/${encodeURIComponent(short)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['probe', 'themes'] }),
   });
 }

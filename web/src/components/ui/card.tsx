@@ -48,13 +48,14 @@ export const CardContent = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElem
 );
 CardContent.displayName = 'CardContent';
 
-export const Table = forwardRef<HTMLTableElement, HTMLAttributes<HTMLTableElement>>(
-  ({ className, ...props }, ref) => (
-    <div className="relative w-full overflow-x-auto">
-      <table ref={ref} className={cn('w-full caption-bottom text-xs', className)} {...props} />
-    </div>
-  ),
-);
+export const Table = forwardRef<
+  HTMLTableElement,
+  HTMLAttributes<HTMLTableElement> & { containerClassName?: string }
+>(({ className, containerClassName, ...props }, ref) => (
+  <div className={cn('relative w-full overflow-x-auto', containerClassName)}>
+    <table ref={ref} className={cn('w-full caption-bottom text-xs', className)} {...props} />
+  </div>
+));
 Table.displayName = 'Table';
 
 export const TableHeader = forwardRef<

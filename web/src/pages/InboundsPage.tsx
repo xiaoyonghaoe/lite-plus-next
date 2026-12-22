@@ -43,6 +43,7 @@ import type {
 } from '../api/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import { UnderlineTabs } from '@/components/ui/tabs';
 import {
   Card,
@@ -1516,16 +1517,17 @@ export function InboundsPage() {
                           variant="ghost"
                           size="icon"
                           onClick={() => {
-                            if (
-                              window.confirm(
-                                `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
-                              )
-                            ) {
+                            void confirmAction({
+                              title: '删除入站',
+                              description: `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
+                              confirmText: '删除',
+                            }).then((ok) => {
+                              if (!ok) return;
                               deleteMutation.mutate(inb.id, {
                                 onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
                                 onError: (err) => setErrorState(err),
                               });
-                            }
+                            });
                           }}
                           title="删除"
                           aria-label={`删除 ${inb.name}`}

@@ -1,5 +1,6 @@
 import { Cloud, KeyRound, LayoutGrid, List, Shield } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { KomariThemeManager } from '@/components/probe/KomariThemeManager';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -14,7 +15,7 @@ import {
   useSshTempActionMutation,
 } from '../api/endpoints';
 import type { ServerItem } from '../api/types';
-import { FeedbackBanner } from '../components/ui/Feedback';
+import { FeedbackBanner, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { DonutRing } from '../components/ui/SvgCharts';
@@ -85,6 +86,7 @@ export function CfEdgePreviewPage() {
   const latencyTargetsQuery = useMonitorTargets('latency');
   const sshTempMutation = useSshTempActionMutation();
 
+  const [pageTab, setPageTab] = useState<'preview' | 'themes'>('preview');
   const [mode, setMode] = useState<PreviewMode>('public');
   const [search, setSearch] = useState('');
   const [showBilling, setShowBilling] = useState(true);
@@ -228,7 +230,20 @@ export function CfEdgePreviewPage() {
 
   return (
     <section className="space-y-4 text-xs">
-      {/* Dual-Mode Isolation Switcher Bar (Admin-only preview control) */}
+      <PageTabs
+        tabs={[
+          { key: 'preview', label: '探针墙预览' },
+          { key: 'themes', label: 'Komari 主题库' },
+        ]}
+        active={pageTab}
+        onChange={setPageTab}
+      />
+
+      {pageTab === 'themes' ? (
+        <KomariThemeManager />
+      ) : (
+        <>
+          {/* Dual-Mode Isolation Switcher Bar (Admin-only preview control) */}
       <Card className="p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5">
           <div className="font-semibold flex items-center gap-2">
@@ -1025,6 +1040,8 @@ export function CfEdgePreviewPage() {
           />
         </div>
       </Modal>
+        </>
+      )}
     </section>
   );
 }

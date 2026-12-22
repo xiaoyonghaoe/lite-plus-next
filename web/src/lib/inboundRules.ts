@@ -67,6 +67,21 @@ export const UTLS_FINGERPRINTS = [
   'random',
 ] as const;
 
+export const TUIC_CONGESTION_CONTROLS = ['bbr', 'cubic', 'new_reno'] as const;
+export type TuicCongestionControl = (typeof TUIC_CONGESTION_CONTROLS)[number];
+
+export const HYSTERIA2_OBFS_TYPES = ['', 'salamander'] as const;
+export type Hysteria2ObfsType = (typeof HYSTERIA2_OBFS_TYPES)[number];
+
+export const DEFAULT_REALITY_SCAN_TARGETS = [
+  'www.apple.com:443',
+  'www.microsoft.com:443',
+  'www.cloudflare.com:443',
+  'aws.amazon.com:443',
+  'www.samsung.com:443',
+  'www.bing.com:443',
+] as const;
+
 export function getSupportedCores(protocol: ProxyProtocol): readonly ProxyCore[] {
   if (protocol === 'anytls' || protocol === 'hysteria2' || protocol === 'tuic') {
     return ['sing-box'];
@@ -298,4 +313,74 @@ export function findPortConflict(
     }
   }
   return null;
+}
+
+/**
+ * Returns the required decoded key byte length for SS-2022 multi-user ciphers.
+ */
+export function getSs2022KeyByteLength(method: string): 16 | 32 {
+  return method.includes('256') ? 32 : 16;
+}
+
+/**
+ * Validates an optional SS-2022 Base64 server key against the cipher's exact byte length.
+ * Empty string is valid (create = backend auto-generates; edit = backend preserves existing).
+ */
+export function validateSs2022ServerKey(method: string, rawKey: string): string | null {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return null;
+  const expectedBytes = getSs2022KeyByteLength(method);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) || trimmed.length % 4 !== 0) {
+    return `SS-2022 服务端密钥必须是合法的 Base64 字符串（${expectedBytes} 字节）`;
+  }
+  try {
+    const decoded = atob(trimmed);
+    if (decoded.length !== expectedBytes) {
+      return `${method} 需要精确 ${expectedBytes} 字节密钥（当前解码为 ${decoded.length} 字节）`;
+    }
+  } catch {
+    return `SS-2022 服务端密钥 Base64 解码失败（需要 ${expectedBytes} 字节）`;
+  }
+  return null;
+}
+
+/**
+ * Reports whether a server-reported IP string is usable (non-empty and not unspecified/loopback/link-local).
+ */
+export function hasUsableReportedIp(raw: string | null | undefined): boolean {
+  const ip = (raw ?? '').trim().toLowerCase();
+  if (!ip) return false;
+  if (ip === '0.0.0.0' || ip === '::' || ip === '::1') return false;
+  if (ip.startsWith('127.') || ip.startsWith('169.254.') || ip.startsWith('fe80:')) return false;
+  return true;
+}
+
+/**
+ * Reports whether an online server explicitly lacks firewall capability required by backend `checkServerFirewallCapability`.
+ */
+export function isFirewallCapabilityUnsupported(
+  server: {
+    online?: boolean;
+    capabilities?: {
+      remote_protocol?: number;
+      firewall?: boolean;
+      firewall_version?: number;
+    };
+  } | null,
+): boolean {
+  if (!server || !server.online || !server.capabilities) return false;
+  if (server.capabilities.firewall === false) return true;
+  if (
+    server.capabilities.remote_protocol !== undefined &&
+    server.capabilities.remote_protocol !== 2
+  ) {
+    return true;
+  }
+  if (
+    server.capabilities.firewall_version !== undefined &&
+    server.capabilities.firewall_version < 1
+  ) {
+    return true;
+  }
+  return false;
 }

@@ -9,8 +9,13 @@ import {
   projectRenewalsForMonth,
 } from './billing';
 import {
+  DEFAULT_REALITY_SCAN_TARGETS,
   evaluateInboundCapabilities,
   findPortConflict,
+  getSs2022KeyByteLength,
+  hasUsableReportedIp,
+  isFirewallCapabilityUnsupported,
+  validateSs2022ServerKey,
   validateVirtualInboundName,
 } from './inboundRules';
 import { BUILTIN_GEO_RULES, checkCrossCoreRouteConflict } from './routeRules';
@@ -217,6 +222,48 @@ describe('Inbound 9-protocol dynamic pruning, fallback rules, and port conflicts
         existing,
       )?.id,
     ).toBe('inb-1');
+  });
+
+  it('validates SS-2022 server key byte lengths, usable IPs, firewall capability, and REALITY scan targets', () => {
+    expect(getSs2022KeyByteLength('2022-blake3-aes-128-gcm')).toBe(16);
+    expect(getSs2022KeyByteLength('2022-blake3-aes-256-gcm')).toBe(32);
+
+    const key16 = btoa('1234567890123456');
+    const key32 = btoa('12345678901234567890123456789012');
+    expect(validateSs2022ServerKey('2022-blake3-aes-128-gcm', '')).toBeNull();
+    expect(validateSs2022ServerKey('2022-blake3-aes-128-gcm', key16)).toBeNull();
+    expect(validateSs2022ServerKey('2022-blake3-aes-128-gcm', key32)).not.toBeNull();
+    expect(validateSs2022ServerKey('2022-blake3-aes-256-gcm', key32)).toBeNull();
+    expect(validateSs2022ServerKey('2022-blake3-aes-256-gcm', key16)).not.toBeNull();
+    expect(validateSs2022ServerKey('2022-blake3-aes-128-gcm', 'not-valid-base64!')).not.toBeNull();
+
+    expect(hasUsableReportedIp('203.0.113.10')).toBe(true);
+    expect(hasUsableReportedIp('2001:db8::1')).toBe(true);
+    expect(hasUsableReportedIp('')).toBe(false);
+    expect(hasUsableReportedIp('0.0.0.0')).toBe(false);
+    expect(hasUsableReportedIp('127.0.0.1')).toBe(false);
+    expect(hasUsableReportedIp('::1')).toBe(false);
+    expect(hasUsableReportedIp('fe80::1')).toBe(false);
+
+    expect(
+      isFirewallCapabilityUnsupported({
+        online: true,
+        capabilities: { remote_protocol: 2, firewall: true, firewall_version: 1 },
+      }),
+    ).toBe(false);
+    expect(
+      isFirewallCapabilityUnsupported({
+        online: true,
+        capabilities: { remote_protocol: 2, firewall: false, firewall_version: 0 },
+      }),
+    ).toBe(true);
+    expect(
+      isFirewallCapabilityUnsupported({
+        online: false,
+        capabilities: { remote_protocol: 2, firewall: false, firewall_version: 0 },
+      }),
+    ).toBe(false);
+    expect(DEFAULT_REALITY_SCAN_TARGETS.length).toBeGreaterThanOrEqual(4);
   });
 });
 

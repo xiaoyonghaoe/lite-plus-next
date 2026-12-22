@@ -7,33 +7,49 @@ import {
   useDeleteInboundMutation,
   useDeleteVirtualInboundMutation,
   useInbounds,
+  useRealityBatchProbeMutation,
   useRealityProbeMutation,
   useRenameVirtualInboundMutation,
+  useReorderInboundsMutation,
   useServers,
   useToggleInboundMutation,
   useUpsertInboundMutation,
 } from '../api/endpoints';
-import type { InboundItem, RealityProbeResult, VirtualInboundItem } from '../api/types';
+import type {
+  InboundItem,
+  InboundStaticAccount,
+  RealityProbeResult,
+  RealityScanTargetResult,
+  VirtualInboundItem,
+} from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { Switch } from '../components/ui/Switch';
 import {
   ALL_PROTOCOLS,
+  DEFAULT_REALITY_SCAN_TARGETS,
   evaluateInboundCapabilities,
   findPortConflict,
   getDefaultCore,
+  getSs2022KeyByteLength,
   getSupportedSecurities,
   getSupportedTransports,
+  hasUsableReportedIp,
+  isFirewallCapabilityUnsupported,
   SS_2022_MULTIUSER_CIPHERS,
+  TUIC_CONGESTION_CONTROLS,
   UTLS_FINGERPRINTS,
+  validateSs2022ServerKey,
   validateVirtualInboundName,
   type AddressStack,
+  type Hysteria2ObfsType,
   type InboundSecurity,
   type InboundTransport,
   type ProxyCore,
   type ProxyProtocol,
   type SsNetwork,
+  type TuicCongestionControl,
 } from '../lib/inboundRules';
 import { randomPort } from '../lib/format';
 
@@ -106,9 +122,11 @@ interface InboundDraft {
   max_conns_per_ip: number;
   ss_method: string;
   ss_network: SsNetwork;
-  ss_master_key: string;
-  proxy_user: string;
-  proxy_pass: string;
+  ss_server_key: string;
+  has_ss_server_key?: boolean;
+  accounts: InboundStaticAccount[];
+  accounts_dirty: boolean;
+  existing_accounts_count: number;
   tcp_header: 'none' | 'http';
   tcp_host: string;
   ws_path: string;
@@ -127,12 +145,21 @@ interface InboundDraft {
   reality_sni: string;
   reality_fingerprint: string;
   reality_short_id: string;
+  reality_public_key: string;
   reality_spider_x: string;
   sniffing: boolean;
   dest_override: string;
   route_only: boolean;
   udp_fragment: boolean;
   anytls_keepalive: string;
+  padding_scheme: string;
+  up_mbps: number;
+  down_mbps: number;
+  obfs_type: Hysteria2ObfsType;
+  obfs_password: string;
+  congestion_control: TuicCongestionControl;
+  zero_rtt_handshake: boolean;
+  heartbeat: string;
   allow_transparent: boolean;
   virtual_inbounds: VirtualInboundItem[];
 }
@@ -160,9 +187,11 @@ function makeNewDraft(defaultNodeUuid: string): InboundDraft {
     max_conns_per_ip: 50,
     ss_method: SS_2022_MULTIUSER_CIPHERS[0],
     ss_network: 'tcp,udp',
-    ss_master_key: randomBase64Key(16),
-    proxy_user: `user_${randomHex(4)}`,
-    proxy_pass: randomAlphaNum(12),
+    ss_server_key: '',
+    has_ss_server_key: false,
+    accounts: [{ user: `user_${randomHex(4)}`, pass: randomAlphaNum(12) }],
+    accounts_dirty: true,
+    existing_accounts_count: 0,
     tcp_header: 'none',
     tcp_host: '',
     ws_path: '/ray',
@@ -181,20 +210,27 @@ function makeNewDraft(defaultNodeUuid: string): InboundDraft {
     reality_sni: '',
     reality_fingerprint: 'edge',
     reality_short_id: 'a1b2c3d4',
+    reality_public_key: '',
     reality_spider_x: '/',
     sniffing: true,
     dest_override: 'http,tls,quic',
     route_only: true,
     udp_fragment: false,
     anytls_keepalive: '30,30,0',
+    padding_scheme: '',
+    up_mbps: 0,
+    down_mbps: 0,
+    obfs_type: '',
+    obfs_password: '',
+    congestion_control: 'bbr',
+    zero_rtt_handshake: false,
+    heartbeat: '',
     allow_transparent: false,
     virtual_inbounds: [],
   };
 }
 
 function inboundToDraft(item: InboundItem): InboundDraft {
-  const firstAcct = item.accounts?.[0];
-  const acctParts = (item.settings.accounts_user ?? '').split(':');
   const rawDestOverride = item.settings.dest_override;
   const destOverrideStr = Array.isArray(rawDestOverride)
     ? rawDestOverride.join(',')
@@ -205,6 +241,13 @@ function inboundToDraft(item: InboundItem): InboundDraft {
   const fallbackEnabled = Boolean(
     item.settings.fallback || item.settings.masquerade || item.settings.fallback_enabled,
   );
+  const cc = item.settings.congestion_control;
+  const congestionControl: TuicCongestionControl =
+    cc === 'cubic' || cc === 'new_reno' ? cc : 'bbr';
+  const obfsType: Hysteria2ObfsType =
+    item.settings.obfs_type === 'salamander' || Boolean(item.settings.obfs_password)
+      ? 'salamander'
+      : '';
   return {
     id: item.id,
     node_uuid: item.node_uuid,
@@ -228,11 +271,11 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     max_conns_per_ip: item.max_conns_per_ip ?? 50,
     ss_method: item.settings.ss_method ?? SS_2022_MULTIUSER_CIPHERS[0],
     ss_network: item.settings.ss_network ?? 'tcp,udp',
-    ss_master_key: randomBase64Key(
-      (item.settings.ss_method ?? '').includes('256') ? 32 : 16,
-    ),
-    proxy_user: firstAcct?.user || acctParts[0] || `user_${randomHex(4)}`,
-    proxy_pass: firstAcct?.pass || acctParts[1] || randomAlphaNum(12),
+    ss_server_key: '',
+    has_ss_server_key: item.has_ss_server_key,
+    accounts: [],
+    accounts_dirty: false,
+    existing_accounts_count: item.accounts_count ?? item.accounts?.length ?? 0,
     tcp_header: item.settings.tcp_header ?? 'none',
     tcp_host: item.settings.tcp_host ?? '',
     ws_path: item.settings.ws_path ?? '/',
@@ -251,12 +294,21 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     reality_sni: item.settings.sni || item.settings.reality_sni || '',
     reality_fingerprint: item.settings.fingerprint || item.settings.reality_fingerprint || 'edge',
     reality_short_id: item.settings.reality_short_id ?? 'a1b2c3d4',
+    reality_public_key: item.reality_public_key || item.settings.reality_public_key || '',
     reality_spider_x: item.settings.spider_x || item.settings.reality_spider_x || '/',
     sniffing: item.settings.sniffing ?? true,
     dest_override: destOverrideStr,
     route_only: item.settings.route_only ?? true,
     udp_fragment: item.settings.udp_fragment ?? false,
     anytls_keepalive: item.settings.anytls_keepalive ?? '30,30,0',
+    padding_scheme: item.settings.padding_scheme ?? '',
+    up_mbps: item.settings.up_mbps ?? 0,
+    down_mbps: item.settings.down_mbps ?? 0,
+    obfs_type: obfsType,
+    obfs_password: item.settings.obfs_password ?? '',
+    congestion_control: congestionControl,
+    zero_rtt_handshake: item.settings.zero_rtt_handshake ?? false,
+    heartbeat: item.settings.heartbeat ?? '',
     allow_transparent: item.settings.allow_transparent ?? false,
     virtual_inbounds: [...(item.virtual_inbounds ?? [])],
   };
@@ -268,10 +320,12 @@ export function InboundsPage() {
   const certsQuery = useCerts();
   const decoysQuery = useDecoySites();
   const upsertMutation = useUpsertInboundMutation();
+  const reorderMutation = useReorderInboundsMutation();
   const toggleMutation = useToggleInboundMutation();
   const deleteMutation = useDeleteInboundMutation();
   const checkMutation = useCheckInboundMutation();
   const realityProbeMutation = useRealityProbeMutation();
+  const realityBatchProbeMutation = useRealityBatchProbeMutation();
   const createVirtMutation = useCreateVirtualInboundMutation();
   const renameVirtMutation = useRenameVirtualInboundMutation();
   const deleteVirtMutation = useDeleteVirtualInboundMutation();
@@ -289,7 +343,9 @@ export function InboundsPage() {
   const [editingVirtVal, setEditingVirtVal] = useState('');
   const [pendingDeleteVirt, setPendingDeleteVirt] = useState<VirtualInboundItem | null>(null);
   const [realityProbeRes, setRealityProbeRes] = useState<RealityProbeResult | null>(null);
+  const [realityScanRes, setRealityScanRes] = useState<RealityScanTargetResult[] | null>(null);
   const [realityAutofillMsg, setRealityAutofillMsg] = useState<string | null>(null);
+  const [copiedPubKey, setCopiedPubKey] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
   const [modalError, setModalError] = useState<unknown>(null);
@@ -301,7 +357,16 @@ export function InboundsPage() {
 
   useEffect(() => {
     if (modalOpen && !draft.id && !draft.node_uuid && servers.length > 0) {
-      setDraft((prev) => (prev.node_uuid ? prev : { ...prev, node_uuid: servers[0]?.uuid ?? '' }));
+      const firstSrv = servers[0] ?? null;
+      setDraft((prev) =>
+        prev.node_uuid
+          ? prev
+          : {
+              ...prev,
+              node_uuid: firstSrv?.uuid ?? '',
+              firewall_allow: !isFirewallCapabilityUnsupported(firstSrv),
+            },
+      );
     }
   }, [modalOpen, draft.id, draft.node_uuid, servers]);
 
@@ -315,24 +380,27 @@ export function InboundsPage() {
     [servers, draft.node_uuid],
   );
 
+  const sortedInbounds = useMemo(
+    () => [...inbounds].sort((a, b) => a.sort_index - b.sort_index),
+    [inbounds],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return [...inbounds]
-      .sort((a, b) => a.sort_index - b.sort_index)
-      .filter((inb) => {
-        if (nodeFilter !== 'all' && inb.node_uuid !== nodeFilter) return false;
-        if (protoFilter !== 'all' && inb.protocol !== protoFilter) return false;
-        if (!q) return true;
-        const virtMatch = inb.virtual_inbounds.some((v) => v.name.toLowerCase().includes(q));
-        return (
-          inb.name.toLowerCase().includes(q) ||
-          inb.protocol.toLowerCase().includes(q) ||
-          (inb.public_host ?? '').toLowerCase().includes(q) ||
-          String(inb.port).includes(q) ||
-          virtMatch
-        );
-      });
-  }, [inbounds, nodeFilter, protoFilter, search]);
+    return sortedInbounds.filter((inb) => {
+      if (nodeFilter !== 'all' && inb.node_uuid !== nodeFilter) return false;
+      if (protoFilter !== 'all' && inb.protocol !== protoFilter) return false;
+      if (!q) return true;
+      const virtMatch = inb.virtual_inbounds.some((v) => v.name.toLowerCase().includes(q));
+      return (
+        inb.name.toLowerCase().includes(q) ||
+        inb.protocol.toLowerCase().includes(q) ||
+        (inb.public_host ?? '').toLowerCase().includes(q) ||
+        String(inb.port).includes(q) ||
+        virtMatch
+      );
+    });
+  }, [sortedInbounds, nodeFilter, protoFilter, search]);
 
   const cap = useMemo(
     () =>
@@ -343,7 +411,7 @@ export function InboundsPage() {
         security: draft.security,
         ssNetwork: draft.ss_network,
         flow: draft.flow,
-        firewallAllowNodesCount: draft.firewall_allow_nodes.length,
+        firewallAllowNodesCount: draft.firewall_allow ? draft.firewall_allow_nodes.length : 0,
       }),
     [
       draft.protocol,
@@ -352,6 +420,7 @@ export function InboundsPage() {
       draft.security,
       draft.ss_network,
       draft.flow,
+      draft.firewall_allow,
       draft.firewall_allow_nodes.length,
     ],
   );
@@ -481,15 +550,21 @@ export function InboundsPage() {
   };
 
   const openNew = () => {
-    const nextDraft = makeNewDraft(servers[0]?.uuid ?? '');
+    const firstSrv = servers[0] ?? null;
+    const nextDraft = makeNewDraft(firstSrv?.uuid ?? '');
     nextDraft.sort_index = inbounds.length + 1;
+    if (isFirewallCapabilityUnsupported(firstSrv)) {
+      nextDraft.firewall_allow = false;
+    }
     setDraft(nextDraft);
     setActiveTab('basic');
     setVirtErr(null);
     setVirtOk(null);
     setModalError(null);
     setRealityProbeRes(null);
+    setRealityScanRes(null);
     setRealityAutofillMsg(null);
+    setCopiedPubKey(false);
     setPendingDeleteVirt(null);
     setEditingVirtId(null);
     setModalOpen(true);
@@ -502,7 +577,9 @@ export function InboundsPage() {
     setVirtOk(null);
     setModalError(null);
     setRealityProbeRes(null);
+    setRealityScanRes(null);
     setRealityAutofillMsg(null);
+    setCopiedPubKey(false);
     setPendingDeleteVirt(null);
     if (focusVirtId !== undefined) {
       const target = inb.virtual_inbounds.find((v) => v.id === focusVirtId);
@@ -514,6 +591,76 @@ export function InboundsPage() {
       setEditingVirtId(null);
     }
     setModalOpen(true);
+  };
+
+  const handleReorder = (inbId: string, direction: -1 | 1) => {
+    const filteredIdx = filtered.findIndex((item) => item.id === inbId);
+    const neighbor = filtered[filteredIdx + direction];
+    if (filteredIdx < 0 || !neighbor) return;
+    const nextIds = sortedInbounds.map((item) => item.id);
+    const idxA = nextIds.indexOf(inbId);
+    const idxB = nextIds.indexOf(neighbor.id);
+    if (idxA < 0 || idxB < 0) return;
+    const tmp = nextIds[idxA];
+    const other = nextIds[idxB];
+    if (!tmp || !other) return;
+    nextIds[idxA] = other;
+    nextIds[idxB] = tmp;
+    setErrorState(null);
+    reorderMutation.mutate(nextIds, {
+      onError: (err) => setErrorState(err),
+    });
+  };
+
+  const handleAddAccountRow = (randomize: boolean) => {
+    setDraft((prev) => ({
+      ...prev,
+      accounts_dirty: true,
+      accounts: [
+        ...prev.accounts,
+        randomize
+          ? { user: `user_${randomHex(4)}`, pass: randomAlphaNum(12) }
+          : { user: '', pass: '' },
+      ],
+    }));
+  };
+
+  const handleUpdateAccountRow = (idx: number, field: 'user' | 'pass', value: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      accounts_dirty: true,
+      accounts: prev.accounts.map((row, i) => (i === idx ? { ...row, [field]: value } : row)),
+    }));
+  };
+
+  const handleRandomizeAccountRow = (idx: number) => {
+    setDraft((prev) => ({
+      ...prev,
+      accounts_dirty: true,
+      accounts: prev.accounts.map((row, i) =>
+        i === idx ? { user: `user_${randomHex(4)}`, pass: randomAlphaNum(12) } : row,
+      ),
+    }));
+  };
+
+  const handleRemoveAccountRow = (idx: number) => {
+    setDraft((prev) => {
+      const nextAccounts = prev.accounts.filter((_, i) => i !== idx);
+      return {
+        ...prev,
+        accounts: nextAccounts,
+        accounts_dirty: prev.id ? nextAccounts.length > 0 : true,
+      };
+    });
+  };
+
+  const handleCopyRealityPubKey = () => {
+    if (!draft.reality_public_key) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(draft.reality_public_key);
+    }
+    setCopiedPubKey(true);
+    window.setTimeout(() => setCopiedPubKey(false), 1800);
   };
 
   const handleAddVirt = async () => {
@@ -676,11 +823,63 @@ export function InboundsPage() {
       setModalError(new Error('分享地址策略为「其他」时必须填写「公开地址」'));
       return;
     }
+    if (draft.protocol === 'shadowsocks' && draft.ss_server_key.trim()) {
+      const ssKeyErr = validateSs2022ServerKey(draft.ss_method, draft.ss_server_key);
+      if (ssKeyErr) {
+        setActiveTab('basic');
+        setModalError(new Error(ssKeyErr));
+        return;
+      }
+    }
+    if ((draft.protocol === 'http' || draft.protocol === 'socks') && draft.accounts_dirty) {
+      const incomplete = draft.accounts.some((row) => {
+        const hasU = row.user.trim().length > 0;
+        const hasP = row.pass.trim().length > 0;
+        return hasU !== hasP;
+      });
+      if (incomplete) {
+        setActiveTab('basic');
+        setModalError(new Error('请完整填写每个静态账号的用户名和密码，或删除未完成的行'));
+        return;
+      }
+    }
+    if (draft.enabled && draft.firewall_allow && firewallUnsupported && selectedServer) {
+      setActiveTab('basic');
+      setModalError(
+        new Error(
+          `所选在线节点「${selectedServer.name}」未上报防火墙能力，请先关闭「防火墙联动」或升级节点 Agent`,
+        ),
+      );
+      return;
+    }
+    if (
+      draft.protocol === 'hysteria2' &&
+      draft.obfs_type === 'salamander' &&
+      !draft.obfs_password.trim()
+    ) {
+      setActiveTab('transport');
+      setModalError(new Error('Hysteria2 启用 Salamander 混淆时必须填写混淆密码'));
+      return;
+    }
+    if (draft.security === 'tls' && !draft.cert_id.trim()) {
+      setActiveTab('security');
+      setModalError(new Error('安全模式为 TLS 时必须绑定一张有效证书'));
+      return;
+    }
+    if (hasIpv4Warning && selectedServer) {
+      setActiveTab('advanced');
+      setModalError(
+        new Error(
+          `所选节点「${selectedServer.name}」未上报可用公网 IPv4，请将监听地址栈切回「仅 IPv6」或检查节点 IP 上报`,
+        ),
+      );
+      return;
+    }
     if (hasIpv6Warning && selectedServer) {
       setActiveTab('advanced');
       setModalError(
         new Error(
-          `所选节点「${selectedServer.name}」未上报公网 IPv6，请将监听地址栈切回「仅 IPv4」`,
+          `所选节点「${selectedServer.name}」未上报可用公网 IPv6，请将监听地址栈切回「仅 IPv4」`,
         ),
       );
       return;
@@ -691,6 +890,15 @@ export function InboundsPage() {
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
     const isHysteria2 = draft.protocol === 'hysteria2';
+    const isTuic = draft.protocol === 'tuic';
+    const isAnytls = draft.protocol === 'anytls';
+    const isProxyAuthProto = draft.protocol === 'http' || draft.protocol === 'socks';
+    const cleanedAccounts: InboundStaticAccount[] =
+      isProxyAuthProto && (!draft.id || draft.accounts_dirty)
+        ? draft.accounts
+            .map((a) => ({ user: a.user.trim(), pass: a.pass.trim() }))
+            .filter((a) => a.user.length > 0 && a.pass.length > 0)
+        : [];
     const hasHttpFallback = cap.fallbackMode === 'http_8080' && draft.fallback_enabled;
     const fallbackTarget = draft.fallback_dest.trim() || '127.0.0.1:8080';
     const effectiveSni =
@@ -717,10 +925,11 @@ export function InboundsPage() {
         firewall_allow: draft.firewall_allow,
         firewall_allow_nodes: draft.firewall_allow_nodes,
         max_conns_per_ip: cap.supportsTcpConnLimit ? Math.max(0, draft.max_conns_per_ip) : 0,
-        accounts:
-          (draft.protocol === 'http' || draft.protocol === 'socks') && draft.proxy_user.trim()
-            ? [{ user: draft.proxy_user.trim(), pass: draft.proxy_pass }]
+        ss_server_key:
+          draft.protocol === 'shadowsocks' && draft.ss_server_key.trim()
+            ? draft.ss_server_key.trim()
             : undefined,
+        accounts: cleanedAccounts.length > 0 ? cleanedAccounts : undefined,
         settings: {
           ss_method: draft.ss_method,
           ss_network: draft.ss_network,
@@ -751,7 +960,19 @@ export function InboundsPage() {
           dest_override: destOverrideList.length > 0 ? destOverrideList : undefined,
           route_only: cap.forceSniffRouteOnly ? true : draft.route_only,
           udp_fragment: cap.showUdpFragment ? draft.udp_fragment : false,
-          anytls_keepalive: draft.protocol === 'anytls' ? draft.anytls_keepalive : undefined,
+          anytls_keepalive: isAnytls ? draft.anytls_keepalive : undefined,
+          padding_scheme:
+            isAnytls && draft.padding_scheme.trim() ? draft.padding_scheme.trim() : undefined,
+          up_mbps: isHysteria2 && draft.up_mbps > 0 ? Math.floor(draft.up_mbps) : undefined,
+          down_mbps: isHysteria2 && draft.down_mbps > 0 ? Math.floor(draft.down_mbps) : undefined,
+          obfs_type: isHysteria2 && draft.obfs_type ? draft.obfs_type : undefined,
+          obfs_password:
+            isHysteria2 && draft.obfs_type === 'salamander' && draft.obfs_password.trim()
+              ? draft.obfs_password.trim()
+              : undefined,
+          congestion_control: isTuic ? draft.congestion_control : undefined,
+          zero_rtt_handshake: isTuic ? draft.zero_rtt_handshake : undefined,
+          heartbeat: isTuic && draft.heartbeat.trim() ? draft.heartbeat.trim() : undefined,
           allow_transparent: cap.showAllowTransparent ? draft.allow_transparent : false,
         },
       });
@@ -778,6 +999,20 @@ export function InboundsPage() {
         server_name: draft.reality_sni || undefined,
       });
       setRealityProbeRes(res);
+    } catch (err) {
+      setModalError(err);
+    }
+  };
+
+  const handleRealityBatchScan = async () => {
+    if (!draft.node_uuid) return;
+    setModalError(null);
+    try {
+      const res = await realityBatchProbeMutation.mutateAsync({
+        node_uuid: draft.node_uuid,
+        targets: DEFAULT_REALITY_SCAN_TARGETS,
+      });
+      setRealityScanRes(res);
     } catch (err) {
       setModalError(err);
     }
@@ -811,9 +1046,16 @@ export function InboundsPage() {
     { key: 'advanced', label: '高级 (地址栈)' },
   ];
 
+  const firewallUnsupported = isFirewallCapabilityUnsupported(selectedServer);
+
+  const hasIpv4Warning =
+    selectedServer !== null &&
+    !hasUsableReportedIp(selectedServer.ipv4) &&
+    (draft.stack === 'ipv4' || draft.stack === 'dual');
+
   const hasIpv6Warning =
     selectedServer !== null &&
-    !selectedServer.ipv6 &&
+    !hasUsableReportedIp(selectedServer.ipv6) &&
     (draft.stack === 'ipv6' || draft.stack === 'dual');
 
   return (
@@ -927,7 +1169,7 @@ export function InboundsPage() {
             <table className="w-full text-xs text-left border-collapse min-w-[820px]">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th className="py-3 px-4 font-medium w-14">排序</th>
+                  <th className="py-3 px-4 font-medium w-28">排序</th>
                   <th className="py-3 px-4 font-medium w-16">状态</th>
                   <th className="py-3 px-4 font-medium">入站名称 &amp; 虚拟入站（点 ✏️ 就地改名）</th>
                   <th className="py-3 px-4 font-medium">节点 · 协议 · 端口</th>
@@ -937,7 +1179,7 @@ export function InboundsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--card-border)]">
-                {filtered.map((inb) => {
+                {filtered.map((inb, rowIdx) => {
                   const secVariant =
                     inb.security === 'reality'
                       ? 'primary'
@@ -954,14 +1196,40 @@ export function InboundsPage() {
                           ? 'TLS · 明文回落 :8080'
                           : 'TLS'
                         : 'NONE';
+                  const supportsTcpLimit =
+                    inb.protocol !== 'hysteria2' &&
+                    inb.protocol !== 'tuic' &&
+                    !(inb.protocol === 'shadowsocks' && inb.settings.ss_network === 'udp');
 
                   return (
                     <tr
                       key={inb.id}
                       className={`hover:bg-[var(--content)] transition ${inb.enabled ? '' : 'opacity-60'}`}
                     >
-                      <td className="py-3 px-4 tabular-nums text-[var(--muted-foreground)]">
-                        #{inb.sort_index}
+                      <td className="py-3 px-4 tabular-nums text-[var(--muted-foreground)] whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <span className="w-7 inline-block">#{inb.sort_index}</span>
+                          <button
+                            type="button"
+                            disabled={rowIdx === 0 || reorderMutation.isPending}
+                            onClick={() => handleReorder(inb.id, -1)}
+                            title="上移排序"
+                            aria-label={`上移 ${inb.name}`}
+                            className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px] leading-none disabled:opacity-35 disabled:cursor-not-allowed"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rowIdx === filtered.length - 1 || reorderMutation.isPending}
+                            onClick={() => handleReorder(inb.id, 1)}
+                            title="下移排序"
+                            aria-label={`下移 ${inb.name}`}
+                            className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px] leading-none disabled:opacity-35 disabled:cursor-not-allowed"
+                          >
+                            ↓
+                          </button>
+                        </div>
                       </td>
                       <td className="py-3 px-4">
                         <Switch
@@ -1011,14 +1279,20 @@ export function InboundsPage() {
                       </td>
                       <td className="py-3 px-4">
                         {!inb.firewall_allow ? (
-                          <Pill variant="muted">未联动防火墙</Pill>
+                          <Pill variant="muted">
+                            未联动防火墙
+                            {supportsTcpLimit && inb.max_conns_per_ip > 0
+                              ? ` · TCP限${inb.max_conns_per_ip}`
+                              : ''}
+                          </Pill>
                         ) : inb.firewall_allow_nodes.length > 0 ? (
                           <Pill variant="warning">
                             仅放行{inb.firewall_allow_nodes.length}中转 · 不限流(0)
                           </Pill>
                         ) : (
                           <Pill variant="success">
-                            全公网放行 · TCP限{inb.max_conns_per_ip}
+                            全公网放行
+                            {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
                           </Pill>
                         )}
                       </td>
@@ -1222,11 +1496,23 @@ export function InboundsPage() {
                     className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                   >
                     <option value="">请选择节点</option>
-                    {servers.map((s) => (
-                      <option key={s.uuid} value={s.uuid}>
-                        {s.name} ({s.ipv6 ? '双栈' : '仅 IPv4'})
-                      </option>
-                    ))}
+                    {servers.map((s) => {
+                      const hasV4 = hasUsableReportedIp(s.ipv4);
+                      const hasV6 = hasUsableReportedIp(s.ipv6);
+                      const stackLabel =
+                        hasV4 && hasV6
+                          ? '双栈'
+                          : hasV6
+                            ? '仅 IPv6'
+                            : hasV4
+                              ? '仅 IPv4'
+                              : '无公网IP';
+                      return (
+                        <option key={s.uuid} value={s.uuid}>
+                          {s.name} ({stackLabel})
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
                 <div className="sm:col-span-2 space-y-1">
@@ -1310,11 +1596,15 @@ export function InboundsPage() {
                       value={draft.ss_method}
                       onChange={(e) => {
                         const method = e.target.value;
-                        setDraft({
-                          ...draft,
+                        const byteLen = getSs2022KeyByteLength(method);
+                        setDraft((prev) => ({
+                          ...prev,
                           ss_method: method,
-                          ss_master_key: randomBase64Key(method.includes('256') ? 32 : 16),
-                        });
+                          ss_server_key:
+                            !prev.id && prev.ss_server_key.trim()
+                              ? randomBase64Key(byteLen)
+                              : '',
+                        }));
                       }}
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                     >
@@ -1339,64 +1629,146 @@ export function InboundsPage() {
                       <option value="udp">仅 udp</option>
                     </select>
                   </label>
-                  <div className="sm:col-span-2 flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={draft.ss_master_key}
-                      onChange={(e) => setDraft({ ...draft, ss_master_key: e.target.value })}
-                      className="flex-1 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          ss_master_key: randomBase64Key(draft.ss_method.includes('256') ? 32 : 16),
-                        })
-                      }
-                      className="shrink-0 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
-                    >
-                      🎲 随机主密钥
-                    </button>
+                  <div className="sm:col-span-2 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[var(--muted-foreground)]">
+                        服务端主密钥 (ss_server_key · {getSs2022KeyByteLength(draft.ss_method)}B Base64)
+                      </span>
+                      {draft.id && (
+                        <Pill variant={draft.has_ss_server_key === false ? 'warning' : 'success'}>
+                          {draft.has_ss_server_key === false
+                            ? '未配置（保存时自动生成）'
+                            : '已配置服务端密钥'}
+                        </Pill>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={draft.ss_server_key}
+                        onChange={(e) => {
+                          setDraft({ ...draft, ss_server_key: e.target.value });
+                          if (modalError) setModalError(null);
+                        }}
+                        placeholder={
+                          draft.id
+                            ? '留空保持现有服务端密钥'
+                            : `留空由后端自动生成，或自定义/随机生成 ${getSs2022KeyByteLength(draft.ss_method)}B Base64 密钥`
+                        }
+                        className="flex-1 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            ss_server_key: randomBase64Key(
+                              getSs2022KeyByteLength(draft.ss_method),
+                            ),
+                          })
+                        }
+                        className="shrink-0 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                      >
+                        🎲 随机密钥 ({getSs2022KeyByteLength(draft.ss_method)}B)
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Protocol-Specific Dynamic Box: HTTP / SOCKS Accounts */}
+              {/* Protocol-Specific Dynamic Box: HTTP / SOCKS Multi-Account Editor */}
               {(draft.protocol === 'http' || draft.protocol === 'socks') && (
                 <div className="pt-3 border-t border-[var(--card-border)] space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">静态认证账号（HTTP &amp; SOCKS 均支持）</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          proxy_user: `user_${randomHex(4)}`,
-                          proxy_pass: randomAlphaNum(12),
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
-                    >
-                      🎲 随机账密
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">静态认证账号（HTTP &amp; SOCKS 均支持多账号）</span>
+                      {draft.id && !draft.accounts_dirty && (
+                        <Pill variant="success">
+                          {draft.existing_accounts_count > 0
+                            ? `已配置 ${draft.existing_accounts_count} 个静态账号，留空保持不变`
+                            : '已保留现有静态账号，留空保持不变'}
+                        </Pill>
+                      )}
+                      {draft.id && draft.accounts_dirty && (
+                        <Pill variant="warning">保存时将替换为下方账号列表</Pill>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {draft.id && draft.accounts_dirty && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              accounts: [],
+                              accounts_dirty: false,
+                            }))
+                          }
+                          className="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[11px]"
+                        >
+                          取消修改
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleAddAccountRow(true)}
+                        className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                      >
+                        🎲 随机新增
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddAccountRow(false)}
+                        className="px-2.5 py-1 rounded-lg border border-[var(--primary)] text-[var(--primary)] bg-[var(--card)] hover:opacity-85"
+                      >
+                        + 添加账号
+                      </button>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      value={draft.proxy_user}
-                      onChange={(e) => setDraft({ ...draft, proxy_user: e.target.value })}
-                      placeholder="用户名"
-                      className="px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-                    />
-                    <input
-                      type="text"
-                      value={draft.proxy_pass}
-                      onChange={(e) => setDraft({ ...draft, proxy_pass: e.target.value })}
-                      placeholder="密码"
-                      className="px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-                    />
-                  </div>
+                  {draft.accounts.length === 0 ? (
+                    <div className="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)]">
+                      {draft.id
+                        ? '当前未修改静态账号，保存将原样保留服务端已存储的账号凭证；点击上方「+ 添加账号」或「🎲 随机新增」可显式重置账号列表。'
+                        : '留空保存时后端将自动生成 1 个随机静态账号，或点击上方按钮手动添加多个账号。'}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {draft.accounts.map((acct, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={acct.user}
+                            onChange={(e) => handleUpdateAccountRow(idx, 'user', e.target.value)}
+                            placeholder={`用户名 #${idx + 1}`}
+                            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                          />
+                          <input
+                            type="text"
+                            value={acct.pass}
+                            onChange={(e) => handleUpdateAccountRow(idx, 'pass', e.target.value)}
+                            placeholder="密码"
+                            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRandomizeAccountRow(idx)}
+                            title="随机生成该行账密"
+                            className="shrink-0 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                          >
+                            🎲
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAccountRow(idx)}
+                            title="删除该账号"
+                            className="shrink-0 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--error)] text-[var(--error)]"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {cap.showAllowTransparent && (
                     <label className="flex items-center gap-2 text-[var(--muted-foreground)] cursor-pointer">
                       <input
@@ -1629,79 +2001,86 @@ export function InboundsPage() {
                 </div>
                 <Switch
                   checked={draft.firewall_allow}
+                  disabled={firewallUnsupported && !draft.firewall_allow}
                   onChange={(next) => setDraft({ ...draft, firewall_allow: next })}
                   ariaLabel="同时放行该端口"
                 />
               </div>
 
-              {draft.firewall_allow && (
-                <div className="space-y-3 pt-2.5 border-t border-[var(--card-border)]">
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-1">
-                      <span className="font-medium">仅放行指定中转节点（留空 = 面向全公网）</span>
-                      <span className="text-[11px] text-[var(--muted-foreground)]">
-                        勾选后自动追加 <code className="font-mono">[deny-others]</code>
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {servers
-                        .filter((s) => s.uuid !== draft.node_uuid)
-                        .map((s) => {
-                          const active = draft.firewall_allow_nodes.includes(s.uuid);
-                          return (
-                            <button
-                              key={s.uuid}
-                              type="button"
-                              onClick={() => handleToggleAllowNode(s.uuid)}
-                              className={`px-2.5 py-1 rounded-lg border text-[11px] transition ${
-                                active
-                                  ? 'pill-primary font-medium'
-                                  : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
-                              }`}
-                            >
-                              {active ? '✓ ' : '+ '}
-                              {s.name}
-                            </button>
-                          );
-                        })}
-                    </div>
-                  </div>
-
-                  {cap.supportsTcpConnLimit ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-                      <div className="sm:col-span-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium">单 IP 最大 TCP 并发连接数</span>
-                          {cap.autoZeroConnLimitHint && (
-                            <span className="px-2 py-0.5 rounded pill-success text-[11px]">
-                              白名单落地模式 · 已自动设 0
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                          默认 50，填 0 不限制（不拦 UDP）；白名单落地模式自动置 0 防误伤中转。
-                        </div>
-                      </div>
-                      <input
-                        type="number"
-                        min={0}
-                        value={draft.max_conns_per_ip}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            max_conns_per_ip: Math.max(0, Number(e.target.value)),
-                          })
-                        }
-                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] tabular-nums"
-                      />
-                    </div>
-                  ) : (
-                    <div className="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)]">
-                      当前协议仅监听 UDP，单 IP TCP 并发连接数限制不适用（已自动隐藏）。
-                    </div>
-                  )}
+              {firewallUnsupported && selectedServer && (
+                <div className="p-2.5 rounded-lg soft-warning-box text-[11px] text-[var(--warning)]">
+                  ⚠️ 在线节点「{selectedServer.name}」未上报防火墙能力（需 Agent 支持 firewall v1+），无法启用防火墙联动；请升级 Agent 或保持开关关闭。
                 </div>
               )}
+
+              {draft.firewall_allow && (
+                <div className="space-y-2 pt-2.5 border-t border-[var(--card-border)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-medium">仅放行指定中转节点（留空 = 面向全公网）</span>
+                    <span className="text-[11px] text-[var(--muted-foreground)]">
+                      勾选后自动追加 <code className="font-mono">[deny-others]</code>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {servers
+                      .filter((s) => s.uuid !== draft.node_uuid)
+                      .map((s) => {
+                        const active = draft.firewall_allow_nodes.includes(s.uuid);
+                        return (
+                          <button
+                            key={s.uuid}
+                            type="button"
+                            onClick={() => handleToggleAllowNode(s.uuid)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] transition ${
+                              active
+                                ? 'pill-primary font-medium'
+                                : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
+                            }`}
+                          >
+                            {active ? '✓ ' : '+ '}
+                            {s.name}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2.5 border-t border-[var(--card-border)]">
+                {cap.supportsTcpConnLimit ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+                    <div className="sm:col-span-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">单 IP 最大 TCP 并发连接数</span>
+                        {cap.autoZeroConnLimitHint && (
+                          <span className="px-2 py-0.5 rounded pill-success text-[11px]">
+                            白名单落地模式 · 已自动设 0
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                        独立于防火墙联动生效；默认 50，填 0 不限制（不拦 UDP）；白名单落地模式自动置 0 防误伤中转。
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      value={draft.max_conns_per_ip}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          max_conns_per_ip: Math.max(0, Number(e.target.value)),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] tabular-nums"
+                    />
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)]">
+                    当前协议仅监听 UDP，单 IP TCP 并发连接数限制不适用（已自动隐藏）。
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1769,6 +2148,154 @@ export function InboundsPage() {
                 </div>
               )}
             </div>
+
+            {/* AnyTLS Padding Scheme */}
+            {draft.protocol === 'anytls' && (
+              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium">填充方案 (padding_scheme)</span>
+                  <span className="text-[11px] text-[var(--muted-foreground)]">
+                    每行一条规则，留空使用内核默认方案
+                  </span>
+                </div>
+                <textarea
+                  rows={3}
+                  value={draft.padding_scheme}
+                  onChange={(e) => setDraft({ ...draft, padding_scheme: e.target.value })}
+                  placeholder={'stop=8\n0=30-30\n1=100-400'}
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)] resize-y"
+                />
+              </div>
+            )}
+
+            {/* Hysteria2 Bandwidth & Obfs */}
+            {draft.protocol === 'hysteria2' && (
+              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+                <div className="font-medium">Hysteria2 带宽与混淆参数</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">上行带宽上限 (up_mbps，0=不限)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={draft.up_mbps}
+                      onChange={(e) =>
+                        setDraft({ ...draft, up_mbps: Math.max(0, Number(e.target.value)) })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">下行带宽上限 (down_mbps，0=不限)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={draft.down_mbps}
+                      onChange={(e) =>
+                        setDraft({ ...draft, down_mbps: Math.max(0, Number(e.target.value)) })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">混淆类型 (obfs_type)</span>
+                    <select
+                      value={draft.obfs_type}
+                      onChange={(e) => {
+                        const nextType = e.target.value as Hysteria2ObfsType;
+                        setDraft((prev) => ({
+                          ...prev,
+                          obfs_type: nextType,
+                          obfs_password:
+                            nextType === 'salamander'
+                              ? prev.obfs_password || randomAlphaNum(16)
+                              : '',
+                        }));
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                    >
+                      <option value="">无混淆 (默认)</option>
+                      <option value="salamander">salamander</option>
+                    </select>
+                  </label>
+                  {draft.obfs_type === 'salamander' && (
+                    <div className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">
+                        混淆密码 (obfs_password) <span className="text-[var(--error)]">*</span>
+                      </span>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={draft.obfs_password}
+                          onChange={(e) => setDraft({ ...draft, obfs_password: e.target.value })}
+                          placeholder="输入或随机生成混淆密码"
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setDraft({ ...draft, obfs_password: randomAlphaNum(16) })}
+                          title="随机生成混淆密码"
+                          className="shrink-0 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                        >
+                          🎲
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TUIC Congestion Control / 0-RTT / Heartbeat */}
+            {draft.protocol === 'tuic' && (
+              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+                <div className="font-medium">TUIC 拥塞控制与心跳参数</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">拥塞控制 (congestion_control)</span>
+                    <select
+                      value={draft.congestion_control}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          congestion_control: e.target.value as TuicCongestionControl,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    >
+                      {TUIC_CONGESTION_CONTROLS.map((cc) => (
+                        <option key={cc} value={cc}>
+                          {cc === 'bbr' ? 'bbr (推荐)' : cc}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">心跳间隔 (heartbeat)</span>
+                    <input
+                      type="text"
+                      value={draft.heartbeat}
+                      onChange={(e) => setDraft({ ...draft, heartbeat: e.target.value })}
+                      placeholder="10s（留空使用内核默认）"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                </div>
+                <div className="pt-2 border-t border-[var(--card-border)] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium">启用 0-RTT 握手 (zero_rtt_handshake)</div>
+                    <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                      降低弱网重连首包延迟，按需开启
+                    </div>
+                  </div>
+                  <Switch
+                    checked={draft.zero_rtt_handshake}
+                    onChange={(next) => setDraft({ ...draft, zero_rtt_handshake: next })}
+                    ariaLabel="启用 0-RTT 握手"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* TCP Header box */}
             {draft.transport === 'tcp' &&
@@ -1960,7 +2487,9 @@ export function InboundsPage() {
               <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[var(--muted-foreground)]">绑定证书（无需 Linux root）</span>
+                    <span className="text-[var(--muted-foreground)]">
+                      绑定证书（无需 Linux root） <span className="text-[var(--error)]">*</span>
+                    </span>
                     <select
                       value={draft.cert_id}
                       onChange={(e) => {
@@ -1973,16 +2502,22 @@ export function InboundsPage() {
                           tls_domain: draft.tls_domain || domain,
                           sni: draft.sni || domain,
                         });
+                        if (modalError) setModalError(null);
                       }}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                     >
-                      <option value="">请选择证书</option>
+                      <option value="">请选择证书（TLS 必填）</option>
                       {certs.map((c) => (
                         <option key={c.id} value={c.id}>
                           [{c.mode}] {c.share_domain || c.domain}
                         </option>
                       ))}
                     </select>
+                    {certs.length === 0 && (
+                      <div className="text-[11px] text-[var(--warning)]">
+                        当前暂无可用证书，请先在「证书与伪装站」页面签发或导入证书。
+                      </div>
+                    )}
                   </label>
                   <label className="space-y-1 sm:col-span-2">
                     <span className="text-[var(--muted-foreground)]">TLS 域名 (tls_domain)</span>
@@ -2050,15 +2585,78 @@ export function InboundsPage() {
               <div className="p-4 rounded-xl soft-primary-box space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">REALITY 偷域名 / 本机伪装站回落</span>
-                  <button
-                    type="button"
-                    disabled={realityProbeMutation.isPending || !draft.node_uuid}
-                    onClick={() => void handleRealityProbe()}
-                    className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-                  >
-                    {realityProbeMutation.isPending ? '⏳ 探测中...' : '⚡ 节点实地探测目标'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={realityBatchProbeMutation.isPending || !draft.node_uuid}
+                      onClick={() => void handleRealityBatchScan()}
+                      className="px-2.5 py-1 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--primary)] font-medium hover:opacity-85 disabled:opacity-50"
+                    >
+                      {realityBatchProbeMutation.isPending ? '⏳ 扫描中...' : '🔍 扫描常用目标'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={realityProbeMutation.isPending || !draft.node_uuid}
+                      onClick={() => void handleRealityProbe()}
+                      className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
+                    >
+                      {realityProbeMutation.isPending ? '⏳ 探测中...' : '⚡ 节点实地探测目标'}
+                    </button>
+                  </div>
                 </div>
+
+                {realityScanRes && (
+                  <div className="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium">
+                        常用目标并行探测结果（点击可用项一键应用）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setRealityScanRes(null)}
+                        className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        收起
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {realityScanRes.map((r) => (
+                        <button
+                          key={r.target}
+                          type="button"
+                          disabled={!r.ok}
+                          onClick={() => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              reality_dest: r.target,
+                              reality_sni: r.host,
+                              reality_short_id: prev.reality_short_id.trim() || randomHex(8),
+                            }));
+                            setRealityAutofillMsg(
+                              `已应用扫描目标 ${r.target}（RTT ${r.rtt_ms}ms · ${r.alpn || 'h2'}）`,
+                            );
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 transition ${
+                            r.ok
+                              ? 'border-[var(--border)] hover:border-[var(--primary)] bg-[var(--background)] cursor-pointer'
+                              : 'border-[var(--card-border)] opacity-60 cursor-not-allowed bg-[var(--content)]'
+                          }`}
+                        >
+                          <span className="font-mono truncate">{r.host}</span>
+                          {r.ok ? (
+                            <span className="shrink-0 text-[var(--success)] tabular-nums">
+                              {r.rtt_ms}ms · {r.alpn || (r.tls13 ? 'TLS1.3' : 'OK')}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[var(--error)] truncate max-w-[110px]">
+                              {r.error || '不可用'}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[var(--muted-foreground)]">本机已部署伪装站：</span>
@@ -2171,6 +2769,28 @@ export function InboundsPage() {
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                     />
                   </label>
+                  {draft.id && draft.reality_public_key && (
+                    <div className="space-y-1 sm:col-span-2">
+                      <span className="text-[var(--muted-foreground)]">
+                        REALITY 公钥 (reality_public_key · 只读)
+                      </span>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          readOnly
+                          value={draft.reality_public_key}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--muted-foreground)] select-all"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCopyRealityPubKey}
+                          className="shrink-0 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                        >
+                          {copiedPubKey ? '✓ 已复制' : '📋 复制公钥'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {realityProbeRes && (
@@ -2293,9 +2913,14 @@ export function InboundsPage() {
                 );
               })}
             </div>
+            {hasIpv4Warning && selectedServer && (
+              <div className="p-2.5 rounded-lg soft-warning-box text-[var(--warning)]">
+                ⚠️ 所选节点「{selectedServer.name}」未上报可用公网 IPv4，后端将拒绝保存 IPv4 / 双栈配置，请切回「仅 IPv6」或检查节点 IP 上报。
+              </div>
+            )}
             {hasIpv6Warning && selectedServer && (
               <div className="p-2.5 rounded-lg soft-warning-box text-[var(--warning)]">
-                ⚠️ 所选节点「{selectedServer.name}」未上报公网 IPv6，后端将拒绝保存 IPv6 / 双栈配置，请切回「仅 IPv4」。
+                ⚠️ 所选节点「{selectedServer.name}」未上报可用公网 IPv6，后端将拒绝保存 IPv6 / 双栈配置，请切回「仅 IPv4」。
               </div>
             )}
           </div>

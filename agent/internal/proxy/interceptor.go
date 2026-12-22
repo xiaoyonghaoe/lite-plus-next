@@ -532,6 +532,11 @@ func (in *Interceptor) InterceptConn(raw net.Conn, meta ConnMeta) (*InterceptedC
 }
 
 func (in *Interceptor) authorizeLocked(userID, pubIP string, now int64) (*tokenBucket, error) {
+	// System-managed internal relay credentials are always exempt from user quotas,
+	// expiry, rate limits, and concurrent IP device limits.
+	if wsproto.IsInternalRelayUser(userID) {
+		return nil, nil
+	}
 	if _, denied := in.denied[userID]; denied {
 		return nil, ErrUserDenied
 	}
@@ -569,7 +574,7 @@ func (in *Interceptor) authorizeLocked(userID, pubIP string, now int64) (*tokenB
 
 func (in *Interceptor) registerSessionLocked(sess activeSession, userID, pubIP string, now int64) {
 	in.activeConns[sess] = activeConnEntry{sess: sess, userID: userID, ip: pubIP}
-	if pubIP != "" && userID != "" {
+	if pubIP != "" && userID != "" && !wsproto.IsInternalRelayUser(userID) {
 		if in.userIPRefs[userID] == nil {
 			in.userIPRefs[userID] = make(map[string]int)
 		}
@@ -689,6 +694,11 @@ func (in *Interceptor) FlushUsageBatch() wsproto.UsageMetricsPayload {
 // recordFlush adds flushed up/down bytes into the delta ledger and enforces live quota.
 func (in *Interceptor) recordFlush(meta ConnMeta, rootDomain string, up, down int64) (quotaExceeded bool) {
 	if up <= 0 && down <= 0 {
+		return false
+	}
+	// Exempt system-managed internal relay traffic from user quota, traffic stats,
+	// and domain heatmaps so relayed traffic is accounted once at the entry inbound only.
+	if wsproto.IsInternalRelayUser(meta.UserID) {
 		return false
 	}
 

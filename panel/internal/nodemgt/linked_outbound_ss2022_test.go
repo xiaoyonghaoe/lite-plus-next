@@ -3,7 +3,6 @@ package nodemgt_test
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -132,8 +131,15 @@ func TestLinkedOutboundSyncOnInboundMoveAndEdit(t *testing.T) {
 	}
 	srvKey256, _ := node1Snap.Inbounds[0].Settings["server_password"].(string)
 	obPass256, _ := node2SnapAfter.Outbounds[0].Settings["password"].(string)
-	if srvKey256 == "" || obPass256 != srvKey256 {
-		t.Fatalf("expected linked outbound single-user 256-gcm password %q to match regenerated server key %q", obPass256, srvKey256)
+	var relayCred256 *wsproto.ExplicitCredential
+	for i := range node1Snap.Inbounds[0].Credentials {
+		if node1Snap.Inbounds[0].Credentials[i].AuthUser == wsproto.InternalRelayAuthUser(ob.ID) {
+			relayCred256 = &node1Snap.Inbounds[0].Credentials[i]
+			break
+		}
+	}
+	if srvKey256 == "" || relayCred256 == nil || relayCred256.Password == "" || obPass256 != srvKey256+":"+relayCred256.Password {
+		t.Fatalf("expected linked outbound 256-gcm password %q to match server_key:relay_user_key (%q:%+v)", obPass256, srvKey256, relayCred256)
 	}
 
 	// 6. Public IP change on node1 -> linked outbound on node2 must update automatically.
@@ -176,15 +182,15 @@ func TestSS2022OutboundFromInboundSingleAndMultiUserTransitions(t *testing.T) {
 		t.Fatalf("create ss-2022 inbound: %v", err)
 	}
 
-	// Phase 1: 0 granted users -> single-user SS-2022 mode (password == server_key, no ':').
+	// Phase 1: CreateOutbound linked to ssInb automatically allocates a dedicated __relay:<ob.ID> credential
+	// (NEVER borrowing any regular proxy user) and injects it into node1's landing inbound.
 	draft0, err := svc.BuildOutboundFromInbound(ctx, ssInb.ID)
 	if err != nil {
 		t.Fatalf("BuildOutboundFromInbound (0 users): %v", err)
 	}
-	pass0, _ := draft0.Secrets["password"].(string)
 	srvKey, _ := draft0.Secrets["server_key"].(string)
-	if srvKey == "" || pass0 != srvKey || strings.Contains(pass0, ":") {
-		t.Fatalf("expected single-user password == server_key (no ':') with 0 users, got pass=%q srvKey=%q", pass0, srvKey)
+	if srvKey == "" {
+		t.Fatalf("expected server_key in draft, got %+v", draft0.Secrets)
 	}
 
 	draft0.NodeUUIDs = []string{"node2"}
@@ -193,7 +199,36 @@ func TestSS2022OutboundFromInboundSingleAndMultiUserTransitions(t *testing.T) {
 		t.Fatalf("CreateOutbound: %v", err)
 	}
 
-	// Phase 2: Grant user alice -> inbound switches to multi-user EIH; linked outbound MUST auto-upgrade to server_key:user_key!
+	findRelayCred := func(snap wsproto.ProxyConfigApplyPayload, obID string) (wsproto.ExplicitCredential, bool) {
+		wantAuth := wsproto.InternalRelayAuthUser(obID)
+		for _, c := range snap.Inbounds[0].Credentials {
+			if c.AuthUser == wantAuth {
+				return c, true
+			}
+		}
+		return wsproto.ExplicitCredential{}, false
+	}
+
+	snap1, err := svc.CompileNodeSnapshot(ctx, "node1")
+	if err != nil {
+		t.Fatalf("CompileNodeSnapshot(node1): %v", err)
+	}
+	relayCred, ok := findRelayCred(snap1, ob.ID)
+	if !ok || relayCred.UserID != "" || relayCred.Password == "" {
+		t.Fatalf("expected injected __relay credential on node1 with empty UserID, got creds=%+v", snap1.Inbounds[0].Credentials)
+	}
+	wantRelayPass := srvKey + ":" + relayCred.Password
+
+	snap2, err := svc.CompileNodeSnapshot(ctx, "node2")
+	if err != nil {
+		t.Fatalf("CompileNodeSnapshot(node2): %v", err)
+	}
+	if gotPass, _ := snap2.Outbounds[0].Settings["password"].(string); gotPass != wantRelayPass {
+		t.Fatalf("expected linked outbound to use dedicated relay pass %q, got %q", wantRelayPass, gotPass)
+	}
+
+	// Phase 2: Grant regular user alice -> alice gets her own user_key, while outbound STILL uses its own
+	// dedicated __relay credential (zero coupling to alice!).
 	grants := []nodemgt.GrantRef{{InboundID: ssInb.ID}}
 	alice, _, err := svc.CreateUser(ctx, nodemgt.ProxyUserInput{
 		Username: "alice",
@@ -203,103 +238,111 @@ func TestSS2022OutboundFromInboundSingleAndMultiUserTransitions(t *testing.T) {
 		t.Fatalf("CreateUser alice: %v", err)
 	}
 
-	snap1, err := svc.CompileNodeSnapshot(ctx, "node1")
-	if err != nil {
-		t.Fatalf("CompileNodeSnapshot(node1): %v", err)
+	snap1, _ = svc.CompileNodeSnapshot(ctx, "node1")
+	if len(snap1.Inbounds[0].Credentials) != 2 {
+		t.Fatalf("expected 2 credentials on node1 (alice + __relay), got %+v", snap1.Inbounds[0].Credentials)
 	}
-	if len(snap1.Inbounds) != 1 || len(snap1.Inbounds[0].Credentials) != 1 {
-		t.Fatalf("expected 1 active credential on node1, got %+v", snap1.Inbounds)
-	}
-	aliceKey := snap1.Inbounds[0].Credentials[0].Password
-	wantMultiPass := srvKey + ":" + aliceKey
-
-	snap2, err := svc.CompileNodeSnapshot(ctx, "node2")
-	if err != nil {
-		t.Fatalf("CompileNodeSnapshot(node2): %v", err)
-	}
-	if gotPass, _ := snap2.Outbounds[0].Settings["password"].(string); gotPass != wantMultiPass {
-		t.Fatalf("expected linked outbound auto-upgraded to %q, got %q", wantMultiPass, gotPass)
-	}
-
-	// BuildOutboundFromInbound while alice is granted must return server_key:user_key directly.
-	draftMulti, err := svc.BuildOutboundFromInbound(ctx, ssInb.ID)
-	if err != nil {
-		t.Fatalf("BuildOutboundFromInbound (multi-user): %v", err)
-	}
-	if draftMulti.Secrets["password"] != wantMultiPass {
-		t.Fatalf("expected BuildOutboundFromInbound password=%q, got %+v", wantMultiPass, draftMulti.Secrets)
-	}
-
-	// CreateOutbound passing ONLY server_key while source inbound is multi-user must auto-upgrade to server_key:user_key!
-	ob2, _, err := svc.CreateOutbound(ctx, nodemgt.OutboundInput{
-		Tag:             "ss-2022-extra",
-		Protocol:        "shadowsocks",
-		Address:         "203.0.113.10",
-		Port:            46840,
-		SourceInboundID: ssInb.ID,
-		NodeUUIDs:       []string{"node2"},
-		Settings:        map[string]any{"method": "2022-blake3-aes-128-gcm"},
-		Secrets:         map[string]any{"password": srvKey},
-	})
-	if err != nil {
-		t.Fatalf("CreateOutbound with single key against multi-user inbound: %v", err)
-	}
-	snap2, _ = svc.CompileNodeSnapshot(ctx, "node2")
-	foundUpgraded := false
-	for _, o := range snap2.Outbounds {
-		if o.ID == ob2.ID {
-			if o.Settings["password"] != wantMultiPass {
-				t.Fatalf("expected CreateOutbound to auto-upgrade single key to %q, got %v", wantMultiPass, o.Settings["password"])
-			}
-			foundUpgraded = true
+	var aliceKey string
+	for _, c := range snap1.Inbounds[0].Credentials {
+		if c.UserID == alice.ID {
+			aliceKey = c.Password
 		}
 	}
-	if !foundUpgraded {
-		t.Fatalf("outbound %s not found in snapshot", ob2.ID)
+	if aliceKey == "" || aliceKey == relayCred.Password {
+		t.Fatalf("expected distinct alice key (%q) and relay key (%q)", aliceKey, relayCred.Password)
 	}
-	_ = svc.DeleteOutbound(ctx, ob2.ID)
+	snap2, _ = svc.CompileNodeSnapshot(ctx, "node2")
+	if gotPass, _ := snap2.Outbounds[0].Settings["password"].(string); gotPass != wantRelayPass {
+		t.Fatalf("expected linked outbound to keep dedicated relay pass %q unaffected by alice, got %q", wantRelayPass, gotPass)
+	}
 
-	// Phase 3: Rotate alice's credential -> linked outbound must update to server_key:new_alice_key!
+	// Phase 3: Rotate, revoke, and expire alice -> linked outbound's dedicated __relay credential remains 100% stable!
 	if _, err := svc.RotateUserCredentials(ctx, alice.ID, ssInb.ID, nil); err != nil {
 		t.Fatalf("RotateUserCredentials: %v", err)
 	}
-	snap1, _ = svc.CompileNodeSnapshot(ctx, "node1")
-	newAliceKey := snap1.Inbounds[0].Credentials[0].Password
-	if newAliceKey == aliceKey {
-		t.Fatalf("expected rotated key to differ from previous key")
-	}
-	snap2, _ = svc.CompileNodeSnapshot(ctx, "node2")
-	if gotPass, _ := snap2.Outbounds[0].Settings["password"].(string); gotPass != srvKey+":"+newAliceKey {
-		t.Fatalf("expected linked outbound updated to rotated key %q, got %q", srvKey+":"+newAliceKey, gotPass)
-	}
-
-	// Phase 4: Revoke alice's grant -> 0 active users -> linked outbound must downgrade back to single-user server_key!
-	emptyGrants := []nodemgt.GrantRef{}
-	if _, _, err := svc.UpdateUser(ctx, alice.ID, nodemgt.ProxyUserInput{Grants: &emptyGrants}); err != nil {
-		t.Fatalf("revoke alice grant: %v", err)
-	}
-	snap2, _ = svc.CompileNodeSnapshot(ctx, "node2")
-	if gotPass, _ := snap2.Outbounds[0].Settings["password"].(string); gotPass != srvKey {
-		t.Fatalf("expected linked outbound downgraded to single-user %q, got %q", srvKey, gotPass)
-	}
-
-	// Phase 5: User expires silently (no API call) -> CompileNodeSnapshot must self-heal outbound back to single-user server_key!
 	expStr := db.FormatUTC(now.Add(1 * time.Hour))
 	if _, _, err := svc.UpdateUser(ctx, alice.ID, nodemgt.ProxyUserInput{
 		Grants:    &grants,
 		ExpiresAt: &expStr,
 	}); err != nil {
-		t.Fatalf("re-grant alice with 1h expiry: %v", err)
+		t.Fatalf("set alice expiry: %v", err)
 	}
-	// Advance clock past expiry without calling any API.
 	svc.SetClock(func() time.Time { return now.Add(2 * time.Hour) })
 	snap1, _ = svc.CompileNodeSnapshot(ctx, "node1")
-	if len(snap1.Inbounds[0].Credentials) != 0 {
-		t.Fatalf("expected expired alice filtered out of node1 credentials, got %+v", snap1.Inbounds[0].Credentials)
+	if len(snap1.Inbounds[0].Credentials) != 1 || snap1.Inbounds[0].Credentials[0].AuthUser != wsproto.InternalRelayAuthUser(ob.ID) {
+		t.Fatalf("expected only __relay credential after alice expires, got %+v", snap1.Inbounds[0].Credentials)
 	}
 	snap2, _ = svc.CompileNodeSnapshot(ctx, "node2")
-	if gotPass, _ := snap2.Outbounds[0].Settings["password"].(string); gotPass != srvKey {
-		t.Fatalf("expected CompileNodeSnapshot to self-heal expired multi-user outbound back to %q, got %q (ob=%s)", srvKey, gotPass, ob.ID)
+	if gotPass, _ := snap2.Outbounds[0].Settings["password"].(string); gotPass != wantRelayPass {
+		t.Fatalf("expected linked outbound to keep dedicated relay pass %q after alice expires, got %q", wantRelayPass, gotPass)
+	}
+
+	// Phase 4: Deleting the linked outbound removes __relay:<ob.ID> from landing node1.
+	if err := svc.DeleteOutbound(ctx, ob.ID); err != nil {
+		t.Fatalf("DeleteOutbound: %v", err)
+	}
+	snap1, _ = svc.CompileNodeSnapshot(ctx, "node1")
+	if len(snap1.Inbounds[0].Credentials) != 0 {
+		t.Fatalf("expected __relay credential removed after DeleteOutbound, got %+v", snap1.Inbounds[0].Credentials)
+	}
+
+	// Phase 5: Also verify VLESS landing inbound + linked outbound uses dedicated __relay UUID (works for all protocols)
+	// and HandleMetricsUsage ignores any __relay: records (defense-in-depth against double-counting).
+	vlessInb, _, err := svc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "node1",
+		Name:     "vless-land",
+		Protocol: "vless",
+		Core:     "xray",
+		Port:     46850,
+	})
+	if err != nil {
+		t.Fatalf("create vless landing inbound: %v", err)
+	}
+	vlessOB, _, err := svc.CreateOutbound(ctx, nodemgt.OutboundInput{
+		Tag:             "vless-relay",
+		Protocol:        "vless",
+		Address:         "203.0.113.10",
+		Port:            46850,
+		SourceInboundID: vlessInb.ID,
+		NodeUUIDs:       []string{"node2"},
+	})
+	if err != nil {
+		t.Fatalf("create linked vless outbound: %v", err)
+	}
+	snap1, _ = svc.CompileNodeSnapshot(ctx, "node1")
+	snap2, _ = svc.CompileNodeSnapshot(ctx, "node2")
+	var vlessInbSpec *wsproto.ProxyInboundSpec
+	for i := range snap1.Inbounds {
+		if snap1.Inbounds[i].ID == vlessInb.ID {
+			vlessInbSpec = &snap1.Inbounds[i]
+		}
+	}
+	if vlessInbSpec == nil || len(vlessInbSpec.Credentials) != 1 || vlessInbSpec.Credentials[0].AuthUser != wsproto.InternalRelayAuthUser(vlessOB.ID) {
+		t.Fatalf("expected dedicated __relay credential injected into VLESS landing inbound, got %+v", vlessInbSpec)
+	}
+	if snap2.Outbounds[0].Settings["uuid"] != vlessInbSpec.Credentials[0].UUID {
+		t.Fatalf("expected VLESS linked outbound UUID %v to match injected __relay UUID %s", snap2.Outbounds[0].Settings["uuid"], vlessInbSpec.Credentials[0].UUID)
+	}
+
+	// Defense-in-depth: HandleMetricsUsage MUST drop any __relay: records/domains/onlineIPs.
+	relayUID := wsproto.InternalRelayAuthUser(vlessOB.ID)
+	usageFrame, _ := wsproto.NewFrame(wsproto.TypeMetricsUsage, "req-relay-drop", 1, wsproto.UsageMetricsPayload{
+		BatchID:    "batch-relay-test",
+		WindowFrom: now.Unix() - 15,
+		WindowTo:   now.Unix(),
+		Records:    []wsproto.UsageDeltaRecord{{UserID: relayUID, InboundID: vlessInb.ID, UploadBytes: 99999, DownloadBytes: 88888}},
+		TopDomains: []wsproto.DomainUsageEntry{{UserID: relayUID, InboundID: vlessInb.ID, RootDomain: "google.com", UploadBytes: 99999, DownloadBytes: 88888}},
+		OnlineIPs:  []wsproto.UserOnlineIP{{UserID: relayUID, IP: "198.51.100.20", SeenAt: now.Unix()}},
+	})
+	if _, err := svc.HandleMetricsUsage(ctx, "node1", usageFrame); err != nil {
+		t.Fatalf("HandleMetricsUsage: %v", err)
+	}
+	var bucketCnt, domainCnt, ipCnt int
+	_ = store.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM traffic_stats_buckets WHERE user_id = ?`, relayUID).Scan(&bucketCnt)
+	_ = store.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM domain_stats_buckets WHERE user_id = ?`, relayUID).Scan(&domainCnt)
+	_ = store.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_online_ips WHERE user_id = ?`, relayUID).Scan(&ipCnt)
+	if bucketCnt != 0 || domainCnt != 0 || ipCnt != 0 {
+		t.Fatalf("expected 0 stats/ip rows for __relay user, got buckets=%d domains=%d ips=%d", bucketCnt, domainCnt, ipCnt)
 	}
 }
 

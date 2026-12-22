@@ -3,6 +3,7 @@ package nodemgt
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -270,7 +271,7 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 		return nil, nil, err
 	}
 	if strings.TrimSpace(in.SourceInboundID) != "" && in.Protocol != "freedom" {
-		s.hydrateLinkedOutboundSecrets(ctx, strings.TrimSpace(in.SourceInboundID), &in)
+		s.hydrateLinkedOutboundSecrets(ctx, id, strings.TrimSpace(in.SourceInboundID), &in)
 	}
 	settingsMap := in.Settings
 	if settingsMap == nil {
@@ -314,7 +315,16 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 		return nil, nil, err
 	}
 
-	for _, nid := range in.NodeUUIDs {
+	// Push landing inbound's node FIRST so it accepts the injected __relay:<id> credential
+	// before relay nodes start dialing this outbound.
+	var pushNodes []string
+	if strings.TrimSpace(in.SourceInboundID) != "" {
+		if srcInb, serr := s.GetInbound(ctx, strings.TrimSpace(in.SourceInboundID)); serr == nil && srcInb.NodeUUID != "" {
+			pushNodes = append(pushNodes, srcInb.NodeUUID)
+		}
+	}
+	pushNodes = dedupStrings(append(pushNodes, in.NodeUUIDs...))
+	for _, nid := range pushNodes {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	ob, err := s.GetOutbound(ctx, id)
@@ -360,11 +370,40 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 		}, nil
 	}
 
+	var srcSQL sql.NullString
+	src := strings.TrimSpace(in.SourceInboundID)
+	if src == "" {
+		src = existing.SourceInboundID
+	}
+	if src != "" {
+		srcSQL = sql.NullString{String: src, Valid: true}
+	}
+
 	settingsJSON, _ := json.Marshal(in.Settings)
 	var curSecretsEnc string
 	_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, id).Scan(&curSecretsEnc)
 	secretsEnc := curSecretsEnc
-	if len(in.Secrets) > 0 {
+	if src != "" && !strings.EqualFold(in.Protocol, "freedom") {
+		curSec := make(map[string]any)
+		if curSecretsEnc != "" {
+			if rawOld, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, curSecretsEnc, outboundSecretsAAD(id)); derr == nil {
+				_ = json.Unmarshal(rawOld, &curSec)
+			}
+		}
+		if srcInb, serr := s.GetInbound(ctx, src); serr == nil && strings.EqualFold(srcInb.Protocol, in.Protocol) {
+			ssMethod := srcInb.Settings.SSMethod
+			ssServerKey := s.loadInboundSSServerKey(ctx, src)
+			protocolChanged := !strings.EqualFold(existing.Protocol, in.Protocol) || existing.SourceInboundID != src
+			nextSec := buildDedicatedRelaySecrets(in.Protocol, ssMethod, ssServerKey, id, curSec, protocolChanged)
+			if len(nextSec) > 0 {
+				raw, _ := json.Marshal(nextSec)
+				secretsEnc, err = s.keys.Encrypt(crypto.PurposeDBSecrets, raw, outboundSecretsAAD(id))
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	} else if len(in.Secrets) > 0 {
 		mergedSec := make(map[string]any)
 		if curSecretsEnc != "" && strings.EqualFold(existing.Protocol, in.Protocol) {
 			if rawOld, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, curSecretsEnc, outboundSecretsAAD(id)); derr == nil {
@@ -379,15 +418,6 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 		if err != nil {
 			return nil, nil, err
 		}
-	}
-
-	var srcSQL sql.NullString
-	src := strings.TrimSpace(in.SourceInboundID)
-	if src == "" {
-		src = existing.SourceInboundID
-	}
-	if src != "" {
-		srcSQL = sql.NullString{String: src, Valid: true}
 	}
 	nowStr := db.FormatUTC(s.now())
 
@@ -417,7 +447,17 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 		return nil, nil, err
 	}
 
-	for _, nid := range dedupStrings(append(existing.NodeUUIDs, in.NodeUUIDs...)) {
+	var pushNodes []string
+	for _, sid := range dedupStrings([]string{src, existing.SourceInboundID}) {
+		if sid == "" {
+			continue
+		}
+		if srcInb, serr := s.GetInbound(ctx, sid); serr == nil && srcInb.NodeUUID != "" {
+			pushNodes = append(pushNodes, srcInb.NodeUUID)
+		}
+	}
+	pushNodes = dedupStrings(append(pushNodes, append(existing.NodeUUIDs, in.NodeUUIDs...)...))
+	for _, nid := range pushNodes {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	ob, err := s.GetOutbound(ctx, id)
@@ -429,10 +469,17 @@ func (s *Service) DeleteOutbound(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	var pushNodes []string
+	if existing.SourceInboundID != "" {
+		if srcInb, serr := s.GetInbound(ctx, existing.SourceInboundID); serr == nil && srcInb.NodeUUID != "" {
+			pushNodes = append(pushNodes, srcInb.NodeUUID)
+		}
+	}
+	pushNodes = dedupStrings(append(pushNodes, existing.NodeUUIDs...))
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM outbounds WHERE id = ?`, id); err != nil {
 		return err
 	}
-	for _, nid := range existing.NodeUUIDs {
+	for _, nid := range pushNodes {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	return nil
@@ -610,7 +657,7 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 			}
 		}
 		if ob.SourceInboundID != "" {
-			s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.SourceInboundID, ob.Protocol, mergedSettings)
+			s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.ID, ob.SourceInboundID, ob.Protocol, mergedSettings)
 		}
 		normalizeOutboundProbeSettings(mergedSettings)
 		spec = wsproto.ProxyOutboundSpec{
@@ -651,6 +698,9 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 							}
 						}
 					}
+				}
+				if ob.SourceInboundID != "" {
+					s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.ID, ob.SourceInboundID, ob.Protocol, merged)
 				}
 			}
 		}
@@ -837,214 +887,335 @@ func outboundStringVal(m map[string]any, key string) string {
 	return strings.TrimSpace(fmt.Sprintf("%v", v))
 }
 
-// hydrateLinkedOutboundSecrets ensures a newly created outbound linked to source_inbound_id
-// carries a valid credential matching the source inbound's current protocol and SS-2022 single/multi-user mode.
-func (s *Service) hydrateLinkedOutboundSecrets(ctx context.Context, sourceInboundID string, in *OutboundInput) {
-	draft, err := s.BuildOutboundFromInbound(ctx, sourceInboundID)
-	if err != nil || draft == nil || !strings.EqualFold(draft.Protocol, in.Protocol) {
-		return
+func (s *Service) loadInboundSSServerKey(ctx context.Context, inboundID string) string {
+	var secEnc string
+	_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM inbounds WHERE id = ?`, inboundID).Scan(&secEnc)
+	if secEnc == "" {
+		return ""
 	}
-	creds, _ := s.compileInboundCredentials(ctx, sourceInboundID, draft.Protocol)
-	ssMethod := outboundStringVal(draft.Settings, "method")
-	if ssMethod == "" {
-		ssMethod = outboundStringVal(draft.Settings, "ss_method")
+	sec, err := s.decryptInboundSecrets(inboundID, secEnc)
+	if err != nil {
+		return ""
 	}
-	ssServerKey := outboundStringVal(draft.Secrets, "server_key")
-	in.Secrets = reconcileLinkedOutboundSecrets(draft.Protocol, ssMethod, ssServerKey, creds, draft.Secrets, in.Secrets, false)
+	return strings.TrimSpace(sec.SSServerKey)
 }
 
-// reconcileLinkedOutboundRuntimeSettings self-heals stale or expired credentials on a linked outbound
-// at snapshot compilation or probe time (e.g. when a user expires without an API mutation).
-func (s *Service) reconcileLinkedOutboundRuntimeSettings(ctx context.Context, sourceInboundID, outboundProto string, merged map[string]any) {
+func isRelayManagedSecrets(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	v, ok := m["relay_managed"]
+	if !ok || v == nil {
+		return false
+	}
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return false
+}
+
+func validSS2022KeyForMethod(key, method string) bool {
+	want := ss2022KeyByteLen(method)
+	if want == 0 || strings.TrimSpace(key) == "" {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(key))
+	if err != nil {
+		return false
+	}
+	return len(raw) == want
+}
+
+// buildDedicatedRelaySecrets constructs or preserves an outbound's own system-managed
+// internal relay credential (NEVER borrowing any regular proxy_users credential).
+// Because this credential is injected into the landing inbound as __relay:<outbound_id>,
+// relayed traffic is completely decoupled from user lifecycle/quotas and exempt from double-counting.
+func buildDedicatedRelaySecrets(
+	protocol, ssMethod, ssServerKey, outboundID string,
+	curSecrets map[string]any,
+	reset bool,
+) map[string]any {
+	proto := strings.ToLower(strings.TrimSpace(protocol))
+	keepExisting := !reset && isRelayManagedSecrets(curSecrets)
+	next := map[string]any{
+		"relay_managed": true,
+	}
+
+	switch proto {
+	case "shadowsocks":
+		isSS2022 := strings.HasPrefix(strings.ToLower(strings.TrimSpace(ssMethod)), "2022-")
+		if isSS2022 {
+			if ssServerKey != "" {
+				next["server_key"] = ssServerKey
+			}
+			relayUserKey := ""
+			if keepExisting {
+				cand := outboundStringVal(curSecrets, "relay_user_key")
+				if validSS2022KeyForMethod(cand, ssMethod) {
+					relayUserKey = cand
+				}
+			}
+			if relayUserKey == "" {
+				_, generated, err := generateRandomCredentialForProtocol("shadowsocks", ssMethod)
+				if err == nil {
+					relayUserKey = generated
+				}
+			}
+			if relayUserKey != "" {
+				next["relay_user_key"] = relayUserKey
+				if ssServerKey != "" {
+					next["password"] = ssServerKey + ":" + relayUserKey
+				} else {
+					next["password"] = relayUserKey
+				}
+			} else if ssServerKey != "" {
+				next["password"] = ssServerKey
+			}
+		} else {
+			pass := ""
+			if keepExisting {
+				pass = outboundStringVal(curSecrets, "password")
+			}
+			if pass == "" {
+				_, generated, err := generateRandomCredentialForProtocol("shadowsocks", ssMethod)
+				if err == nil {
+					pass = generated
+				}
+			}
+			if pass != "" {
+				next["password"] = pass
+			}
+		}
+
+	case "vless", "vmess":
+		uid := ""
+		if keepExisting {
+			uid = outboundStringVal(curSecrets, "uuid")
+		}
+		if uid == "" {
+			if generated, _, err := generateRandomCredentialForProtocol(proto, ""); err == nil {
+				uid = generated
+			}
+		}
+		if uid != "" {
+			next["uuid"] = uid
+		}
+
+	case "trojan", "anytls", "hysteria2":
+		pass := ""
+		if keepExisting {
+			pass = outboundStringVal(curSecrets, "password")
+		}
+		if pass == "" {
+			if _, generated, err := generateRandomCredentialForProtocol(proto, ""); err == nil {
+				pass = generated
+			}
+		}
+		if pass != "" {
+			next["password"] = pass
+		}
+
+	case "tuic":
+		uid := ""
+		pass := ""
+		if keepExisting {
+			uid = outboundStringVal(curSecrets, "uuid")
+			pass = outboundStringVal(curSecrets, "password")
+		}
+		if uid == "" || pass == "" {
+			if genUID, genPass, err := generateRandomCredentialForProtocol("tuic", ""); err == nil {
+				if uid == "" {
+					uid = genUID
+				}
+				if pass == "" {
+					pass = genPass
+				}
+			}
+		}
+		if uid != "" {
+			next["uuid"] = uid
+		}
+		if pass != "" {
+			next["password"] = pass
+		}
+
+	case "http", "socks":
+		next["username"] = wsproto.InternalRelayAuthUser(outboundID)
+		pass := ""
+		if keepExisting {
+			pass = outboundStringVal(curSecrets, "password")
+		}
+		if pass == "" {
+			if _, generated, err := generateRandomCredentialForProtocol(proto, ""); err == nil {
+				pass = generated
+			}
+		}
+		if pass != "" {
+			next["password"] = pass
+		}
+	}
+	return next
+}
+
+func relaySecretsToInboundCredential(protocol, ssMethod, outboundID string, secrets map[string]any) (wsproto.ExplicitCredential, bool) {
+	authUser := wsproto.InternalRelayAuthUser(outboundID)
+	proto := strings.ToLower(strings.TrimSpace(protocol))
+	switch proto {
+	case "shadowsocks":
+		isSS2022 := strings.HasPrefix(strings.ToLower(strings.TrimSpace(ssMethod)), "2022-")
+		if isSS2022 {
+			rk := outboundStringVal(secrets, "relay_user_key")
+			if rk == "" {
+				return wsproto.ExplicitCredential{}, false
+			}
+			return wsproto.ExplicitCredential{
+				AuthUser: authUser,
+				Password: rk,
+			}, true
+		}
+		pw := outboundStringVal(secrets, "password")
+		if pw == "" {
+			return wsproto.ExplicitCredential{}, false
+		}
+		return wsproto.ExplicitCredential{
+			AuthUser: authUser,
+			Password: pw,
+		}, true
+
+	case "vless", "vmess":
+		uid := outboundStringVal(secrets, "uuid")
+		if uid == "" {
+			return wsproto.ExplicitCredential{}, false
+		}
+		return wsproto.ExplicitCredential{
+			AuthUser: authUser,
+			UUID:     uid,
+		}, true
+
+	case "tuic":
+		uid := outboundStringVal(secrets, "uuid")
+		pw := outboundStringVal(secrets, "password")
+		if uid == "" || pw == "" {
+			return wsproto.ExplicitCredential{}, false
+		}
+		return wsproto.ExplicitCredential{
+			AuthUser: authUser,
+			UUID:     uid,
+			Password: pw,
+		}, true
+
+	case "trojan", "anytls", "hysteria2", "http", "socks":
+		pw := outboundStringVal(secrets, "password")
+		if pw == "" {
+			return wsproto.ExplicitCredential{}, false
+		}
+		return wsproto.ExplicitCredential{
+			AuthUser: authUser,
+			Password: pw,
+		}, true
+	}
+	return wsproto.ExplicitCredential{}, false
+}
+
+// hydrateLinkedOutboundSecrets generates a dedicated internal relay credential for a newly
+// created linked outbound so it never borrows any regular user's credential.
+func (s *Service) hydrateLinkedOutboundSecrets(ctx context.Context, outboundID, sourceInboundID string, in *OutboundInput) {
+	srcInb, err := s.GetInbound(ctx, sourceInboundID)
+	if err != nil || srcInb == nil || !strings.EqualFold(srcInb.Protocol, in.Protocol) {
+		return
+	}
+	ssServerKey := s.loadInboundSSServerKey(ctx, sourceInboundID)
+	in.Secrets = buildDedicatedRelaySecrets(in.Protocol, srcInb.Settings.SSMethod, ssServerKey, outboundID, in.Secrets, false)
+}
+
+// ensureLinkedOutboundRelaySecretsInDB loads, upgrades (if pre-Method-1 legacy), persists,
+// and returns the dedicated internal relay secrets + landing-inbound ExplicitCredential for outboundID.
+func (s *Service) ensureLinkedOutboundRelaySecretsInDB(ctx context.Context, outboundID, sourceInboundID string) (map[string]any, wsproto.ExplicitCredential, bool) {
+	outboundID = strings.TrimSpace(outboundID)
+	sourceInboundID = strings.TrimSpace(sourceInboundID)
+	if outboundID == "" || sourceInboundID == "" {
+		return nil, wsproto.ExplicitCredential{}, false
+	}
+	var obProto, secEnc string
+	if err := s.db.QueryRowContext(ctx, `SELECT protocol, secrets_enc FROM outbounds WHERE id = ?`, outboundID).
+		Scan(&obProto, &secEnc); err != nil {
+		return nil, wsproto.ExplicitCredential{}, false
+	}
+	if strings.EqualFold(obProto, "freedom") {
+		return nil, wsproto.ExplicitCredential{}, false
+	}
+	srcInb, err := s.GetInbound(ctx, sourceInboundID)
+	if err != nil || srcInb == nil || !strings.EqualFold(srcInb.Protocol, obProto) {
+		return nil, wsproto.ExplicitCredential{}, false
+	}
+	curSec := make(map[string]any)
+	if secEnc != "" {
+		if raw, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, secEnc, outboundSecretsAAD(outboundID)); derr == nil {
+			_ = json.Unmarshal(raw, &curSec)
+		}
+	}
+	ssServerKey := s.loadInboundSSServerKey(ctx, sourceInboundID)
+	nextSec := buildDedicatedRelaySecrets(obProto, srcInb.Settings.SSMethod, ssServerKey, outboundID, curSec, false)
+
+	curCanon, _ := json.Marshal(curSec)
+	nextCanon, _ := json.Marshal(nextSec)
+	if string(curCanon) != string(nextCanon) {
+		if enc, eerr := s.keys.Encrypt(crypto.PurposeDBSecrets, nextCanon, outboundSecretsAAD(outboundID)); eerr == nil {
+			_, _ = s.db.ExecContext(ctx, `UPDATE outbounds SET secrets_enc = ? WHERE id = ?`, enc, outboundID)
+		}
+	}
+	cred, ok := relaySecretsToInboundCredential(obProto, srcInb.Settings.SSMethod, outboundID, nextSec)
+	return nextSec, cred, ok
+}
+
+// compileLinkedRelayCredentialsForInbound returns system-managed __relay:<outbound_id> credentials
+// for all enabled outbounds referencing inboundID via source_inbound_id.
+func (s *Service) compileLinkedRelayCredentialsForInbound(ctx context.Context, inboundID string) []wsproto.ExplicitCredential {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM outbounds
+		WHERE source_inbound_id = ? AND enabled = 1
+		ORDER BY created_at ASC, id ASC
+	`, inboundID)
+	if err != nil {
+		return nil
+	}
+	var obIDs []string
+	for rows.Next() {
+		var oid string
+		if rows.Scan(&oid) == nil && oid != "" {
+			obIDs = append(obIDs, oid)
+		}
+	}
+	_ = rows.Close()
+	if len(obIDs) == 0 {
+		return nil
+	}
+	creds := make([]wsproto.ExplicitCredential, 0, len(obIDs))
+	for _, oid := range obIDs {
+		if _, cred, ok := s.ensureLinkedOutboundRelaySecretsInDB(ctx, oid, inboundID); ok {
+			creds = append(creds, cred)
+		}
+	}
+	return creds
+}
+
+// reconcileLinkedOutboundRuntimeSettings ensures a linked outbound's compiled runtime settings
+// carry its dedicated internal relay credential (auto-upgrading legacy records in place).
+func (s *Service) reconcileLinkedOutboundRuntimeSettings(ctx context.Context, outboundID, sourceInboundID, outboundProto string, merged map[string]any) {
 	if strings.TrimSpace(sourceInboundID) == "" || merged == nil || strings.EqualFold(outboundProto, "freedom") {
 		return
 	}
-	draft, err := s.BuildOutboundFromInbound(ctx, sourceInboundID)
-	if err != nil || draft == nil || !strings.EqualFold(draft.Protocol, outboundProto) {
+	nextSec, _, ok := s.ensureLinkedOutboundRelaySecretsInDB(ctx, outboundID, sourceInboundID)
+	if !ok {
 		return
 	}
-	creds, _ := s.compileInboundCredentials(ctx, sourceInboundID, draft.Protocol)
-	ssMethod := outboundStringVal(draft.Settings, "method")
-	if ssMethod == "" {
-		ssMethod = outboundStringVal(draft.Settings, "ss_method")
-	}
-	ssServerKey := outboundStringVal(draft.Secrets, "server_key")
-	curSec := map[string]any{}
 	for _, k := range []string{"uuid", "password", "server_key", "username"} {
-		if v := outboundStringVal(merged, k); v != "" {
-			curSec[k] = v
-		}
-	}
-	nextSec := reconcileLinkedOutboundSecrets(draft.Protocol, ssMethod, ssServerKey, creds, draft.Secrets, curSec, false)
-	for _, k := range []string{"uuid", "password", "server_key", "username"} {
-		if v, ok := nextSec[k]; ok {
+		if v, exists := nextSec[k]; exists {
 			merged[k] = v
 		} else {
 			delete(merged, k)
 		}
 	}
-}
-
-func reconcileLinkedOutboundSecrets(
-	protocol, ssMethod, ssServerKey string,
-	creds []wsproto.ExplicitCredential,
-	draftSecrets, curSecrets map[string]any,
-	protocolChanged bool,
-) map[string]any {
-	next := make(map[string]any)
-	if !protocolChanged {
-		for k, v := range curSecrets {
-			next[k] = v
-		}
-	}
-
-	proto := strings.ToLower(strings.TrimSpace(protocol))
-	switch proto {
-	case "shadowsocks":
-		delete(next, "uuid")
-		delete(next, "username")
-		isSS2022 := strings.HasPrefix(strings.ToLower(strings.TrimSpace(ssMethod)), "2022-")
-		curPass := outboundStringVal(next, "password")
-		if isSS2022 {
-			if ssServerKey != "" {
-				next["server_key"] = ssServerKey
-			}
-			if len(creds) == 0 {
-				// Single-user SS-2022 mode (Xray ServerConfig / sing-box newInbound): password MUST be server_key only.
-				if ssServerKey != "" {
-					next["password"] = ssServerKey
-				}
-			} else {
-				// Multi-user EIH SS-2022 mode: password MUST be server_key:user_key for an active client.
-				valid := false
-				for _, c := range creds {
-					if c.Password != "" && ssServerKey != "" && curPass == ssServerKey+":"+c.Password {
-						valid = true
-						break
-					}
-				}
-				if !valid {
-					if pw := outboundStringVal(draftSecrets, "password"); pw != "" {
-						next["password"] = pw
-					} else if ssServerKey != "" && creds[0].Password != "" {
-						next["password"] = ssServerKey + ":" + creds[0].Password
-					}
-				}
-			}
-		} else {
-			delete(next, "server_key")
-			if len(creds) > 0 {
-				valid := false
-				for _, c := range creds {
-					if c.Password != "" && curPass == c.Password {
-						valid = true
-						break
-					}
-				}
-				if !valid && creds[0].Password != "" {
-					next["password"] = creds[0].Password
-				}
-			}
-		}
-
-	case "vless", "vmess":
-		delete(next, "password")
-		delete(next, "server_key")
-		delete(next, "username")
-		if len(creds) > 0 {
-			curUUID := outboundStringVal(next, "uuid")
-			valid := false
-			for _, c := range creds {
-				if c.UUID != "" && curUUID == c.UUID {
-					valid = true
-					break
-				}
-			}
-			if !valid && creds[0].UUID != "" {
-				next["uuid"] = creds[0].UUID
-			}
-		} else if uid := outboundStringVal(draftSecrets, "uuid"); uid != "" && outboundStringVal(next, "uuid") == "" {
-			next["uuid"] = uid
-		}
-
-	case "trojan", "anytls", "hysteria2":
-		delete(next, "uuid")
-		delete(next, "server_key")
-		delete(next, "username")
-		if len(creds) > 0 {
-			curPass := outboundStringVal(next, "password")
-			valid := false
-			for _, c := range creds {
-				if c.Password != "" && curPass == c.Password {
-					valid = true
-					break
-				}
-			}
-			if !valid && creds[0].Password != "" {
-				next["password"] = creds[0].Password
-			}
-		} else if pw := outboundStringVal(draftSecrets, "password"); pw != "" && outboundStringVal(next, "password") == "" {
-			next["password"] = pw
-		}
-
-	case "tuic":
-		delete(next, "server_key")
-		delete(next, "username")
-		if len(creds) > 0 {
-			curUUID := outboundStringVal(next, "uuid")
-			curPass := outboundStringVal(next, "password")
-			valid := false
-			for _, c := range creds {
-				if c.UUID != "" && curUUID == c.UUID && curPass == c.Password {
-					valid = true
-					break
-				}
-			}
-			if !valid {
-				if creds[0].UUID != "" {
-					next["uuid"] = creds[0].UUID
-				}
-				if creds[0].Password != "" {
-					next["password"] = creds[0].Password
-				}
-			}
-		} else {
-			if uid := outboundStringVal(draftSecrets, "uuid"); uid != "" && outboundStringVal(next, "uuid") == "" {
-				next["uuid"] = uid
-			}
-			if pw := outboundStringVal(draftSecrets, "password"); pw != "" && outboundStringVal(next, "password") == "" {
-				next["password"] = pw
-			}
-		}
-
-	case "http", "socks":
-		delete(next, "uuid")
-		delete(next, "server_key")
-		curUser := outboundStringVal(next, "username")
-		curPass := outboundStringVal(next, "password")
-		valid := false
-		if draftUser := outboundStringVal(draftSecrets, "username"); draftUser != "" && curUser == draftUser && curPass == outboundStringVal(draftSecrets, "password") {
-			valid = true
-		}
-		if !valid {
-			for _, c := range creds {
-				if c.AuthUser != "" && curUser == c.AuthUser && curPass == c.Password {
-					valid = true
-					break
-				}
-			}
-		}
-		if !valid {
-			if u := outboundStringVal(draftSecrets, "username"); u != "" {
-				next["username"] = u
-				next["password"] = outboundStringVal(draftSecrets, "password")
-			} else if len(creds) > 0 && creds[0].AuthUser != "" {
-				next["username"] = creds[0].AuthUser
-				next["password"] = creds[0].Password
-			}
-		}
-	}
-	return next
 }
 
 // listLinkedOutboundNodesForInbound returns deduplicated node UUIDs bound to outbounds importing inboundID.
@@ -1110,7 +1281,6 @@ func (s *Service) syncLinkedOutboundsForInbound(ctx context.Context, inboundID s
 	if err != nil || draft == nil {
 		return nil
 	}
-	creds, _ := s.compileInboundCredentials(ctx, inboundID, draft.Protocol)
 	ssMethod := outboundStringVal(draft.Settings, "method")
 	if ssMethod == "" {
 		ssMethod = outboundStringVal(draft.Settings, "ss_method")
@@ -1141,7 +1311,7 @@ func (s *Service) syncLinkedOutboundsForInbound(ctx context.Context, inboundID s
 			}
 		}
 		protocolChanged := !strings.EqualFold(ob.protocol, draft.Protocol)
-		nextSecrets := reconcileLinkedOutboundSecrets(draft.Protocol, ssMethod, ssServerKey, creds, draft.Secrets, curSecrets, protocolChanged)
+		nextSecrets := buildDedicatedRelaySecrets(draft.Protocol, ssMethod, ssServerKey, ob.id, curSecrets, protocolChanged)
 
 		curSettingsCanon, _ := json.Marshal(curSettings)
 		nextSettingsCanon, _ := json.Marshal(nextSettings)

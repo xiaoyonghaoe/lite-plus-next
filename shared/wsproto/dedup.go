@@ -3,6 +3,7 @@ package wsproto
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"sync"
 )
 
@@ -91,4 +92,21 @@ func (r *RequestDedupRing) Len() int {
 func UsageDedupKey(nodeUUID, batchID, userID string) string {
 	sum := sha256.Sum256([]byte("usage:" + nodeUUID + ":" + batchID + ":" + userID))
 	return hex.EncodeToString(sum[:])
+}
+
+// InternalRelayAuthPrefix identifies system-managed internal relay credentials injected into
+// landing inbounds for linked outbounds (source_inbound_id). Agent interceptors and Panel
+// usage ingestion exempt these identities from user quotas, rate limits, online IP tracking,
+// and user traffic/domain stats so relayed traffic is never double-counted or coupled to end users.
+const InternalRelayAuthPrefix = "__relay:"
+
+// InternalRelayAuthUser returns the canonical auth_user identifier for a linked outbound's
+// dedicated internal relay credential.
+func InternalRelayAuthUser(outboundID string) string {
+	return InternalRelayAuthPrefix + strings.TrimSpace(outboundID)
+}
+
+// IsInternalRelayUser reports whether id represents a system-managed internal relay identity.
+func IsInternalRelayUser(id string) bool {
+	return strings.HasPrefix(strings.TrimSpace(id), InternalRelayAuthPrefix)
 }

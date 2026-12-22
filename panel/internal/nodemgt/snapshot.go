@@ -121,7 +121,28 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 				})
 			}
 		}
+		// Inject dedicated system-managed internal relay credentials for any enabled outbounds
+		// referencing this inbound via source_inbound_id (zero user coupling, zero double-counting).
+		if relayCreds := s.compileLinkedRelayCredentialsForInbound(ctx, inb.ID); len(relayCreds) > 0 {
+			seenAuth := make(map[string]struct{}, len(creds))
+			for _, c := range creds {
+				seenAuth[c.AuthUser] = struct{}{}
+			}
+			for _, rc := range relayCreds {
+				if rc.AuthUser == "" {
+					continue
+				}
+				if _, dup := seenAuth[rc.AuthUser]; dup {
+					continue
+				}
+				seenAuth[rc.AuthUser] = struct{}{}
+				creds = append(creds, rc)
+			}
+		}
 		for _, c := range creds {
+			if wsproto.IsInternalRelayUser(c.AuthUser) {
+				continue
+			}
 			var vid int64
 			if c.VirtualInboundID != "" {
 				fmt.Sscanf(c.VirtualInboundID, "%d", &vid)
@@ -172,7 +193,7 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 			}
 		}
 		if ob.SourceInboundID != "" {
-			s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.SourceInboundID, ob.Protocol, merged)
+			s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.ID, ob.SourceInboundID, ob.Protocol, merged)
 		}
 		// Normalize outbound keys for Agent proxy compiler (method & password).
 		if _, hasMethod := merged["method"]; !hasMethod {

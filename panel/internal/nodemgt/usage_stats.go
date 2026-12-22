@@ -126,7 +126,7 @@ func (s *Service) HandleMetricsUsage(ctx context.Context, nodeUUID string, frame
 	}
 	perUser := make(map[string]*userDelta)
 	for _, rec := range payload.Records {
-		if rec.UserID == "" || (rec.UploadBytes <= 0 && rec.DownloadBytes <= 0) {
+		if rec.UserID == "" || wsproto.IsInternalRelayUser(rec.UserID) || (rec.UploadBytes <= 0 && rec.DownloadBytes <= 0) {
 			continue
 		}
 		d, ok := perUser[rec.UserID]
@@ -214,7 +214,7 @@ func (s *Service) HandleMetricsUsage(ctx context.Context, nodeUUID string, frame
 
 	// Upsert active public online IPs (45s window; skip loopback/unspecified & respect ips_cleared_at).
 	for _, oip := range payload.OnlineIPs {
-		if oip.UserID == "" || !isPublicOnlineIP(oip.IP) {
+		if oip.UserID == "" || wsproto.IsInternalRelayUser(oip.UserID) || !isPublicOnlineIP(oip.IP) {
 			continue
 		}
 		seenAt := now
@@ -287,7 +287,7 @@ func (s *Service) recordRollingStatsBuckets(
 		bStart := bucketStartUTC(ts, gran)
 
 		for _, rec := range records {
-			if rec.UserID == "" || dedupSkipped[rec.UserID] || (rec.UploadBytes <= 0 && rec.DownloadBytes <= 0) {
+			if rec.UserID == "" || wsproto.IsInternalRelayUser(rec.UserID) || dedupSkipped[rec.UserID] || (rec.UploadBytes <= 0 && rec.DownloadBytes <= 0) {
 				continue
 			}
 			var vidSQL sql.NullInt64
@@ -300,7 +300,7 @@ func (s *Service) recordRollingStatsBuckets(
 		}
 
 		for _, dom := range topDomains {
-			if dom.UserID == "" || dedupSkipped[dom.UserID] || strings.TrimSpace(dom.RootDomain) == "" {
+			if dom.UserID == "" || wsproto.IsInternalRelayUser(dom.UserID) || dedupSkipped[dom.UserID] || strings.TrimSpace(dom.RootDomain) == "" {
 				continue
 			}
 			if dom.UploadBytes <= 0 && dom.DownloadBytes <= 0 {

@@ -271,4 +271,130 @@ func TestLiveEmbeddedXrayVirtualInboundRouteToSS2022MultiAndSingleUser(t *testin
 
 	t.Run("MultiUserEIH", func(t *testing.T) { runCase(t, true) })
 	t.Run("SingleUser", func(t *testing.T) { runCase(t, false) })
+
+	// Method 1 end-to-end verification: dedicated __relay:<obID> internal credential on node1
+	// relays traffic cleanly with ZERO user usage/domain/IP double-counting on node1 while node2
+	// still counts the real end-user u-home accurately!
+	t.Run("InternalRelayZeroDoubleCount", func(t *testing.T) {
+		node1Port := reserveFreeTCPPort(t)
+		node2Port := reserveFreeTCPPort(t)
+
+		node1Layout := agentrt.NewLayout(t.TempDir())
+		_ = node1Layout.EnsureDirs()
+		node1Mgr := NewManager(ManagerConfig{Layout: node1Layout})
+		defer node1Mgr.Stop(context.Background())
+
+		node2Layout := agentrt.NewLayout(t.TempDir())
+		_ = node2Layout.EnsureDirs()
+		node2Mgr := NewManager(ManagerConfig{Layout: node2Layout})
+		defer node2Mgr.Stop(context.Background())
+
+		relayAuth := wsproto.InternalRelayAuthUser("53f58fb8")
+		relayKey := base64.StdEncoding.EncodeToString([]byte("relaykey12345678"))
+		regularUserKey := base64.StdEncoding.EncodeToString([]byte("regularuser12345"))
+
+		if _, err := node1Mgr.ApplyConfig(context.Background(), wsproto.ProxyConfigApplyPayload{
+			Revision:  1,
+			DialStack: "ipv4",
+			StatsOn:   true,
+			Inbounds: []wsproto.ProxyInboundSpec{
+				{
+					ID:       "1f66c96d",
+					Tag:      "inb-1f66c96d",
+					Core:     CoreXray,
+					Protocol: "shadowsocks",
+					Listen:   "127.0.0.1",
+					Stack:    "ipv4",
+					Port:     node1Port,
+					Settings: map[string]any{
+						"method":          "2022-blake3-aes-128-gcm",
+						"server_password": ssServerKey,
+						"ss_network":      "tcp",
+					},
+					Credentials: []wsproto.ExplicitCredential{
+						{UserID: "u-c", AuthUser: "u-c", Password: regularUserKey},
+						{UserID: "", AuthUser: relayAuth, Password: relayKey},
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("node1 ApplyConfig: %v", err)
+		}
+
+		if _, err := node2Mgr.ApplyConfig(context.Background(), wsproto.ProxyConfigApplyPayload{
+			Revision:  1,
+			DialStack: "ipv4",
+			StatsOn:   true,
+			Inbounds: []wsproto.ProxyInboundSpec{
+				{
+					ID:        "8c53858d",
+					Tag:       "inb-8c53858d",
+					Core:      CoreXray,
+					Protocol:  "vless",
+					Listen:    "127.0.0.1",
+					Stack:     "ipv4",
+					Port:      node2Port,
+					Transport: "tcp",
+					Security:  "none",
+					Credentials: []wsproto.ExplicitCredential{
+						{UserID: "u-home", AuthUser: "u-home@v1", VirtualInboundID: "1", UUID: vlessHomeUUID},
+					},
+				},
+			},
+			Outbounds: []wsproto.ProxyOutboundSpec{
+				{
+					ID:       "53f58fb8",
+					Tag:      "ss-2022",
+					Protocol: "shadowsocks",
+					Address:  "127.0.0.1",
+					Port:     node1Port,
+					Settings: map[string]any{
+						"method":   "2022-blake3-aes-128-gcm",
+						"password": ssServerKey + ":" + relayKey,
+					},
+				},
+			},
+			Routes: []wsproto.ProxyRouteSpec{
+				{
+					ID:          "bd859a27",
+					Priority:    100,
+					InboundTags: []string{"inb-8c53858d"},
+					AuthUsers:   []string{"u-home@v1"},
+					OutboundTag: "ss-2022",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("node2 ApplyConfig: %v", err)
+		}
+
+		code, body := dialThroughSingBoxClient(t, map[string]any{
+			"type":        "vless",
+			"tag":         "client",
+			"server":      "127.0.0.1",
+			"server_port": node2Port,
+			"uuid":        vlessHomeUUID,
+		}, targetSrv.URL)
+		if code != http.StatusOK || body != targetPayload {
+			t.Fatalf("internal relay path failed: code=%d body=%q", code, body)
+		}
+
+		// Entry node2 MUST account traffic once under u-home!
+		node2Batch := node2Mgr.Interceptor().FlushUsageBatch()
+		var uHomeBytes int64
+		for _, rec := range node2Batch.Records {
+			if rec.UserID == "u-home" {
+				uHomeBytes += rec.UploadBytes + rec.DownloadBytes
+			}
+		}
+		if uHomeBytes == 0 {
+			t.Fatalf("expected entry node2 to record u-home traffic, got records=%+v", node2Batch.Records)
+		}
+
+		// Landing node1 MUST record ZERO user/domain/IP stats for __relay:53f58fb8 (and ZERO for user u-c)!
+		node1Batch := node1Mgr.Interceptor().FlushUsageBatch()
+		if len(node1Batch.Records) != 0 || len(node1Batch.TopDomains) != 0 || len(node1Batch.OnlineIPs) != 0 {
+			t.Fatalf("expected ZERO double-counted stats on landing node1 for __relay traffic, got records=%+v domains=%+v ips=%+v",
+				node1Batch.Records, node1Batch.TopDomains, node1Batch.OnlineIPs)
+		}
+	})
 }

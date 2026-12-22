@@ -141,7 +141,7 @@ func parseSSURI(raw string) (*OutboundInput, error) {
 		Protocol: "shadowsocks",
 		Address:  host,
 		Port:     port,
-		Settings: map[string]any{"ss_method": method},
+		Settings: map[string]any{"method": method, "ss_method": method},
 		Secrets:  map[string]any{"password": password},
 	}, nil
 }
@@ -228,16 +228,34 @@ func parseURLBasedURI(scheme, raw string) (*OutboundInput, error) {
 		settings["reality_short_id"] = v
 	}
 	if v := q.Get("path"); v != "" {
-		settings["ws_path"] = v
+		tr := strings.ToLower(q.Get("type"))
+		if tr == "httpupgrade" || tr == "xhttp" || tr == "splithttp" {
+			settings["http_path"] = v
+		} else {
+			settings["ws_path"] = v
+		}
 	}
 	if v := q.Get("host"); v != "" {
-		settings["ws_host"] = v
+		tr := strings.ToLower(q.Get("type"))
+		if tr == "httpupgrade" || tr == "xhttp" || tr == "splithttp" {
+			settings["http_host"] = v
+		} else {
+			settings["ws_host"] = v
+		}
+	}
+	if v := q.Get("mode"); v != "" {
+		settings["http_mode"] = v
 	}
 	if v := q.Get("serviceName"); v != "" {
 		settings["grpc_service"] = v
 	}
 	if v := q.Get("alpn"); v != "" {
 		settings["alpn"] = v
+	}
+	if v := q.Get("insecure"); v == "1" || strings.EqualFold(v, "true") {
+		settings["insecure"] = true
+	} else if v := q.Get("allowInsecure"); v == "1" || strings.EqualFold(v, "true") {
+		settings["insecure"] = true
 	}
 	if v := q.Get("obfs"); v != "" {
 		settings["obfs_type"] = v

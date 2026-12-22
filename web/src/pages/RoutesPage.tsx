@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   useDeleteRouteMutation,
+  useExportShadowrocketMutation,
   useGeoDataConfig,
   useInbounds,
   useOutbounds,
@@ -76,6 +77,7 @@ export function RoutesPage() {
   const deleteRouteMutation = useDeleteRouteMutation();
   const saveGeoMutation = useSaveGeoDataConfigMutation();
   const refreshGeoMutation = useRefreshGeoDataMutation();
+  const exportShadowrocketMutation = useExportShadowrocketMutation();
   const hitTestMutation = useRouteHitTestMutation();
 
   const [tab, setTab] = useState<RouteTab>('rules');
@@ -107,6 +109,17 @@ export function RoutesPage() {
 
   const effectiveGeo = geoDraft ?? geoQuery.data ?? DEFAULT_GEO;
   const serverNameMap = useMemo(() => new Map(servers.map((s) => [s.uuid, s.name])), [servers]);
+  const inboundLookup = useMemo(() => new Map(inbounds.map((i) => [i.id, i])), [inbounds]);
+
+  const resolveSourceLabels = (src: RouteSourceRef): { inboundName: string; virtualName: string } => {
+    const inb = inboundLookup.get(src.inbound_id);
+    const inboundName = src.inbound_name || inb?.name || src.inbound_id;
+    let virtualName = src.virtual_inbound_name || '';
+    if (!virtualName && src.virtual_inbound_id !== null && src.virtual_inbound_id !== undefined && inb) {
+      virtualName = inb.virtual_inbounds.find((v) => v.id === src.virtual_inbound_id)?.name || '';
+    }
+    return { inboundName, virtualName };
+  };
 
   const filteredRoutes = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -269,6 +282,7 @@ export function RoutesPage() {
     setErrorState(null);
     try {
       await saveGeoMutation.mutateAsync({ ...effectiveGeo, strict_parity: true });
+      setGeoDraft(null);
       setNotice('GeoData 规则源配置已保存 (strict_parity: true)');
     } catch (err) {
       setErrorState(err);
@@ -279,6 +293,7 @@ export function RoutesPage() {
     setErrorState(null);
     try {
       const res = await refreshGeoMutation.mutateAsync();
+      setGeoDraft(null);
       setNotice(`GeoData manifest 检查完成${res.tag ? `：当前版本 ${res.tag}` : ''}`);
     } catch (err) {
       setErrorState(err);
@@ -286,17 +301,20 @@ export function RoutesPage() {
   };
 
   const handleExportShadowrocketList = async () => {
-    const base = effectiveGeo.mirror_base_url
-      .replace('{repo}', effectiveGeo.repo)
-      .replace('{branch}', effectiveGeo.branch)
-      .replace('{path}', `${effectiveGeo.path_prefix ? `${effectiveGeo.path_prefix}/` : ''}shadowrocket/`);
-    const ok = await copyText(base);
-    if (ok) {
-      setErrorState(null);
-      setNotice(`已复制 ✓ Shadowrocket 规则清单基准地址：${base}`);
-    } else {
-      setNotice(null);
-      setErrorState(new Error(`剪贴板写入受限，请手动复制：${base}`));
+    setErrorState(null);
+    try {
+      const text = await exportShadowrocketMutation.mutateAsync('ruleset');
+      const lineCount = text
+        .split('\n')
+        .filter((l) => l.trim().length > 0 && !l.trim().startsWith('#')).length;
+      const ok = await copyText(text);
+      if (ok) {
+        setNotice(`已从后端导出并复制 ✓ Shadowrocket 规则清单（共 ${lineCount} 条 RULE-SET）`);
+      } else {
+        setNotice(`已导出 Shadowrocket 规则清单（共 ${lineCount} 条，剪贴板受限）`);
+      }
+    } catch (err) {
+      setErrorState(err);
     }
   };
 
@@ -307,10 +325,22 @@ export function RoutesPage() {
     setErrorState(null);
     try {
       const nodeId = testNode || servers[0]?.uuid || '';
-      const inbId = testInbound || inbounds[0]?.id || '';
+      let inbId = inbounds[0]?.id || '';
+      let virtualInboundId: number | null | undefined = undefined;
+      if (testInbound) {
+        const [parsedInb, parsedVid] = testInbound.split('::');
+        inbId = parsedInb || '';
+        if (parsedVid) {
+          const vidNum = Number(parsedVid);
+          if (Number.isFinite(vidNum)) {
+            virtualInboundId = vidNum;
+          }
+        }
+      }
       const res = await hitTestMutation.mutateAsync({
         node_uuid: nodeId,
         inbound_id: inbId,
+        ...(virtualInboundId !== undefined ? { virtual_inbound_id: virtualInboundId } : {}),
         user_id: testUser || undefined,
         target: tgt,
         port: testPort,
@@ -323,15 +353,19 @@ export function RoutesPage() {
   };
 
   const filteredGeoCatalog = useMemo(() => {
+    const sourceCatalog =
+      effectiveGeo.catalog && effectiveGeo.catalog.length > 0
+        ? effectiveGeo.catalog
+        : BUILTIN_GEO_RULES;
     const q = catalogSearch.trim().toLowerCase();
-    if (!q) return BUILTIN_GEO_RULES;
-    return BUILTIN_GEO_RULES.filter(
+    if (!q) return sourceCatalog;
+    return sourceCatalog.filter(
       (g) =>
         g.code.toLowerCase().includes(q) ||
         g.label.toLowerCase().includes(q) ||
         g.category.toLowerCase().includes(q),
     );
-  }, [catalogSearch]);
+  }, [catalogSearch, effectiveGeo.catalog]);
 
   return (
     <section className="space-y-4 text-xs">
@@ -442,15 +476,18 @@ export function RoutesPage() {
                           <div className="font-medium">{r.name}</div>
                           {r.sources.length > 0 ? (
                             <div className="mt-1 flex flex-wrap gap-1">
-                              {r.sources.map((src, i) => (
-                                <span
-                                  key={`${src.inbound_id}-${src.virtual_inbound_id ?? 'p'}-${i}`}
-                                  className="px-1.5 py-0.5 rounded pill-primary text-[11px]"
-                                >
-                                  {src.inbound_name || src.inbound_id}
-                                  {src.virtual_inbound_name ? ` [${src.virtual_inbound_name}]` : ''}
-                                </span>
-                              ))}
+                              {r.sources.map((src, i) => {
+                                const resolved = resolveSourceLabels(src);
+                                return (
+                                  <span
+                                    key={`${src.inbound_id}-${src.virtual_inbound_id ?? 'p'}-${i}`}
+                                    className="px-1.5 py-0.5 rounded pill-primary text-[11px]"
+                                  >
+                                    {resolved.inboundName}
+                                    {resolved.virtualName ? ` [${resolved.virtualName}]` : ''}
+                                  </span>
+                                );
+                              })}
                             </div>
                           ) : (
                             <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
@@ -763,10 +800,11 @@ export function RoutesPage() {
                   </div>
                   <button
                     type="button"
+                    disabled={exportShadowrocketMutation.isPending}
                     onClick={() => void handleExportShadowrocketList()}
-                    className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--primary)]"
+                    className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--primary)] disabled:opacity-50"
                   >
-                    复制清单地址
+                    {exportShadowrocketMutation.isPending ? '导出中...' : '导出并复制清单'}
                   </button>
                 </div>
               </div>
@@ -852,11 +890,16 @@ export function RoutesPage() {
                 className="w-full px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="">自动首入站</option>
-                {inbounds.map((i) => (
+                {inbounds.flatMap((i) => [
                   <option key={i.id} value={i.id}>
                     {i.name} ({i.core})
-                  </option>
-                ))}
+                  </option>,
+                  ...i.virtual_inbounds.map((v) => (
+                    <option key={`${i.id}::${v.id}`} value={`${i.id}::${v.id}`}>
+                      {i.name} [{v.name}] ({i.core})
+                    </option>
+                  )),
+                ])}
               </select>
             </label>
             <label className="space-y-1">
@@ -1059,9 +1102,15 @@ export function RoutesPage() {
             <span className="text-[var(--muted-foreground)]">故障备用策略</span>
             <select
               value={draft.failover_policy}
-              onChange={(e) =>
-                setDraft({ ...draft, failover_policy: e.target.value as 'none' | 'failover' })
-              }
+              onChange={(e) => {
+                const next = e.target.value as 'none' | 'failover';
+                setDraft((prev) => ({
+                  ...prev,
+                  failover_policy: next,
+                  backup_outbound_tag:
+                    next === 'failover' ? prev.backup_outbound_tag || 'direct' : '',
+                }));
+              }}
               className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             >
               <option value="none">无备用</option>

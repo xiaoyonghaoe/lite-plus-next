@@ -71,3 +71,46 @@ export async function apiRequest<TResponse>(
 
   return parsed as TResponse;
 }
+
+export async function apiRequestText(
+  path: string,
+  options: RequestOptions = {},
+): Promise<string> {
+  const { method = 'GET', body, headers = {}, signal } = options;
+  const reqHeaders: Record<string, string> = {
+    Accept: 'text/plain, application/json',
+    ...headers,
+  };
+  let serializedBody: string | undefined;
+  if (body !== undefined) {
+    reqHeaders['Content-Type'] = 'application/json';
+    serializedBody = JSON.stringify(body);
+  }
+
+  const response = await fetch(path, {
+    method,
+    credentials: 'include',
+    headers: reqHeaders,
+    body: serializedBody,
+    signal,
+  });
+
+  const text = await response.text();
+  if (!response.ok) {
+    let parsed: unknown = undefined;
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      parsed = undefined;
+    }
+    const validated = ApiErrorSchema.safeParse(parsed);
+    if (validated.success) {
+      throw new ApiClientError(response.status, validated.data);
+    }
+    throw new ApiClientError(response.status, {
+      code: 'HTTP_ERROR',
+      message: text || `Request failed with status ${response.status}`,
+    });
+  }
+  return text;
+}

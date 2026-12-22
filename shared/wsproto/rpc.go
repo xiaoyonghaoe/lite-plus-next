@@ -289,12 +289,12 @@ type ProxyOutboundProbeRequest struct {
 }
 
 type ProxyOutboundProbeResponse struct {
-	OK            bool    `json:"ok"`
-	TCPRTTMs      float64 `json:"tcp_rtt_ms"`
-	HTTPRTTMs     float64 `json:"http_rtt_ms"`
-	EgressIP      string  `json:"egress_ip,omitempty"`
-	ErrorCategory string  `json:"error_category,omitempty"`
-	ErrorDetail   string  `json:"error_detail,omitempty"`
+	OK            bool     `json:"ok"`
+	TCPRTTMs      *float64 `json:"tcp_rtt_ms"`
+	HTTPRTTMs     *float64 `json:"http_rtt_ms"`
+	EgressIP      string   `json:"egress_ip,omitempty"`
+	ErrorCategory string   `json:"error_category,omitempty"`
+	ErrorDetail   string   `json:"error_detail,omitempty"`
 }
 
 type ProxyRealityProbeRequest struct {

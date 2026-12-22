@@ -286,6 +286,10 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 		{"type": "direct", "tag": "direct"},
 		{"type": "block", "tag": "block"},
 	}
+	outboundTags := map[string]struct{}{
+		"direct": {},
+		"block":  {},
+	}
 	for _, ob := range p.Outbounds {
 		if ob.Tag == "direct" || ob.Tag == "block" {
 			continue
@@ -295,6 +299,7 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 			return nil, false, err
 		}
 		outbounds = append(outbounds, compiled)
+		outboundTags[ob.Tag] = struct{}{}
 	}
 
 	var ruleSets []map[string]any
@@ -328,11 +333,33 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 			"action":  "sniff",
 		})
 	}
-	for _, rt := range sortedRoutes {
+	for idx, rt := range sortedRoutes {
 		if len(rt.InboundTags) > 0 && !intersectsTagMap(rt.InboundTags, singTags) {
 			continue
 		}
-		rule, err := compileSingBoxRoute(rt, singTags, addRuleSet)
+		targetTag := rt.OutboundTag
+		if strings.EqualFold(rt.FailoverPolicy, "failover") && rt.BackupOutbound != "" && rt.BackupOutbound != rt.OutboundTag {
+			if _, okPrimary := outboundTags[rt.OutboundTag]; okPrimary {
+				if _, okBackup := outboundTags[rt.BackupOutbound]; okBackup {
+					foTag := fmt.Sprintf("failover-%s-%d", sanitizeCode(rt.ID), idx)
+					if _, exists := outboundTags[foTag]; !exists {
+						outbounds = append(outbounds, map[string]any{
+							"type":      "urltest",
+							"tag":       foTag,
+							"outbounds": []string{rt.OutboundTag, rt.BackupOutbound},
+							"url":       "https://www.gstatic.com/generate_204",
+							"interval":  "3m",
+							"tolerance": 150,
+						})
+						outboundTags[foTag] = struct{}{}
+					}
+					targetTag = foTag
+				}
+			}
+		}
+		rtCopy := rt
+		rtCopy.OutboundTag = targetTag
+		rule, err := compileSingBoxRoute(rtCopy, singTags, addRuleSet)
 		if err != nil {
 			return nil, false, err
 		}
@@ -604,26 +631,194 @@ func compileSingBoxOutbound(ob wsproto.ProxyOutboundSpec) (map[string]any, error
 		"server":      ob.Address,
 		"server_port": ob.Port,
 	}
-	for _, k := range []string{"uuid", "password", "method", "flow", "username", "congestion_control"} {
-		if v := strSetting(ob.Settings, k); v != "" {
-			m[k] = v
+	switch proto {
+	case "vless":
+		if v := strSetting(ob.Settings, "uuid"); v != "" {
+			m["uuid"] = v
 		}
-	}
-	if sni := strSetting(ob.Settings, "sni"); sni != "" || strings.EqualFold(strSetting(ob.Settings, "security"), "tls") || strings.EqualFold(strSetting(ob.Settings, "security"), "reality") {
-		tlsObj := map[string]any{"enabled": true}
-		if sni != "" {
-			tlsObj["server_name"] = sni
+		if flow := strSetting(ob.Settings, "flow"); flow != "" {
+			if flow == "xtls-rprx-vision-udp443" {
+				flow = "xtls-rprx-vision"
+			}
+			m["flow"] = flow
 		}
-		if strings.EqualFold(strSetting(ob.Settings, "security"), "reality") {
-			tlsObj["reality"] = map[string]any{
-				"enabled":    true,
-				"public_key": strSetting(ob.Settings, "reality_public_key"),
-				"short_id":   strSetting(ob.Settings, "reality_short_id"),
+		applySingBoxOutboundTransport(m, ob.Settings)
+		applySingBoxOutboundTLS(m, ob, false)
+	case "vmess":
+		if v := strSetting(ob.Settings, "uuid"); v != "" {
+			m["uuid"] = v
+		}
+		sec := strSetting(ob.Settings, "cipher")
+		if sec == "" {
+			sec = "auto"
+		}
+		m["security"] = sec
+		m["alter_id"] = 0
+		applySingBoxOutboundTransport(m, ob.Settings)
+		applySingBoxOutboundTLS(m, ob, false)
+	case "trojan":
+		if v := strSetting(ob.Settings, "password"); v != "" {
+			m["password"] = v
+		}
+		applySingBoxOutboundTransport(m, ob.Settings)
+		applySingBoxOutboundTLS(m, ob, true)
+	case "shadowsocks":
+		method := strSetting(ob.Settings, "method")
+		if method == "" {
+			method = strSetting(ob.Settings, "ss_method")
+		}
+		if method != "" {
+			m["method"] = method
+		}
+		if v := strSetting(ob.Settings, "password"); v != "" {
+			m["password"] = v
+		}
+	case "hysteria2":
+		if v := strSetting(ob.Settings, "password"); v != "" {
+			m["password"] = v
+		}
+		if up := intSetting(ob.Settings, "up_mbps"); up > 0 {
+			m["up_mbps"] = up
+		}
+		if dn := intSetting(ob.Settings, "down_mbps"); dn > 0 {
+			m["down_mbps"] = dn
+		}
+		if obfsPass := strSetting(ob.Settings, "obfs_password"); obfsPass != "" {
+			obfsType := strSetting(ob.Settings, "obfs_type")
+			if obfsType == "" {
+				obfsType = "salamander"
+			}
+			m["obfs"] = map[string]any{"type": obfsType, "password": obfsPass}
+		}
+		applySingBoxOutboundTLS(m, ob, true)
+	case "tuic":
+		if v := strSetting(ob.Settings, "uuid"); v != "" {
+			m["uuid"] = v
+		}
+		if v := strSetting(ob.Settings, "password"); v != "" {
+			m["password"] = v
+		}
+		cc := strSetting(ob.Settings, "congestion_control")
+		if cc == "" {
+			cc = "bbr"
+		}
+		m["congestion_control"] = cc
+		if boolSetting(ob.Settings, "zero_rtt_handshake", false) {
+			m["zero_rtt_handshake"] = true
+		}
+		applySingBoxOutboundTLS(m, ob, true)
+	case "anytls":
+		if v := strSetting(ob.Settings, "password"); v != "" {
+			m["password"] = v
+		}
+		applySingBoxOutboundTLS(m, ob, true)
+	case "http", "socks":
+		if u := strSetting(ob.Settings, "username"); u != "" {
+			m["username"] = u
+		}
+		if p := strSetting(ob.Settings, "password"); p != "" {
+			m["password"] = p
+		}
+		if proto == "http" {
+			applySingBoxOutboundTLS(m, ob, false)
+		}
+	default:
+		for _, k := range []string{"uuid", "password", "method", "flow", "username", "congestion_control"} {
+			if v := strSetting(ob.Settings, k); v != "" {
+				m[k] = v
 			}
 		}
-		m["tls"] = tlsObj
+		applySingBoxOutboundTLS(m, ob, false)
 	}
 	return m, nil
+}
+
+func applySingBoxOutboundTransport(m map[string]any, settings map[string]any) {
+	tr := strings.ToLower(strings.TrimSpace(strSetting(settings, "transport")))
+	switch tr {
+	case "ws":
+		path := strSetting(settings, "ws_path")
+		if path == "" {
+			path = "/"
+		}
+		wsCfg := map[string]any{"type": "ws", "path": path}
+		if host := strSetting(settings, "ws_host"); host != "" {
+			wsCfg["headers"] = map[string]any{"Host": host}
+		}
+		m["transport"] = wsCfg
+	case "grpc":
+		svc := strSetting(settings, "grpc_service")
+		if svc == "" {
+			svc = "gun"
+		}
+		m["transport"] = map[string]any{"type": "grpc", "service_name": svc}
+	case "httpupgrade":
+		path := strSetting(settings, "http_path")
+		if path == "" {
+			path = strSetting(settings, "ws_path")
+		}
+		if path == "" {
+			path = "/"
+		}
+		cfg := map[string]any{"type": "httpupgrade", "path": path}
+		host := strSetting(settings, "http_host")
+		if host == "" {
+			host = strSetting(settings, "ws_host")
+		}
+		if host != "" {
+			cfg["host"] = host
+		}
+		m["transport"] = cfg
+	}
+}
+
+func applySingBoxOutboundTLS(m map[string]any, ob wsproto.ProxyOutboundSpec, forceTLS bool) {
+	sec := strings.ToLower(strings.TrimSpace(strSetting(ob.Settings, "security")))
+	pubKey := strSetting(ob.Settings, "reality_public_key")
+	sni := strSetting(ob.Settings, "sni")
+	if forceTLS && sec == "" {
+		sec = "tls"
+	}
+	if sec != "tls" && sec != "reality" {
+		if pubKey != "" {
+			sec = "reality"
+		} else if sni != "" {
+			sec = "tls"
+		} else {
+			return
+		}
+	}
+	if sni == "" {
+		sni = ob.Address
+	}
+	tlsObj := map[string]any{
+		"enabled":     true,
+		"server_name": sni,
+	}
+	if boolSetting(ob.Settings, "insecure", false) {
+		tlsObj["insecure"] = true
+	}
+	if alpn := splitCSV(strSetting(ob.Settings, "alpn")); len(alpn) > 0 {
+		tlsObj["alpn"] = alpn
+	}
+	fp := strSetting(ob.Settings, "fingerprint")
+	if sec == "reality" {
+		if fp == "" {
+			fp = "chrome"
+		}
+		tlsObj["reality"] = map[string]any{
+			"enabled":    true,
+			"public_key": pubKey,
+			"short_id":   strSetting(ob.Settings, "reality_short_id"),
+		}
+	}
+	if fp != "" {
+		tlsObj["utls"] = map[string]any{
+			"enabled":     true,
+			"fingerprint": fp,
+		}
+	}
+	m["tls"] = tlsObj
 }
 
 func compileSingBoxRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string][]string, addRuleSet func(kind, code string) string) (map[string]any, error) {
@@ -771,6 +966,10 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 		},
 		{"tag": "block", "protocol": "blackhole"},
 	}
+	xrayOutboundTags := map[string]struct{}{
+		"direct": {},
+		"block":  {},
+	}
 	for _, ob := range p.Outbounds {
 		if ob.Tag == "direct" || ob.Tag == "block" {
 			continue
@@ -783,17 +982,36 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 			return nil, false, err
 		}
 		outbounds = append(outbounds, compiled)
+		xrayOutboundTags[ob.Tag] = struct{}{}
 	}
 
 	sortedRoutes := append([]wsproto.ProxyRouteSpec(nil), p.Routes...)
 	sort.SliceStable(sortedRoutes, func(i, j int) bool { return sortedRoutes[i].Priority < sortedRoutes[j].Priority })
 
 	var rules []map[string]any
-	for _, rt := range sortedRoutes {
+	var balancers []map[string]any
+	observatoryTags := make(map[string]struct{})
+	for idx, rt := range sortedRoutes {
 		if len(rt.InboundTags) > 0 && !intersectsTagMap(rt.InboundTags, xrayTags) {
 			continue
 		}
-		rule, err := compileXrayRoute(rt, xrayTags)
+		balancerTag := ""
+		if strings.EqualFold(rt.FailoverPolicy, "failover") && rt.BackupOutbound != "" && rt.BackupOutbound != rt.OutboundTag {
+			if _, okPrimary := xrayOutboundTags[rt.OutboundTag]; okPrimary {
+				if _, okBackup := xrayOutboundTags[rt.BackupOutbound]; okBackup {
+					balancerTag = fmt.Sprintf("failover-%s-%d", sanitizeCode(rt.ID), idx)
+					balancers = append(balancers, map[string]any{
+						"tag":         balancerTag,
+						"selector":    []string{rt.OutboundTag, rt.BackupOutbound},
+						"fallbackTag": rt.BackupOutbound,
+						"strategy":    map[string]any{"type": "leastPing"},
+					})
+					observatoryTags[rt.OutboundTag] = struct{}{}
+					observatoryTags[rt.BackupOutbound] = struct{}{}
+				}
+			}
+		}
+		rule, err := compileXrayRoute(rt, xrayTags, balancerTag)
 		if err != nil {
 			return nil, false, err
 		}
@@ -802,14 +1020,31 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 		}
 	}
 
+	routingObj := map[string]any{
+		"domainStrategy": "IPIfNonMatch",
+		"rules":          rules,
+	}
+	if len(balancers) > 0 {
+		routingObj["balancers"] = balancers
+	}
+
 	cfg := map[string]any{
 		"log":       map[string]any{"loglevel": "warning"},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
-		"routing": map[string]any{
-			"domainStrategy": "IPIfNonMatch",
-			"rules":          rules,
-		},
+		"routing":   routingObj,
+	}
+	if len(observatoryTags) > 0 {
+		subj := make([]string, 0, len(observatoryTags))
+		for t := range observatoryTags {
+			subj = append(subj, t)
+		}
+		sort.Strings(subj)
+		cfg["observatory"] = map[string]any{
+			"subjectSelector": subj,
+			"probeURL":        "https://www.gstatic.com/generate_204",
+			"probeInterval":   "3m",
+		}
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	return raw, true, err
@@ -1068,11 +1303,18 @@ func compileXrayStreamSettings(inb wsproto.ProxyInboundSpec, opts CompileOptions
 func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[string]any, error) {
 	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
 	if proto == "" || proto == "freedom" || proto == "direct" {
+		ds := xrayDomainStrategy(dialStack)
+		if custom := strings.TrimPrefix(strings.TrimSpace(strSetting(ob.Settings, "domain_strategy")), "xray-"); custom != "" {
+			switch custom {
+			case "AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4", "ForceIP", "ForceIPv4", "ForceIPv6":
+				ds = custom
+			}
+		}
 		return map[string]any{
 			"tag":      ob.Tag,
 			"protocol": "freedom",
 			"settings": map[string]any{
-				"domainStrategy": xrayDomainStrategy(dialStack),
+				"domainStrategy": ds,
 				"finalRules":     []map[string]any{{"action": "allow"}},
 			},
 		}, nil
@@ -1090,17 +1332,24 @@ func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[st
 		m["settings"] = map[string]any{
 			"vnext": []map[string]any{{"address": ob.Address, "port": ob.Port, "users": []map[string]any{user}}},
 		}
+		m["streamSettings"] = compileXrayOutboundStreamSettings(ob, false)
 	case "vmess":
 		m["settings"] = map[string]any{
 			"vnext": []map[string]any{{"address": ob.Address, "port": ob.Port, "users": []map[string]any{{"id": strSetting(ob.Settings, "uuid"), "security": "auto"}}}},
 		}
+		m["streamSettings"] = compileXrayOutboundStreamSettings(ob, false)
 	case "trojan":
 		m["settings"] = map[string]any{
 			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "password": strSetting(ob.Settings, "password")}},
 		}
+		m["streamSettings"] = compileXrayOutboundStreamSettings(ob, true)
 	case "shadowsocks":
+		method := strSetting(ob.Settings, "method")
+		if method == "" {
+			method = strSetting(ob.Settings, "ss_method")
+		}
 		m["settings"] = map[string]any{
-			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "method": strSetting(ob.Settings, "method"), "password": strSetting(ob.Settings, "password")}},
+			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "method": method, "password": strSetting(ob.Settings, "password")}},
 		}
 	case "http", "socks":
 		srv := map[string]any{"address": ob.Address, "port": ob.Port}
@@ -1108,12 +1357,132 @@ func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[st
 			srv["users"] = []map[string]any{{"user": u, "pass": strSetting(ob.Settings, "password")}}
 		}
 		m["settings"] = map[string]any{"servers": []map[string]any{srv}}
+		if proto == "http" && strings.EqualFold(strSetting(ob.Settings, "security"), "tls") {
+			m["streamSettings"] = compileXrayOutboundStreamSettings(ob, false)
+		}
 	}
 	return m, nil
 }
 
-func compileXrayRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string][]string) (map[string]any, error) {
-	rule := map[string]any{"type": "field", "outboundTag": rt.OutboundTag}
+func compileXrayOutboundStreamSettings(ob wsproto.ProxyOutboundSpec, forceTLS bool) map[string]any {
+	tr := strings.ToLower(strings.TrimSpace(strSetting(ob.Settings, "transport")))
+	if tr == "" || tr == "tcp" {
+		tr = "raw"
+	}
+	ss := map[string]any{"network": tr}
+	switch tr {
+	case "ws":
+		path := strSetting(ob.Settings, "ws_path")
+		if path == "" {
+			path = "/"
+		}
+		wsCfg := map[string]any{"path": path}
+		if host := strSetting(ob.Settings, "ws_host"); host != "" {
+			wsCfg["host"] = host
+		}
+		ss["wsSettings"] = wsCfg
+	case "grpc":
+		svc := strSetting(ob.Settings, "grpc_service")
+		if svc == "" {
+			svc = "gun"
+		}
+		ss["grpcSettings"] = map[string]any{"serviceName": svc}
+	case "httpupgrade":
+		path := strSetting(ob.Settings, "http_path")
+		if path == "" {
+			path = strSetting(ob.Settings, "ws_path")
+		}
+		if path == "" {
+			path = "/"
+		}
+		cfg := map[string]any{"path": path}
+		host := strSetting(ob.Settings, "http_host")
+		if host == "" {
+			host = strSetting(ob.Settings, "ws_host")
+		}
+		if host != "" {
+			cfg["host"] = host
+		}
+		ss["httpupgradeSettings"] = cfg
+	case "xhttp":
+		path := strSetting(ob.Settings, "http_path")
+		if path == "" {
+			path = strSetting(ob.Settings, "ws_path")
+		}
+		if path == "" {
+			path = "/"
+		}
+		mode := strSetting(ob.Settings, "http_mode")
+		if mode == "" {
+			mode = "auto"
+		}
+		cfg := map[string]any{"path": path, "mode": mode}
+		host := strSetting(ob.Settings, "http_host")
+		if host == "" {
+			host = strSetting(ob.Settings, "ws_host")
+		}
+		if host != "" {
+			cfg["host"] = host
+		}
+		ss["xhttpSettings"] = cfg
+	}
+
+	sec := strings.ToLower(strings.TrimSpace(strSetting(ob.Settings, "security")))
+	pubKey := strSetting(ob.Settings, "reality_public_key")
+	sni := strSetting(ob.Settings, "sni")
+	if forceTLS && sec == "" {
+		sec = "tls"
+	}
+	if sec == "" && pubKey != "" {
+		sec = "reality"
+	} else if sec == "" && sni != "" {
+		sec = "tls"
+	}
+	switch sec {
+	case "tls":
+		if sni == "" {
+			sni = ob.Address
+		}
+		tlsCfg := map[string]any{
+			"serverName":    sni,
+			"allowInsecure": boolSetting(ob.Settings, "insecure", false),
+		}
+		if fp := strSetting(ob.Settings, "fingerprint"); fp != "" {
+			tlsCfg["fingerprint"] = fp
+		}
+		if alpn := splitCSV(strSetting(ob.Settings, "alpn")); len(alpn) > 0 {
+			tlsCfg["alpn"] = alpn
+		}
+		ss["security"] = "tls"
+		ss["tlsSettings"] = tlsCfg
+	case "reality":
+		if sni == "" {
+			sni = ob.Address
+		}
+		fp := strSetting(ob.Settings, "fingerprint")
+		if fp == "" {
+			fp = "chrome"
+		}
+		ss["security"] = "reality"
+		ss["realitySettings"] = map[string]any{
+			"serverName":  sni,
+			"fingerprint": fp,
+			"publicKey":   pubKey,
+			"shortId":     strSetting(ob.Settings, "reality_short_id"),
+		}
+	default:
+		ss["security"] = "none"
+	}
+	return ss
+}
+
+func compileXrayRoute(rt wsproto.ProxyRouteSpec, validInbounds map[string][]string, balancerTag string) (map[string]any, error) {
+	rule := map[string]any{"type": "field"}
+	if balancerTag != "" {
+		rule["balancerTag"] = balancerTag
+	} else {
+		rule["outboundTag"] = rt.OutboundTag
+	}
 	if len(rt.InboundTags) > 0 {
 		matched := expandCompiledTags(rt.InboundTags, validInbounds)
 		if len(matched) == 0 {

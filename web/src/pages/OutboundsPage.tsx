@@ -13,44 +13,20 @@ import type { OutboundItem, OutboundProbeNodeResult } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
-import { ALL_PROTOCOLS, type ProxyProtocol } from '../lib/inboundRules';
+import { Switch } from '../components/ui/Switch';
+import { ALL_PROTOCOLS } from '../lib/inboundRules';
+import {
+  applyParsedOutboundToDraft,
+  buildOutboundSecrets,
+  buildOutboundSettings,
+  draftFromSavedOutbound,
+  EMPTY_OUTBOUND_DRAFT,
+  formatProbeHttpRtt,
+  formatProbeTcpRtt,
+  type OutboundDraft,
+} from '../lib/outboundForm';
 
 type OutboundModalTab = 'basic' | 'stream';
-
-interface OutboundDraft {
-  id?: string;
-  tag: string;
-  protocol: ProxyProtocol | 'freedom';
-  address: string;
-  port: number;
-  source_inbound_id: string;
-  node_uuids: string[];
-  password_or_uuid: string;
-  ss_method: string;
-  domain_strategy: string;
-  transport: string;
-  security: string;
-  sni: string;
-  reality_meta: string;
-  enabled: boolean;
-}
-
-const EMPTY_DRAFT: OutboundDraft = {
-  tag: '',
-  protocol: 'shadowsocks',
-  address: '',
-  port: 443,
-  source_inbound_id: '',
-  node_uuids: [],
-  password_or_uuid: '',
-  ss_method: '2022-blake3-aes-128-gcm',
-  domain_strategy: 'AsIs',
-  transport: 'tcp',
-  security: 'none',
-  sni: '',
-  reality_meta: '',
-  enabled: true,
-};
 
 function formatProtocolCore(o: OutboundItem): { proto: string; core: string } {
   const protoMap: Record<OutboundItem['protocol'], string> = {
@@ -74,18 +50,6 @@ function formatProtocolCore(o: OutboundItem): { proto: string; core: string } {
   return { proto: protoMap[o.protocol] ?? o.protocol.toUpperCase(), core };
 }
 
-function buildOutboundSecrets(
-  protocol: OutboundDraft['protocol'],
-  cred: string,
-): Record<string, string> | undefined {
-  const clean = cred.trim();
-  if (!clean || protocol === 'freedom') return undefined;
-  if (protocol === 'vless' || protocol === 'vmess') {
-    return { uuid: clean };
-  }
-  return { password: clean };
-}
-
 export function OutboundsPage() {
   const outboundsQuery = useOutbounds();
   const serversQuery = useServers();
@@ -98,7 +62,7 @@ export function OutboundsPage() {
 
   const [editOpen, setEditOpen] = useState(false);
   const [modalTab, setModalTab] = useState<OutboundModalTab>('basic');
-  const [draft, setDraft] = useState<OutboundDraft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
   const [shareUri, setShareUri] = useState('');
   const [importHint, setImportHint] = useState<string | null>(null);
   const [probeOpen, setProbeOpen] = useState(false);
@@ -121,7 +85,7 @@ export function OutboundsPage() {
 
   const openNew = () => {
     setDraft({
-      ...EMPTY_DRAFT,
+      ...EMPTY_OUTBOUND_DRAFT,
       node_uuids: servers[0] ? [servers[0].uuid] : [],
     });
     setModalTab('basic');
@@ -131,23 +95,7 @@ export function OutboundsPage() {
   };
 
   const openEdit = (o: OutboundItem) => {
-    setDraft({
-      id: o.id,
-      tag: o.tag,
-      protocol: o.protocol,
-      address: o.address,
-      port: o.port,
-      source_inbound_id: o.source_inbound_id ?? '',
-      node_uuids: [...o.node_uuids],
-      password_or_uuid: String(o.settings['password'] ?? o.settings['uuid'] ?? ''),
-      ss_method: String(o.settings['method'] ?? '2022-blake3-aes-128-gcm'),
-      domain_strategy: String(o.settings['domain_strategy'] ?? 'AsIs'),
-      transport: String(o.settings['transport'] ?? 'tcp'),
-      security: String(o.settings['security'] ?? 'none'),
-      sni: String(o.settings['sni'] ?? ''),
-      reality_meta: String(o.settings['reality_meta'] ?? ''),
-      enabled: o.enabled,
-    });
+    setDraft(draftFromSavedOutbound(o));
     setModalTab('basic');
     setShareUri('');
     setImportHint(null);
@@ -162,23 +110,14 @@ export function OutboundsPage() {
     setErrorState(null);
     try {
       const parsed = await fromInboundMutation.mutateAsync(inboundId);
-      const settings = parsed.settings ?? {};
-      const secrets = parsed.secrets ?? {};
-      setDraft((prev) => ({
-        ...prev,
-        source_inbound_id: inboundId,
-        tag: prev.tag || parsed.tag || '',
-        protocol: parsed.protocol ?? prev.protocol,
-        address: parsed.address ?? prev.address,
-        port: parsed.port ?? prev.port,
-        password_or_uuid: String(secrets['password'] ?? secrets['uuid'] ?? prev.password_or_uuid),
-        ss_method: String(settings['method'] ?? settings['ss_method'] ?? prev.ss_method),
-        transport: String(settings['transport'] ?? prev.transport),
-        security: String(settings['security'] ?? prev.security),
-        sni: String(settings['sni'] ?? prev.sni),
-      }));
+      setDraft((prev) =>
+        applyParsedOutboundToDraft(prev, parsed, {
+          sourceInboundId: inboundId,
+          keepExistingTag: true,
+        }),
+      );
       setImportHint(
-        `✓ 已由服务端从入站「${parsed.tag || inboundId}」填充协议、地址与安全参数`,
+        `✓ 已由服务端从入站「${parsed.tag || inboundId}」填充协议、凭证、传输与安全参数`,
       );
     } catch (err) {
       setErrorState(err);
@@ -191,20 +130,7 @@ export function OutboundsPage() {
     setErrorState(null);
     try {
       const parsed = await parseUriMutation.mutateAsync(trimmed);
-      const settings = parsed.settings ?? {};
-      const secrets = parsed.secrets ?? {};
-      setDraft((prev) => ({
-        ...prev,
-        tag: parsed.tag || prev.tag,
-        protocol: parsed.protocol ?? prev.protocol,
-        address: parsed.address ?? prev.address,
-        port: parsed.port ?? prev.port,
-        password_or_uuid: String(secrets['password'] ?? secrets['uuid'] ?? prev.password_or_uuid),
-        ss_method: String(settings['method'] ?? prev.ss_method),
-        transport: String(settings['transport'] ?? prev.transport),
-        security: String(settings['security'] ?? prev.security),
-        sni: String(settings['sni'] ?? prev.sni),
-      }));
+      setDraft((prev) => applyParsedOutboundToDraft(prev, parsed));
       setImportHint(
         `✓ 服务端已解析分享链接 ${String(parsed.protocol ?? '').toUpperCase()} (${parsed.address}:${parsed.port})`,
       );
@@ -242,23 +168,18 @@ export function OutboundsPage() {
   };
 
   const handleProbeBeforeSave = () => {
-    const secrets = buildOutboundSecrets(draft.protocol, draft.password_or_uuid);
+    const secrets = buildOutboundSecrets(draft);
+    const settings = buildOutboundSettings(draft);
     void runProbe(`保存前预检 · ${draft.tag || draft.address}`, {
+      ...(draft.id ? { outbound_id: draft.id } : {}),
       node_uuids: draft.node_uuids,
       spec: {
         tag: draft.tag.trim() || 'probe-preview',
         protocol: draft.protocol,
         address: draft.address.trim(),
         port: draft.port,
-        secrets,
-        settings: {
-          method: draft.ss_method,
-          domain_strategy: draft.domain_strategy,
-          transport: draft.transport,
-          security: draft.security,
-          sni: draft.sni,
-          reality_meta: draft.reality_meta,
-        },
+        ...(secrets ? { secrets } : {}),
+        settings,
       },
     });
   };
@@ -271,7 +192,8 @@ export function OutboundsPage() {
     }
     setErrorState(null);
     setNotice(null);
-    const secrets = buildOutboundSecrets(draft.protocol, draft.password_or_uuid);
+    const secrets = buildOutboundSecrets(draft);
+    const settings = buildOutboundSettings(draft);
     try {
       await upsertMutation.mutateAsync({
         id: draft.id,
@@ -283,14 +205,7 @@ export function OutboundsPage() {
         node_uuids: draft.node_uuids,
         enabled: draft.enabled,
         ...(secrets ? { secrets } : {}),
-        settings: {
-          method: draft.ss_method,
-          domain_strategy: draft.domain_strategy,
-          transport: draft.transport,
-          security: draft.security,
-          sni: draft.sni,
-          reality_meta: draft.reality_meta,
-        },
+        settings,
       });
       setEditOpen(false);
       setNotice(`出站「${cleanTag}」已保存并推送至 ${draft.node_uuids.length} 个节点`);
@@ -613,19 +528,53 @@ export function OutboundsPage() {
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">
-                      {draft.protocol === 'shadowsocks' ? 'SS 密钥 (Password)' : '加密 / UUID / 密码'}
-                    </span>
-                    <input
-                      type="password"
-                      value={draft.password_or_uuid}
-                      onChange={(e) => setDraft({ ...draft, password_or_uuid: e.target.value })}
-                      placeholder={draft.id ? '留空保持当前加密密钥不变' : '写入加密 secrets'}
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-                    />
-                  </label>
-                  {draft.protocol === 'shadowsocks' ? (
+
+                  {(draft.protocol === 'http' || draft.protocol === 'socks') && (
+                    <label className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">认证用户名 (Username)</span>
+                      <input
+                        type="text"
+                        value={draft.username}
+                        onChange={(e) => setDraft({ ...draft, username: e.target.value })}
+                        placeholder={draft.id ? '留空保持当前用户名不变' : '可选，写入加密 secrets'}
+                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      />
+                    </label>
+                  )}
+
+                  {(draft.protocol === 'vless' ||
+                    draft.protocol === 'vmess' ||
+                    draft.protocol === 'tuic') && (
+                    <label className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">UUID</span>
+                      <input
+                        type="password"
+                        value={draft.uuid}
+                        onChange={(e) => setDraft({ ...draft, uuid: e.target.value })}
+                        placeholder={draft.id ? '留空保持当前 UUID 不变' : '写入加密 secrets'}
+                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      />
+                    </label>
+                  )}
+
+                  {draft.protocol !== 'vless' && draft.protocol !== 'vmess' && (
+                    <label className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">
+                        {draft.protocol === 'shadowsocks'
+                          ? 'SS 密钥 (Password)'
+                          : '认证密码 (Password)'}
+                      </span>
+                      <input
+                        type="password"
+                        value={draft.password}
+                        onChange={(e) => setDraft({ ...draft, password: e.target.value })}
+                        placeholder={draft.id ? '留空保持当前密码不变' : '写入加密 secrets'}
+                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      />
+                    </label>
+                  )}
+
+                  {draft.protocol === 'shadowsocks' && (
                     <label className="space-y-1">
                       <span className="text-[var(--muted-foreground)]">SS 加密算法 (method)</span>
                       <input
@@ -635,25 +584,41 @@ export function OutboundsPage() {
                         className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                       />
                     </label>
-                  ) : (
-                    <label className="space-y-1">
-                      <span className="text-[var(--muted-foreground)]">
-                        内核与域名策略 (domain_strategy)
-                      </span>
-                      <select
-                        value={draft.domain_strategy}
-                        onChange={(e) => setDraft({ ...draft, domain_strategy: e.target.value })}
-                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                      >
-                        <option value="AsIs">sing-box · AsIs (跟随节点栈)</option>
-                        <option value="UseIPv4">sing-box · 仅 IPv4 (UseIPv4)</option>
-                        <option value="UseIPv6">sing-box · 仅 IPv6 (UseIPv6)</option>
-                        <option value="xray-AsIs">xray-core · AsIs</option>
-                      </select>
-                    </label>
                   )}
                 </>
               )}
+
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">
+                  内核与域名策略 (domain_strategy)
+                </span>
+                <select
+                  value={draft.domain_strategy}
+                  onChange={(e) => setDraft({ ...draft, domain_strategy: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                >
+                  <option value="AsIs">AsIs (跟随节点栈)</option>
+                  <option value="UseIPv4">仅 IPv4 (UseIPv4)</option>
+                  <option value="UseIPv6">仅 IPv6 (UseIPv6)</option>
+                  <option value="UseIPv4v6">IPv4 优先 (UseIPv4v6)</option>
+                  <option value="UseIPv6v4">IPv6 优先 (UseIPv6v4)</option>
+                  <option value="xray-AsIs">xray-core · AsIs</option>
+                </select>
+              </label>
+
+              <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                <div>
+                  <div className="font-medium">启用该出站</div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    停用后将从节点快照移除，不参与路由转发
+                  </div>
+                </div>
+                <Switch
+                  checked={draft.enabled}
+                  onChange={(next) => setDraft({ ...draft, enabled: next })}
+                  ariaLabel="启用出站"
+                />
+              </div>
             </div>
 
             <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-2">
@@ -689,53 +654,261 @@ export function OutboundsPage() {
 
         {/* OUT TAB 2: STREAM & SECURITY */}
         {modalTab === 'stream' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">传输协议</span>
-              <select
-                value={draft.transport}
-                onChange={(e) => setDraft({ ...draft, transport: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                <option value="tcp">tcp</option>
-                <option value="ws">ws</option>
-                <option value="grpc">grpc</option>
-                <option value="httpupgrade">httpupgrade</option>
-                <option value="quic">quic</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">安全模式</span>
-              <select
-                value={draft.security}
-                onChange={(e) => setDraft({ ...draft, security: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                <option value="none">none</option>
-                <option value="tls">tls</option>
-                <option value="reality">reality</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">SNI / uTLS 指纹</span>
-              <input
-                type="text"
-                value={draft.sni}
-                onChange={(e) => setDraft({ ...draft, sni: e.target.value })}
-                placeholder="例如 chrome / domain.com"
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">REALITY PublicKey / ShortID</span>
-              <input
-                type="text"
-                value={draft.reality_meta}
-                onChange={(e) => setDraft({ ...draft, reality_meta: e.target.value })}
-                placeholder="选 REALITY 时填写"
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-              />
-            </label>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">传输协议 (transport)</span>
+                <select
+                  value={draft.transport}
+                  onChange={(e) => setDraft({ ...draft, transport: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                >
+                  <option value="tcp">tcp (raw)</option>
+                  <option value="ws">ws (WebSocket)</option>
+                  <option value="grpc">grpc</option>
+                  <option value="httpupgrade">httpupgrade</option>
+                  <option value="xhttp">xhttp (Xray)</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">安全模式 (security)</span>
+                <select
+                  value={draft.security}
+                  onChange={(e) => setDraft({ ...draft, security: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                >
+                  <option value="none">none</option>
+                  <option value="tls">tls</option>
+                  <option value="reality">reality</option>
+                </select>
+              </label>
+
+              {draft.transport === 'ws' && (
+                <>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">WebSocket 路径 (ws_path)</span>
+                    <input
+                      type="text"
+                      value={draft.ws_path}
+                      onChange={(e) => setDraft({ ...draft, ws_path: e.target.value })}
+                      placeholder="/"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">WebSocket Host (ws_host)</span>
+                    <input
+                      type="text"
+                      value={draft.ws_host}
+                      onChange={(e) => setDraft({ ...draft, ws_host: e.target.value })}
+                      placeholder="可选"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                </>
+              )}
+
+              {draft.transport === 'grpc' && (
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="text-[var(--muted-foreground)]">gRPC ServiceName (grpc_service)</span>
+                  <input
+                    type="text"
+                    value={draft.grpc_service}
+                    onChange={(e) => setDraft({ ...draft, grpc_service: e.target.value })}
+                    placeholder="gun"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  />
+                </label>
+              )}
+
+              {(draft.transport === 'httpupgrade' || draft.transport === 'xhttp') && (
+                <>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">HTTP 路径 (http_path)</span>
+                    <input
+                      type="text"
+                      value={draft.http_path}
+                      onChange={(e) => setDraft({ ...draft, http_path: e.target.value })}
+                      placeholder="/"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">HTTP Host (http_host)</span>
+                    <input
+                      type="text"
+                      value={draft.http_host}
+                      onChange={(e) => setDraft({ ...draft, http_host: e.target.value })}
+                      placeholder="可选"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                  {draft.transport === 'xhttp' && (
+                    <label className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">XHTTP 模式 (http_mode)</span>
+                      <select
+                        value={draft.http_mode}
+                        onChange={(e) => setDraft({ ...draft, http_mode: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                      >
+                        <option value="auto">auto</option>
+                        <option value="packet-up">packet-up</option>
+                        <option value="stream-up">stream-up</option>
+                        <option value="stream-one">stream-one</option>
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
+
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">SNI (server_name)</span>
+                <input
+                  type="text"
+                  value={draft.sni}
+                  onChange={(e) => setDraft({ ...draft, sni: e.target.value })}
+                  placeholder="例如 example.com"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">uTLS 指纹 (fingerprint)</span>
+                <input
+                  type="text"
+                  value={draft.fingerprint}
+                  onChange={(e) => setDraft({ ...draft, fingerprint: e.target.value })}
+                  placeholder="例如 chrome / firefox / safari"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                />
+              </label>
+
+              {draft.protocol === 'vless' && (
+                <label className="space-y-1">
+                  <span className="text-[var(--muted-foreground)]">VLESS Flow</span>
+                  <input
+                    type="text"
+                    value={draft.flow}
+                    onChange={(e) => setDraft({ ...draft, flow: e.target.value })}
+                    placeholder="xtls-rprx-vision"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  />
+                </label>
+              )}
+
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">ALPN（逗号分隔，可选）</span>
+                <input
+                  type="text"
+                  value={draft.alpn}
+                  onChange={(e) => setDraft({ ...draft, alpn: e.target.value })}
+                  placeholder="h2,http/1.1"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                />
+              </label>
+
+              {draft.security === 'reality' && (
+                <>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">
+                      REALITY Public Key (reality_public_key)
+                    </span>
+                    <input
+                      type="text"
+                      value={draft.reality_public_key}
+                      onChange={(e) => setDraft({ ...draft, reality_public_key: e.target.value })}
+                      placeholder="Base64Url 公钥"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">
+                      REALITY Short ID (reality_short_id)
+                    </span>
+                    <input
+                      type="text"
+                      value={draft.reality_short_id}
+                      onChange={(e) => setDraft({ ...draft, reality_short_id: e.target.value })}
+                      placeholder="16 进制短 ID，可选"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                </>
+              )}
+
+              {draft.protocol === 'hysteria2' && (
+                <>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">Salamander 混淆密码</span>
+                    <input
+                      type="text"
+                      value={draft.obfs_password}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          obfs_type: e.target.value ? 'salamander' : '',
+                          obfs_password: e.target.value,
+                        })
+                      }
+                      placeholder="留空不启用混淆"
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">上行 Mbps</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={draft.up_mbps}
+                        onChange={(e) => setDraft({ ...draft, up_mbps: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">下行 Mbps</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={draft.down_mbps}
+                        onChange={(e) => setDraft({ ...draft, down_mbps: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+
+              {draft.protocol === 'tuic' && (
+                <label className="space-y-1">
+                  <span className="text-[var(--muted-foreground)]">拥塞控制 (congestion_control)</span>
+                  <select
+                    value={draft.congestion_control}
+                    onChange={(e) => setDraft({ ...draft, congestion_control: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                  >
+                    <option value="bbr">bbr</option>
+                    <option value="cubic">cubic</option>
+                    <option value="new_reno">new_reno</option>
+                  </select>
+                </label>
+              )}
+
+              {draft.security === 'tls' && (
+                <div className="sm:col-span-2 flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+                  <div>
+                    <div className="font-medium">跳过证书校验 (insecure)</div>
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      仅在对端使用自签证书时开启，生产环境建议关闭
+                    </div>
+                  </div>
+                  <Switch
+                    checked={draft.insecure}
+                    onChange={(next) => setDraft({ ...draft, insecure: next })}
+                    ariaLabel="跳过 TLS 证书校验"
+                  />
+                </div>
+              )}
+            </div>
           </div>
         )}
       </Modal>
@@ -846,23 +1019,26 @@ export function OutboundsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--card-border)]">
-                    {probeResults.map((r) => (
-                      <tr key={r.node_uuid}>
-                        <td className="py-2.5 px-3.5 font-medium">{r.node_name}</td>
-                        <td className="py-2.5 px-3.5 font-mono tabular-nums">
-                          {r.tcp_rtt_ms !== null ? (
-                            `${r.tcp_rtt_ms.toFixed(1)} ms`
-                          ) : (
-                            <span className="text-[var(--error)]">超时</span>
-                          )}
-                        </td>
-                        <td
-                          className={`py-2.5 px-3.5 font-mono tabular-nums font-semibold ${
-                            r.ok ? 'text-[var(--success)]' : 'text-[var(--error)]'
-                          }`}
-                        >
-                          {r.http_rtt_ms !== null ? `${r.http_rtt_ms.toFixed(1)} ms` : '--'}
-                        </td>
+                    {probeResults.map((r) => {
+                      const tcpDisplay = formatProbeTcpRtt(r);
+                      const httpDisplay = formatProbeHttpRtt(r);
+                      return (
+                        <tr key={r.node_uuid}>
+                          <td className="py-2.5 px-3.5 font-medium">{r.node_name}</td>
+                          <td className="py-2.5 px-3.5 font-mono tabular-nums">
+                            {tcpDisplay.isError ? (
+                              <span className="text-[var(--error)]">{tcpDisplay.text}</span>
+                            ) : (
+                              tcpDisplay.text
+                            )}
+                          </td>
+                          <td
+                            className={`py-2.5 px-3.5 font-mono tabular-nums font-semibold ${
+                              r.ok ? 'text-[var(--success)]' : 'text-[var(--error)]'
+                            }`}
+                          >
+                            {httpDisplay}
+                          </td>
                         <td className="py-2.5 px-3.5 font-mono text-[var(--muted-foreground)]">
                           {r.egress_ip || '--'}
                         </td>
@@ -881,7 +1057,8 @@ export function OutboundsPage() {
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

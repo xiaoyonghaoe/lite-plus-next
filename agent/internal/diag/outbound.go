@@ -80,7 +80,7 @@ func RunOutboundProbe(ctx context.Context, req wsproto.ProxyOutboundProbeRequest
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var tcpRTT float64
+	var tcpRTT *float64
 	if proto != "freedom" && proto != "direct" {
 		if req.Outbound.Address == "" || req.Outbound.Port <= 0 || req.Outbound.Port > 65535 {
 			return wsproto.ProxyOutboundProbeResponse{
@@ -103,7 +103,8 @@ func RunOutboundProbe(ctx context.Context, req wsproto.ProxyOutboundProbeRequest
 					ErrorDetail:   err.Error(),
 				}
 			}
-			tcpRTT = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+			v := round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+			tcpRTT = &v
 			_ = c.Close()
 		}
 	}
@@ -161,7 +162,8 @@ func RunOutboundProbe(ctx context.Context, req wsproto.ProxyOutboundProbeRequest
 			ErrorDetail:   err.Error(),
 		}
 	}
-	httpRTT := round2(float64(time.Since(tHTTP).Microseconds()) / 1000.0)
+	httpVal := round2(float64(time.Since(tHTTP).Microseconds()) / 1000.0)
+	httpRTT := &httpVal
 	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 
@@ -434,6 +436,9 @@ func compileProbeSingBoxOutbound(proto string, ob wsproto.ProxyOutboundSpec) (ma
 	case "shadowsocks":
 		method := strVal(ob.Settings, "method")
 		if method == "" {
+			method = strVal(ob.Settings, "ss_method")
+		}
+		if method == "" {
 			method = "2022-blake3-aes-128-gcm"
 		}
 		m["method"] = method
@@ -495,10 +500,17 @@ func applyProbeSingBoxTransport(m map[string]any, settings map[string]any) {
 	case "httpupgrade":
 		path := strVal(settings, "http_path")
 		if path == "" {
+			path = strVal(settings, "ws_path")
+		}
+		if path == "" {
 			path = "/"
 		}
 		cfg := map[string]any{"type": "httpupgrade", "path": path}
-		if host := strVal(settings, "http_host"); host != "" {
+		host := strVal(settings, "http_host")
+		if host == "" {
+			host = strVal(settings, "ws_host")
+		}
+		if host != "" {
 			cfg["host"] = host
 		}
 		m["transport"] = cfg

@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
@@ -19,8 +21,11 @@ import (
 
 // RouteSourceRef identifies a physical inbound (VirtualInboundID==nil) or virtual inbound source.
 type RouteSourceRef struct {
-	InboundID        string `json:"inbound_id"`
-	VirtualInboundID *int64 `json:"virtual_inbound_id,omitempty"`
+	InboundID          string `json:"inbound_id"`
+	InboundName        string `json:"inbound_name,omitempty"`
+	VirtualInboundID   *int64 `json:"virtual_inbound_id,omitempty"`
+	VirtualInboundName string `json:"virtual_inbound_name,omitempty"`
+	Core               string `json:"core,omitempty"`
 }
 
 // Route represents a prioritized proxy routing rule (AND across non-empty conditions).
@@ -400,7 +405,15 @@ func (s *Service) loadRouteNodes(ctx context.Context, routeID string) []string {
 }
 
 func (s *Service) loadRouteSources(ctx context.Context, routeID string) []RouteSourceRef {
-	rows, err := s.db.QueryContext(ctx, `SELECT inbound_id, virtual_inbound_id FROM route_sources WHERE route_id = ? ORDER BY id ASC`, routeID)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT rs.inbound_id, COALESCE(i.name, ''), COALESCE(i.core, ''),
+		       rs.virtual_inbound_id, COALESCE(v.name, '')
+		FROM route_sources rs
+		LEFT JOIN inbounds i ON i.id = rs.inbound_id
+		LEFT JOIN virtual_inbounds v ON v.id = rs.virtual_inbound_id
+		WHERE rs.route_id = ?
+		ORDER BY rs.id ASC
+	`, routeID)
 	if err != nil {
 		return []RouteSourceRef{}
 	}
@@ -409,7 +422,7 @@ func (s *Service) loadRouteSources(ctx context.Context, routeID string) []RouteS
 	for rows.Next() {
 		var ref RouteSourceRef
 		var vid sql.NullInt64
-		if rows.Scan(&ref.InboundID, &vid) == nil {
+		if rows.Scan(&ref.InboundID, &ref.InboundName, &ref.Core, &vid, &ref.VirtualInboundName) == nil {
 			if vid.Valid {
 				v := vid.Int64
 				ref.VirtualInboundID = &v
@@ -651,6 +664,15 @@ func (s *Service) TestRoute(ctx context.Context, req RouteTestRequest) (RouteTes
 		if addr, err := netip.ParseAddr(strings.TrimSpace(rip)); err == nil {
 			targetAddrs = append(targetAddrs, addr.Unmap())
 		}
+	}
+	if targetDomain != "" && len(targetAddrs) == 0 {
+		dnsCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		if ips, derr := net.DefaultResolver.LookupNetIP(dnsCtx, "ip", targetDomain); derr == nil {
+			for _, a := range ips {
+				targetAddrs = append(targetAddrs, a.Unmap())
+			}
+		}
+		cancel()
 	}
 
 	resolvedStrs := make([]string, 0, len(targetAddrs))

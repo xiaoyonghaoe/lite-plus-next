@@ -1029,7 +1029,7 @@ export function InboundsPage() {
       const res = await checkMutation.mutateAsync({ id: inb.id, node_uuid: inb.node_uuid });
       setNotice(
         res.ok
-          ? `入站「${inb.name}」连通性自检通过（${res.rtt_ms}ms · ${res.detail}）`
+          ? `入站「${inb.name}」连通性自检通过（${res.rtt_ms !== null ? `${res.rtt_ms}ms` : '--'} · ${res.detail}）`
           : `入站「${inb.name}」自检异常：${res.detail}`,
       );
     } catch (err) {
@@ -1292,7 +1292,12 @@ export function InboundsPage() {
                           </Pill>
                         ) : inb.firewall_allow_nodes.length > 0 ? (
                           <Pill variant="warning">
-                            仅放行{inb.firewall_allow_nodes.length}中转 · 不限流(0)
+                            仅放行{inb.firewall_allow_nodes.length}中转
+                            {supportsTcpLimit
+                              ? inb.max_conns_per_ip > 0
+                                ? ` · TCP限${inb.max_conns_per_ip}`
+                                : ' · 不限流(0)'
+                              : ''}
                           </Pill>
                         ) : (
                           <Pill variant="success">

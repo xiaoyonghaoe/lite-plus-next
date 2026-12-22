@@ -181,16 +181,16 @@ func TestOutboundProbeDirectHTTPConnectAndAllErrorCategories(t *testing.T) {
 		TestURL:    targetSrv.URL,
 		TimeoutSec: 3,
 	})
-	if !resHTTPProxy.OK || resHTTPProxy.TCPRTTMs < 0 || resHTTPProxy.HTTPRTTMs < 0 {
+	if !resHTTPProxy.OK || resHTTPProxy.TCPRTTMs == nil || *resHTTPProxy.TCPRTTMs < 0 || resHTTPProxy.HTTPRTTMs == nil || *resHTTPProxy.HTTPRTTMs < 0 {
 		t.Fatalf("expected HTTP CONNECT outbound probe OK, got %+v", resHTTPProxy)
 	}
 
-	// 3. Unsupported protocol returns standardized unsupported_protocol.
+	// 3. Unsupported protocol returns standardized unsupported_protocol and nil RTTs.
 	resUnsup := RunOutboundProbe(context.Background(), wsproto.ProxyOutboundProbeRequest{
 		Outbound: wsproto.ProxyOutboundSpec{Tag: "wg", Protocol: "wireguard", Address: "1.1.1.1", Port: 51820},
 	})
-	if resUnsup.OK || resUnsup.ErrorCategory != wsproto.ProbeErrUnsupportedProtocol {
-		t.Fatalf("expected unsupported_protocol, got %+v", resUnsup)
+	if resUnsup.OK || resUnsup.ErrorCategory != wsproto.ProbeErrUnsupportedProtocol || resUnsup.TCPRTTMs != nil || resUnsup.HTTPRTTMs != nil {
+		t.Fatalf("expected unsupported_protocol with nil RTTs, got %+v", resUnsup)
 	}
 
 	// 4. Verify standardized error category mapping.

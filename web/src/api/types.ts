@@ -254,6 +254,13 @@ export interface RouteItem {
   created_at: string;
 }
 
+export interface GeoCatalogEntry {
+  kind: 'geosite' | 'geoip';
+  code: string;
+  category: string;
+  label: string;
+}
+
 export interface GeoDataSourceConfig {
   repo: string;
   branch: string;
@@ -264,6 +271,7 @@ export interface GeoDataSourceConfig {
   last_tag?: string;
   last_sha256?: string;
   last_checked_at?: string;
+  catalog?: GeoCatalogEntry[];
 }
 
 export interface RouteHitTestResult {

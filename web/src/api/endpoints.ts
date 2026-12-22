@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { registerPasskey } from './auth';
-import { apiRequest } from './client';
+import { apiRequest, apiRequestText } from './client';
 import type { components } from './generated/schema';
 import type {
   AiToolDefinition,
@@ -146,7 +146,16 @@ interface BackendGeoDataConfig {
   refresh_interval_hours: number;
 }
 
+interface BackendGeoCatalogEntry {
+  code: string;
+  category: string;
+  label?: string;
+  description?: string;
+}
+
 interface BackendGeoCatalogResponse {
+  geosites?: BackendGeoCatalogEntry[];
+  geoips?: BackendGeoCatalogEntry[];
   config: BackendGeoDataConfig;
   manifest?: {
     version?: string;
@@ -626,7 +635,7 @@ export function useCheckInboundMutation() {
     mutationFn: async (payload: {
       id: string;
       node_uuid: string;
-    }): Promise<{ ok: boolean; rtt_ms: number; detail: string }> => {
+    }): Promise<{ ok: boolean; rtt_ms: number | null; detail: string }> => {
       const draft = await apiRequest<Partial<OutboundItem>>('/api/v1/outbounds/from-inbound', {
         method: 'POST',
         body: { inbound_id: payload.id },
@@ -637,11 +646,17 @@ export function useCheckInboundMutation() {
       });
       const first = probe.results[0];
       if (!first) {
-        return { ok: false, rtt_ms: 0, detail: '无在线节点可执行连通性探测' };
+        return { ok: false, rtt_ms: null, detail: '无在线节点可执行连通性探测' };
       }
+      const rtt =
+        typeof first.http_rtt_ms === 'number'
+          ? Math.round(first.http_rtt_ms)
+          : typeof first.tcp_rtt_ms === 'number'
+            ? Math.round(first.tcp_rtt_ms)
+            : null;
       return {
         ok: first.ok,
-        rtt_ms: Math.round(first.http_rtt_ms ?? first.tcp_rtt_ms ?? 0),
+        rtt_ms: rtt,
         detail: first.ok ? `egress=${first.egress_ip || 'ok'}` : first.error_detail || first.error_category,
       };
     },
@@ -876,6 +891,20 @@ export function useGeoDataConfig() {
       const catalog = await apiRequest<BackendGeoCatalogResponse>('/api/v1/geodata/catalog');
       const raw = catalog.config;
       const manifest = catalog.manifest;
+      const entries = [
+        ...(catalog.geosites ?? []).map((g) => ({
+          kind: 'geosite' as const,
+          code: g.code,
+          category: g.category,
+          label: g.label || g.description || g.code,
+        })),
+        ...(catalog.geoips ?? []).map((g) => ({
+          kind: 'geoip' as const,
+          code: g.code,
+          category: g.category,
+          label: g.label || g.description || g.code,
+        })),
+      ];
       return {
         repo: raw.owner_repo,
         branch: raw.branch,
@@ -886,9 +915,19 @@ export function useGeoDataConfig() {
         last_tag: manifest?.version || undefined,
         last_sha256: manifest?.content_sha256 || undefined,
         last_checked_at: manifest?.built_at || undefined,
+        catalog: entries.length > 0 ? entries : undefined,
       };
     },
     retry: false,
+  });
+}
+
+export function useExportShadowrocketMutation() {
+  return useMutation({
+    mutationFn: (kind?: 'ruleset' | 'domainset') =>
+      apiRequestText(
+        `/api/v1/geodata/export/shadowrocket${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
+      ),
   });
 }
 

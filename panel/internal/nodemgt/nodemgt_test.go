@@ -660,8 +660,9 @@ func TestCertsDecoysOutboundsCrossCoreRoutesAndSRSTest(t *testing.T) {
 			return wsproto.NewFrame(frameType, "r", 1, wsproto.ProxyCertCSRResponse{CertID: req.CertID, CSRPEM: csrPEM})
 		}
 		if frameType == wsproto.TypeProxyOutboundProbe {
+			tcpMs, httpMs := 21.5, 88.2
 			return wsproto.NewFrame(frameType, "r", 1, wsproto.ProxyOutboundProbeResponse{
-				OK: true, TCPRTTMs: 21.5, HTTPRTTMs: 88.2, EgressIP: "203.0.113.5",
+				OK: true, TCPRTTMs: &tcpMs, HTTPRTTMs: &httpMs, EgressIP: "203.0.113.5",
 			})
 		}
 		return wsproto.NewFrame(frameType, "r", 1, wsproto.GenericAckResponse{OK: true})

@@ -64,14 +64,14 @@ type OutboundInput struct {
 
 // OutboundProbeNodeResult is one row of the standardized parallel multi-node outbound probe matrix (Spec 7.2).
 type OutboundProbeNodeResult struct {
-	NodeUUID      string  `json:"node_uuid"`
-	NodeName      string  `json:"node_name"`
-	OK            bool    `json:"ok"`
-	TCPRTTMs      float64 `json:"tcp_rtt_ms"`
-	HTTPRTTMs     float64 `json:"http_rtt_ms"`
-	EgressIP      string  `json:"egress_ip,omitempty"`
-	ErrorCategory string  `json:"error_category,omitempty"`
-	ErrorDetail   string  `json:"error_detail,omitempty"`
+	NodeUUID      string   `json:"node_uuid"`
+	NodeName      string   `json:"node_name"`
+	OK            bool     `json:"ok"`
+	TCPRTTMs      *float64 `json:"tcp_rtt_ms"`
+	HTTPRTTMs     *float64 `json:"http_rtt_ms"`
+	EgressIP      string   `json:"egress_ip,omitempty"`
+	ErrorCategory string   `json:"error_category,omitempty"`
+	ErrorDetail   string   `json:"error_detail,omitempty"`
 }
 
 // OutboundProbeRequest supports probing either a saved outbound ID OR an unsaved draft spec ("probe before save").
@@ -362,7 +362,16 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 	_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, id).Scan(&curSecretsEnc)
 	secretsEnc := curSecretsEnc
 	if len(in.Secrets) > 0 {
-		raw, _ := json.Marshal(in.Secrets)
+		mergedSec := make(map[string]any)
+		if curSecretsEnc != "" && strings.EqualFold(existing.Protocol, in.Protocol) {
+			if rawOld, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, curSecretsEnc, outboundSecretsAAD(id)); derr == nil {
+				_ = json.Unmarshal(rawOld, &mergedSec)
+			}
+		}
+		for k, v := range in.Secrets {
+			mergedSec[k] = v
+		}
+		raw, _ := json.Marshal(mergedSec)
 		secretsEnc, err = s.keys.Encrypt(crypto.PurposeDBSecrets, raw, outboundSecretsAAD(id))
 		if err != nil {
 			return nil, nil, err
@@ -460,6 +469,9 @@ func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string
 	if inb.Settings.SNI != "" {
 		settings["sni"] = inb.Settings.SNI
 	}
+	if inb.Settings.ALPN != "" {
+		settings["alpn"] = inb.Settings.ALPN
+	}
 	if inb.Security == "reality" {
 		settings["reality_public_key"] = inb.Settings.RealityPublicKey
 		settings["reality_short_id"] = inb.Settings.RealityShortID
@@ -469,22 +481,85 @@ func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string
 		settings["method"] = inb.Settings.SSMethod
 		settings["ss_method"] = inb.Settings.SSMethod
 	}
-	if inb.Protocol == "ws" || inb.Transport == "ws" {
+	if inb.Protocol == "hysteria2" {
+		if inb.Settings.ObfsType != "" {
+			settings["obfs_type"] = inb.Settings.ObfsType
+		}
+		if inb.Settings.ObfsPassword != "" {
+			settings["obfs_password"] = inb.Settings.ObfsPassword
+		}
+		if inb.Settings.UpMbps > 0 {
+			settings["up_mbps"] = inb.Settings.UpMbps
+		}
+		if inb.Settings.DownMbps > 0 {
+			settings["down_mbps"] = inb.Settings.DownMbps
+		}
+	}
+	if inb.Protocol == "tuic" && inb.Settings.CongestionControl != "" {
+		settings["congestion_control"] = inb.Settings.CongestionControl
+	}
+	switch inb.Transport {
+	case "ws":
 		settings["ws_path"] = inb.Settings.WSPath
 		settings["ws_host"] = inb.Settings.WSHost
+	case "grpc":
+		settings["grpc_service"] = inb.Settings.GRPCService
+	case "httpupgrade", "xhttp":
+		settings["http_path"] = inb.Settings.HTTPPath
+		settings["http_host"] = inb.Settings.HTTPHost
+		if inb.Settings.HTTPMode != "" {
+			settings["http_mode"] = inb.Settings.HTTPMode
+		}
 	}
 
 	secrets := map[string]any{}
+	var ssServerKey string
 	var secEnc string
 	if err := s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM inbounds WHERE id = ?`, inboundID).Scan(&secEnc); err == nil && secEnc != "" {
 		if inbSec, derr := s.decryptInboundSecrets(inboundID, secEnc); derr == nil {
 			if inbSec.SSServerKey != "" {
+				ssServerKey = inbSec.SSServerKey
 				secrets["password"] = inbSec.SSServerKey
 				secrets["server_key"] = inbSec.SSServerKey
 			}
 			if len(inbSec.Accounts) > 0 {
 				secrets["username"] = inbSec.Accounts[0].User
 				secrets["password"] = inbSec.Accounts[0].Pass
+			}
+		}
+	}
+	// Resolve an active authorized user credential from user_inbound_credentials so
+	// both inbound self-check (204 end-to-end probe) and one-click outbound import work for all 9 protocols.
+	if creds, cerr := s.compileInboundCredentials(ctx, inboundID, inb.Protocol); cerr == nil && len(creds) > 0 {
+		c := creds[0]
+		switch inb.Protocol {
+		case "vless", "vmess":
+			if c.UUID != "" {
+				secrets["uuid"] = c.UUID
+			}
+		case "trojan", "anytls", "hysteria2":
+			if c.Password != "" {
+				secrets["password"] = c.Password
+			}
+		case "tuic":
+			if c.UUID != "" {
+				secrets["uuid"] = c.UUID
+			}
+			if c.Password != "" {
+				secrets["password"] = c.Password
+			}
+		case "shadowsocks":
+			if c.Password != "" {
+				if ssServerKey != "" && strings.HasPrefix(strings.ToLower(inb.Settings.SSMethod), "2022-") {
+					secrets["password"] = ssServerKey + ":" + c.Password
+				} else {
+					secrets["password"] = c.Password
+				}
+			}
+		case "http", "socks":
+			if _, hasUser := secrets["username"]; !hasUser && c.AuthUser != "" {
+				secrets["username"] = c.AuthUser
+				secrets["password"] = c.Password
 			}
 		}
 	}
@@ -506,7 +581,7 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 	var spec wsproto.ProxyOutboundSpec
 	var targetNodes []string
 
-	if req.OutboundID != "" {
+	if req.OutboundID != "" && req.Draft == nil {
 		ob, err := s.GetOutbound(ctx, req.OutboundID)
 		if err != nil {
 			return nil, err
@@ -527,6 +602,7 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 				}
 			}
 		}
+		normalizeOutboundProbeSettings(mergedSettings)
 		spec = wsproto.ProxyOutboundSpec{
 			ID:       ob.ID,
 			Tag:      ob.Tag,
@@ -538,27 +614,82 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 		targetNodes = ob.NodeUUIDs
 	} else if req.Draft != nil {
 		d := req.Draft
+		merged := make(map[string]any)
+		var fallbackProto, fallbackTag, fallbackAddr string
+		var fallbackPort int
+		var fallbackNodes []string
+		// When editing an existing saved outbound, merge its stored encrypted secrets as base
+		// so "probe before save" works even when the password/UUID input is left blank.
+		if req.OutboundID != "" {
+			if ob, err := s.GetOutbound(ctx, req.OutboundID); err == nil {
+				fallbackProto = ob.Protocol
+				fallbackTag = ob.Tag
+				fallbackAddr = ob.Address
+				fallbackPort = ob.Port
+				fallbackNodes = ob.NodeUUIDs
+				for k, v := range ob.Settings {
+					merged[k] = v
+				}
+				var secEnc string
+				_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, ob.ID).Scan(&secEnc)
+				if secEnc != "" {
+					if raw, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, secEnc, outboundSecretsAAD(ob.ID)); derr == nil {
+						var secMap map[string]any
+						if json.Unmarshal(raw, &secMap) == nil {
+							for k, v := range secMap {
+								merged[k] = v
+							}
+						}
+					}
+				}
+			}
+		}
 		proto := strings.ToLower(strings.TrimSpace(d.Protocol))
+		if proto == "" {
+			proto = fallbackProto
+		}
 		if _, ok := allowedOutboundProtocolSet[proto]; !ok {
 			return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("unsupported protocol %q", proto)).
 				WithField("draft.protocol").WithAllowedValues(allowedOutboundProtocols...)
 		}
-		merged := make(map[string]any)
 		for k, v := range d.Settings {
 			merged[k] = v
 		}
 		for k, v := range d.Secrets {
+			if str, ok := v.(string); ok && strings.TrimSpace(str) == "" {
+				continue
+			}
 			merged[k] = v
 		}
+		normalizeOutboundProbeSettings(merged)
+		addr := strings.TrimSpace(d.Address)
+		if addr == "" {
+			addr = fallbackAddr
+		}
+		port := d.Port
+		if port == 0 {
+			port = fallbackPort
+		}
+		tag := d.Tag
+		if tag == "" {
+			tag = fallbackTag
+		}
+		specID := "draft"
+		if req.OutboundID != "" {
+			specID = req.OutboundID
+		}
 		spec = wsproto.ProxyOutboundSpec{
-			ID:       "draft",
-			Tag:      d.Tag,
+			ID:       specID,
+			Tag:      tag,
 			Protocol: proto,
-			Address:  strings.TrimSpace(d.Address),
-			Port:     d.Port,
+			Address:  addr,
+			Port:     port,
 			Settings: merged,
 		}
 		targetNodes = d.NodeUUIDs
+		if len(targetNodes) == 0 {
+			targetNodes = fallbackNodes
+		}
 	} else {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "either outbound_id or draft is required")
 	}
@@ -646,4 +777,20 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 	}
 	wg.Wait()
 	return results, nil
+}
+
+func normalizeOutboundProbeSettings(merged map[string]any) {
+	if merged == nil {
+		return
+	}
+	if _, hasMethod := merged["method"]; !hasMethod {
+		if sm, ok := merged["ss_method"]; ok && sm != "" {
+			merged["method"] = sm
+		}
+	}
+	if _, hasPassword := merged["password"]; !hasPassword {
+		if sk, ok := merged["server_key"]; ok && sk != "" {
+			merged["password"] = sk
+		}
+	}
 }

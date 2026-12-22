@@ -243,15 +243,26 @@ func (c *Config) ApplyTLSDefaults(explicitRPID bool) {
 	}
 
 	port := ExtractListenPort(c.ListenAddr)
+	if port != "" && port != "0" {
+		c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://localhost:"+port)
+		c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://127.0.0.1:"+port)
+		if listenHost := extractListenHost(c.ListenAddr); listenHost != "" && listenHost != "0.0.0.0" && listenHost != "::" {
+			c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://"+formatURLHost(listenHost)+":"+port)
+		}
+	}
+	if port == "" || port == "443" {
+		c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://localhost")
+		c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://127.0.0.1")
+	}
 	if c.TLSDomain != "" {
-		if port != "" {
+		if port != "" && port != "0" {
 			c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://"+c.TLSDomain+":"+port)
 		}
 		c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://"+c.TLSDomain)
 	}
 	if c.TLSPublicIP != "" {
 		ipHost := formatURLHost(c.TLSPublicIP)
-		if port != "" {
+		if port != "" && port != "0" {
 			c.RPOrigins = appendUniqueOrigin(c.RPOrigins, "https://"+ipHost+":"+port)
 		}
 		if port == "" || port == "443" {

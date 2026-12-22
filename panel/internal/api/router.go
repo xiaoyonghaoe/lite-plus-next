@@ -99,6 +99,7 @@ func (s *Server) registerMilestone1Routes() {
 	m.Handle("GET /api/v1/auth/me", authed(s.handleMe))
 	m.Handle("POST /api/v1/auth/logout", authed(s.handleLogout))
 	m.Handle("POST /api/v1/auth/session/touch", sessionOnly(s.handleSessionTouch))
+	m.Handle("PUT /api/v1/auth/password-login", sessionOnly(s.handleSetPasswordEnabled))
 
 	// TOTP & Step-Up (Session-only; disable requires step-up)
 	m.Handle("POST /api/v1/auth/totp/setup", sessionOnly(s.handleTOTPSetup))

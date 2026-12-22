@@ -350,13 +350,14 @@ func (m *Manager) loadFromDB(ctx context.Context, now time.Time, currentlyDB boo
 		if score == 0 {
 			continue
 		}
+		c.score = score
 		// Must actually have key material accessible to panel (encrypted key in DB or local files).
 		hasDBKey := strings.TrimSpace(c.certPEM) != "" && strings.TrimSpace(c.keyPEMEnc) != "" && m.keys != nil
 		hasFileKey := c.mode == "file" && c.certPath != "" && c.keyPath != ""
 		if !hasDBKey && !hasFileKey {
 			continue
 		}
-		if best == nil || score > best.score {
+		if best == nil || c.score > best.score {
 			copyC := c
 			best = &copyC
 		}

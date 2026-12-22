@@ -128,8 +128,15 @@ func (s *Service) GetLatestFX(ctx context.Context) (*FXSnapshot, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return &FXSnapshot{
 			BaseCurrency: "USD",
-			Rates:        map[string]string{"USD": "1"},
-			Freshness:    FreshnessUnavailable,
+			Rates: map[string]string{
+				"USD": "1",
+				"CNY": "7.25",
+				"EUR": "0.92",
+				"GBP": "0.79",
+				"HKD": "7.8",
+				"CAD": "1.38",
+			},
+			Freshness: FreshnessUnavailable,
 		}, nil
 	}
 	if err != nil {

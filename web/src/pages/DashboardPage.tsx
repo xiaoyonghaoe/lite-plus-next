@@ -17,6 +17,7 @@ import {
   daysInMonth,
   formatMicros,
   formatYmd,
+  mergeFxRatesWithFallback,
   parseYmd,
 } from '../lib/billing';
 import { formatBytes } from '../lib/format';
@@ -27,6 +28,24 @@ const RECORD_TYPE_LABEL: Record<string, string> = {
   traffic_reset: '流量重置',
   one_time: '一次性 / 其他',
 };
+
+function recordCnyMicros(
+  r: {
+    amount_micros: number;
+    currency: string;
+    display_currency?: string;
+    display_amount_micros?: number;
+  },
+  fxRates: Record<string, number>,
+): number {
+  if (
+    r.display_currency?.toUpperCase() === 'CNY' &&
+    typeof r.display_amount_micros === 'number'
+  ) {
+    return r.display_amount_micros;
+  }
+  return convertMicros(r.amount_micros, r.currency, 'CNY', fxRates);
+}
 
 export function DashboardPage() {
   const navigate = useNavigate();
@@ -53,7 +72,7 @@ export function DashboardPage() {
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const records = useMemo(() => billingQuery.data ?? [], [billingQuery.data]);
   const fxRates = useMemo(
-    () => fxQuery.data?.rates ?? { USD: 1, CNY: 7.25, EUR: 0.92 },
+    () => mergeFxRatesWithFallback(fxQuery.data?.rates),
     [fxQuery.data],
   );
   const summary = summaryQuery.data;
@@ -64,21 +83,25 @@ export function DashboardPage() {
   const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const currentYearKey = `${now.getFullYear()}-`;
 
-  const monthSpendCnyMicros = useMemo(
-    () =>
-      records
-        .filter((r) => r.paid_date.startsWith(currentMonthKey))
-        .reduce((acc, r) => acc + convertMicros(r.amount_micros, r.currency, 'CNY', fxRates), 0),
-    [records, currentMonthKey, fxRates],
-  );
+  const monthSpendCnyMicros = useMemo(() => {
+    if (summary?.month_billing && summary.month_billing.currency.toUpperCase() === 'CNY') {
+      return summary.month_billing.paid_micros;
+    }
+    return records
+      .filter((r) => r.paid_date.startsWith(currentMonthKey))
+      .reduce((acc, r) => acc + recordCnyMicros(r, fxRates), 0);
+  }, [summary?.month_billing, records, currentMonthKey, fxRates]);
 
-  const yearSpendCnyMicros = useMemo(
-    () =>
-      records
-        .filter((r) => r.paid_date.startsWith(currentYearKey))
-        .reduce((acc, r) => acc + convertMicros(r.amount_micros, r.currency, 'CNY', fxRates), 0),
-    [records, currentYearKey, fxRates],
-  );
+  const yearSpendCnyMicros = useMemo(() => {
+    if (summary?.month_billing && summary.month_billing.currency.toUpperCase() === 'CNY') {
+      return summary.month_billing.year_paid_micros;
+    }
+    return records
+      .filter((r) => r.paid_date.startsWith(currentYearKey))
+      .reduce((acc, r) => acc + recordCnyMicros(r, fxRates), 0);
+  }, [summary?.month_billing, records, currentYearKey, fxRates]);
+
+  const remainingPrepaidCnyMicros = summary?.month_billing?.remaining_prepaid_micros ?? 0;
 
   const calMonthKey = `${calYear}-${String(calMonth).padStart(2, '0')}`;
   const totalDays = daysInMonth(calYear, calMonth);
@@ -181,7 +204,7 @@ export function DashboardPage() {
     for (const list of paidByDay.values()) {
       for (const r of list) {
         paidCount += 1;
-        paidCnyMicros += convertMicros(r.amount_micros, r.currency, 'CNY', fxRates);
+        paidCnyMicros += recordCnyMicros(r, fxRates);
       }
     }
     let upCount = 0;
@@ -205,7 +228,11 @@ export function DashboardPage() {
 
   const todayUpload = summary?.today_upload_bytes ?? 0;
   const todayDownload = summary?.today_download_bytes ?? 0;
-  const hourly = summary?.today_hourly ?? [];
+  const hourlyRaw = summary?.today_hourly ?? [];
+  const hourly =
+    hourlyRaw.length === 1 && hourlyRaw[0]
+      ? [hourlyRaw[0], { ...hourlyRaw[0], hour: '当前' }]
+      : hourlyRaw;
   const daily30 = summary?.daily_billed_30d ?? [];
   const latency6h = summary?.latency_trend_6h ?? [];
 
@@ -301,8 +328,8 @@ export function DashboardPage() {
             {formatBytes(summary?.db_size_bytes ?? 0)}
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--muted-foreground)] tabular-nums">
-            <span>SQLite WAL 模式</span>
-            <span>UTC 规范存储</span>
+            <span>数据库文件 {formatBytes(summary?.db_file_bytes ?? 0)}</span>
+            <span>WAL + SHM {formatBytes(summary?.db_wal_shm_bytes ?? 0)}</span>
           </div>
         </div>
 
@@ -320,7 +347,7 @@ export function DashboardPage() {
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--muted-foreground)] tabular-nums">
             <span>年度累计 {formatMicros(yearSpendCnyMicros, 'CNY')}</span>
-            <span>实付流水账本</span>
+            <span>剩余价值 {formatMicros(remainingPrepaidCnyMicros, 'CNY')}</span>
           </div>
         </button>
       </div>

@@ -64,6 +64,18 @@ function unwrapList<T>(res: T[] | ListWrap<T> | null | undefined): T[] {
 
 interface BackendDashboardSummary {
   database_bytes: number;
+  database_file_bytes?: number;
+  database_wal_shm_bytes?: number;
+  month_billing?: {
+    year: number;
+    month: number;
+    currency: string;
+    paid_micros: number;
+    year_paid_micros: number;
+    remaining_prepaid_micros: number;
+    pending_micros: number;
+    expiring_soon: number;
+  };
   today_traffic: {
     upload_bytes: number;
     download_bytes: number;
@@ -351,6 +363,9 @@ export function useDashboardSummary() {
       const GIB = 1024 * 1024 * 1024;
       return {
         db_size_bytes: raw.database_bytes ?? 0,
+        db_file_bytes: raw.database_file_bytes ?? raw.database_bytes ?? 0,
+        db_wal_shm_bytes: raw.database_wal_shm_bytes ?? 0,
+        month_billing: raw.month_billing,
         today_upload_bytes: raw.today_traffic?.upload_bytes ?? 0,
         today_download_bytes: raw.today_traffic?.download_bytes ?? 0,
         avg_latency_ms: raw.latency_overview?.avg_rtt_ms ?? 0,
@@ -1286,6 +1301,14 @@ export function useStatsOverview(params: {
         })),
       };
     },
+    retry: false,
+  });
+}
+
+export function useStatsConfig() {
+  return useQuery({
+    queryKey: ['stats', 'config'],
+    queryFn: () => apiRequest<{ stats_enabled: boolean }>('/api/v1/stats/config'),
     retry: false,
   });
 }

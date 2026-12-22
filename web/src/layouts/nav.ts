@@ -122,8 +122,6 @@ export const NAV_GROUPS: NavGroupDef[] = [
         pageTitle: '流量统计',
         badgeText: '保留 7 天 · 滚动聚合',
         badgeVariant: 'primary',
-        sidebarBadge: '开启',
-        sidebarBadgeVariant: 'success',
         ownerWorker: 'Worker B (panel/internal/nodemgt) + Worker D (web/)',
         apiPrefix: '/api/v1/stats',
       },

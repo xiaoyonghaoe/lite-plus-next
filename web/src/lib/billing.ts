@@ -10,6 +10,29 @@ const TIB_BYTES = 1024 ** 4;
 
 export type DisplayCurrency = 'CNY' | 'USD';
 
+export const DEFAULT_FX_RATES: Record<string, number> = {
+  USD: 1,
+  CNY: 7.25,
+  EUR: 0.92,
+  GBP: 0.79,
+  HKD: 7.8,
+  CAD: 1.38,
+};
+
+export function mergeFxRatesWithFallback(
+  rates?: Record<string, number> | null,
+): Record<string, number> {
+  const merged: Record<string, number> = { ...DEFAULT_FX_RATES };
+  if (rates) {
+    for (const [k, v] of Object.entries(rates)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        merged[k.toUpperCase()] = v;
+      }
+    }
+  }
+  return merged;
+}
+
 export function billingCycleDaysToMonths(cycleDays: number): number {
   if (cycleDays <= 0) return 0;
   if (cycleDays >= 27 && cycleDays <= 32) return 1;
@@ -19,7 +42,7 @@ export function billingCycleDaysToMonths(cycleDays: number): number {
   if (cycleDays >= 720 && cycleDays <= 750) return 24;
   if (cycleDays >= 1080 && cycleDays <= 1150) return 36;
   if (cycleDays >= 1800 && cycleDays <= 1850) return 60;
-  return Math.max(1, Math.floor((cycleDays + 15) / 30));
+  return 0;
 }
 
 export function daysInMonth(year: number, month1To12: number): number {
@@ -97,8 +120,9 @@ export function convertMicros(
   const from = fromCurrency.toUpperCase();
   const to = toCurrency.toUpperCase();
   if (from === to) return Math.round(amountMicros);
-  const fromRate = fxRatesUsd[from];
-  const toRate = fxRatesUsd[to];
+  const safeRates = mergeFxRatesWithFallback(fxRatesUsd);
+  const fromRate = safeRates[from];
+  const toRate = safeRates[to];
   if (!fromRate || !toRate || fromRate <= 0 || toRate <= 0) {
     return Math.round(amountMicros);
   }

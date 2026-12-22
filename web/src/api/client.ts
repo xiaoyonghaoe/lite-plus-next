@@ -25,6 +25,33 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
+  unauthorizedHandler = fn;
+}
+
+function shouldNotifyUnauthorized(path: string, status: number, errorCode?: string): boolean {
+  if (status !== 401) return false;
+  if (
+    path.startsWith('/api/v1/auth/login') ||
+    path.startsWith('/api/v1/auth/passkey/login') ||
+    path.startsWith('/api/v1/install/')
+  ) {
+    return false;
+  }
+  if (
+    errorCode === 'AUTH_TOTP_INVALID' ||
+    errorCode === 'AUTH_TOTP_REPLAYED' ||
+    errorCode === 'AUTH_INVALID_CREDENTIALS' ||
+    errorCode === 'AUTH_STEP_UP_REQUIRED'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export async function apiRequest<TResponse>(
   path: string,
   options: RequestOptions = {},
@@ -60,6 +87,10 @@ export async function apiRequest<TResponse>(
 
   if (!response.ok) {
     const validated = ApiErrorSchema.safeParse(parsed);
+    const errCode = validated.success ? validated.data.code : undefined;
+    if (shouldNotifyUnauthorized(path, response.status, errCode)) {
+      unauthorizedHandler?.();
+    }
     if (validated.success) {
       throw new ApiClientError(response.status, validated.data);
     }
@@ -104,6 +135,10 @@ export async function apiRequestText(
       parsed = undefined;
     }
     const validated = ApiErrorSchema.safeParse(parsed);
+    const errCode = validated.success ? validated.data.code : undefined;
+    if (shouldNotifyUnauthorized(path, response.status, errCode)) {
+      unauthorizedHandler?.();
+    }
     if (validated.success) {
       throw new ApiClientError(response.status, validated.data);
     }

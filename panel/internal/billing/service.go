@@ -392,6 +392,7 @@ type Overview struct {
 	DisplayCurrency            string             `json:"display_currency"`
 	FX                         FXSnapshot         `json:"fx"`
 	TotalPaidMicros            int64              `json:"total_paid_micros"`
+	YearTotalMicros            int64              `json:"year_total_micros"`
 	RecordCount                int                `json:"record_count"`
 	AvgMonthlyMicros           int64              `json:"avg_monthly_micros"`
 	AvgDailyMicros             int64              `json:"avg_daily_micros"`
@@ -710,6 +711,7 @@ func (s *Service) GetOverview(ctx context.Context, year, month int, displayCurre
 		DisplayCurrency:           displayCur,
 		FX:                        *fxSnap,
 		TotalPaidMicros:           periodPaid,
+		YearTotalMicros:           yearTotal,
 		RecordCount:               periodCount,
 		AvgMonthlyMicros:          avgMonthly,
 		AvgDailyMicros:            avgDaily,

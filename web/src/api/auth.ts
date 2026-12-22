@@ -105,6 +105,26 @@ export function useLogoutMutation() {
   });
 }
 
+export async function touchSession(): Promise<OkResponse> {
+  return apiRequest<OkResponse>('/api/v1/auth/session/touch', {
+    method: 'POST',
+  });
+}
+
+export function useSetPasswordEnabledMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      apiRequest<{ ok: boolean; password_enabled: boolean }>('/api/v1/auth/password-login', {
+        method: 'PUT',
+        body: { enabled },
+      }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: authKeys.me });
+    },
+  });
+}
+
 // Strict Base64URL <-> ArrayBuffer codecs for WebAuthn Passkey flows (zero `any`)
 function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   const padded = base64Url.replace(/-/g, '+').replace(/_/g, '/');

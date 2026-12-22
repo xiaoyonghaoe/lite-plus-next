@@ -1,6 +1,8 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { useInstallStatus, useMe } from './api/auth';
+import { authKeys, useInstallStatus, useMe } from './api/auth';
+import { setUnauthorizedHandler } from './api/client';
 import { LoadingBar } from './components/ui/Feedback';
 import { AppShell } from './layouts/AppShell';
 import { InstallPage } from './pages/InstallPage';
@@ -54,9 +56,17 @@ const CfEdgePreviewPage = lazy(() =>
 );
 
 function RootGate() {
+  const qc = useQueryClient();
   const installQuery = useInstallStatus();
   const installed = installQuery.data?.installed;
   const meQuery = useMe(installed === true);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      qc.setQueryData(authKeys.me, null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [qc]);
 
   if (installQuery.isLoading || (installed === true && meQuery.isLoading)) {
     return (

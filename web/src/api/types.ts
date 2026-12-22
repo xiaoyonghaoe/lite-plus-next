@@ -469,6 +469,8 @@ export interface BillingRecordItem {
   amount_micros: number;
   currency: string;
   fx_rate_usd: string;
+  display_currency?: string;
+  display_amount_micros?: number;
   note: string;
   created_at: string;
 }
@@ -666,6 +668,18 @@ export interface CfEdgeConfig {
 
 export interface DashboardSummary {
   db_size_bytes: number;
+  db_file_bytes: number;
+  db_wal_shm_bytes: number;
+  month_billing?: {
+    year: number;
+    month: number;
+    currency: string;
+    paid_micros: number;
+    year_paid_micros: number;
+    remaining_prepaid_micros: number;
+    pending_micros: number;
+    expiring_soon: number;
+  };
   today_upload_bytes: number;
   today_download_bytes: number;
   avg_latency_ms: number;

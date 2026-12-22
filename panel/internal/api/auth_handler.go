@@ -385,3 +385,34 @@ func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 	})
 	apierr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
+
+type setPasswordEnabledRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (s *Server) handleSetPasswordEnabled(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	var req setPasswordEnabledRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+		return
+	}
+	if err := s.auth.SetPasswordEnabled(r.Context(), p.AdminID, req.Enabled); err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	_ = s.audit.RecordMap(r.Context(), audit.Entry{
+		ActorType:    audit.ActorAdmin,
+		ActorID:      p.AdminID,
+		ClientName:   p.ClientName,
+		Action:       "auth.password_login.update",
+		ResourceType: "admin",
+		ResourceID:   p.AdminID,
+		IP:           auth.ClientIP(r),
+		Status:       audit.StatusOK,
+	}, map[string]any{"password_enabled": req.Enabled})
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"password_enabled": req.Enabled,
+	})
+}

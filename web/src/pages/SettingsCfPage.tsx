@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useMe } from '../api/auth';
+import { useMe, useSetPasswordEnabledMutation } from '../api/auth';
 import {
   useCfCredentials,
   useCfEdgeConfig,
@@ -27,6 +27,7 @@ import { EmptyState, FeedbackBanner, PageTabs } from '../components/ui/Feedback'
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import { QrCodeSvg } from '../components/ui/QrCodeSvg';
+import { Switch } from '../components/ui/Switch';
 import { copyText, formatDateTime } from '../lib/format';
 
 type SettingsTab = 'dns' | 'kv' | 'ssh2fa' | 'security';
@@ -100,6 +101,7 @@ export function SettingsCfPage() {
   const registerPasskeyMutation = useRegisterPasskeyMutation();
   const renamePasskeyMutation = useRenamePasskeyMutation();
   const deletePasskeyMutation = useDeletePasskeyMutation();
+  const setPasswordEnabledMutation = useSetPasswordEnabledMutation();
   const totpSetupMutation = useTotpSetupMutation();
   const totpConfirmMutation = useTotpConfirmMutation();
   const totpDisableMutation = useTotpDisableMutation();
@@ -725,7 +727,36 @@ export function SettingsCfPage() {
 
       {/* TAB 4: Account Security (2FA & Passkey Management) */}
       {tab === 'security' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold">密码登录开关（最后登录方式防锁死保护）</h3>
+                <Pill variant={meQuery.data?.admin?.password_enabled !== false ? 'success' : 'warning'}>
+                  {meQuery.data?.admin?.password_enabled !== false ? '密码登录已开启' : '纯 Passkey 模式'}
+                </Pill>
+              </div>
+              <p className="text-[var(--muted-foreground)] mt-0.5">
+                至少绑定 1 台 Passkey 设备后可关闭密码登录切换纯无密模式；服务端强制校验至少保留 1 种登录方式，防止账号锁死
+              </p>
+            </div>
+            <Switch
+              checked={meQuery.data?.admin?.password_enabled !== false}
+              disabled={setPasswordEnabledMutation.isPending}
+              onChange={(next) => {
+                setErrorState(null);
+                setNotice(null);
+                setPasswordEnabledMutation.mutate(next, {
+                  onSuccess: () =>
+                    setNotice(next ? '已重新开启密码登录' : '已关闭密码登录，当前为纯 Passkey 无密模式'),
+                  onError: (err) => setErrorState(err),
+                });
+              }}
+              ariaLabel="切换密码登录开关"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-4">
             <div className="flex items-center justify-between">
               <div>
@@ -745,12 +776,14 @@ export function SettingsCfPage() {
                   <button
                     type="button"
                     disabled={totpSetupMutation.isPending}
-                    onClick={() =>
+                    onClick={() => {
+                      setErrorState(null);
+                      setNotice(null);
                       totpSetupMutation.mutate(undefined, {
                         onSuccess: (res) => setAdminTotpSetup(res),
                         onError: (err) => setErrorState(err),
-                      })
-                    }
+                      });
+                    }}
                     className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
                   >
                     开始绑定 TOTP 2FA
@@ -803,7 +836,9 @@ export function SettingsCfPage() {
                       <button
                         type="button"
                         disabled={totpConfirmMutation.isPending || adminTotpCode.trim().length !== 6}
-                        onClick={() =>
+                        onClick={() => {
+                          setErrorState(null);
+                          setNotice(null);
                           totpConfirmMutation.mutate(adminTotpCode.trim(), {
                             onSuccess: () => {
                               setAdminTotpSetup(null);
@@ -811,8 +846,8 @@ export function SettingsCfPage() {
                               setNotice('管理员 TOTP 2FA 已启用');
                             },
                             onError: (err) => setErrorState(err),
-                          })
-                        }
+                          });
+                        }}
                         className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
                       >
                         确认启用
@@ -834,15 +869,17 @@ export function SettingsCfPage() {
                 <button
                   type="button"
                   disabled={totpDisableMutation.isPending || disableTotpCode.trim().length !== 6}
-                  onClick={() =>
+                  onClick={() => {
+                    setErrorState(null);
+                    setNotice(null);
                     totpDisableMutation.mutate(disableTotpCode.trim(), {
                       onSuccess: () => {
                         setDisableTotpCode('');
                         setNotice('管理员 TOTP 2FA 已关闭');
                       },
                       onError: (err) => setErrorState(err),
-                    })
-                  }
+                    });
+                  }}
                   className="px-3.5 py-2 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium"
                 >
                   关闭 2FA
@@ -973,6 +1010,7 @@ export function SettingsCfPage() {
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
 

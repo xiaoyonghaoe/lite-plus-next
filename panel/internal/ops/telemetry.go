@@ -371,15 +371,17 @@ func (s *Service) GetServerMetrics(ctx context.Context, uuid string) (*GetServer
 // DashboardSummary is returned by GET /api/v1/dashboard/summary (Spec Section 6.3).
 // Explicitly omits any 3-carrier return-route card by default.
 type DashboardSummary struct {
-	ServerStatus    DashboardServerStatus      `json:"server_status"`
-	TodayTraffic    DashboardTodayTraffic      `json:"today_traffic"`
-	DatabaseBytes   int64                      `json:"database_bytes"`
-	MonthBilling    DashboardMonthBilling      `json:"month_billing"`
-	LatencyOverview DashboardLatencyOverview   `json:"latency_overview"`
-	AlertOverview   DashboardAlertOverview     `json:"alert_overview"`
-	HourlyToday     []HourlyTrafficPoint       `json:"hourly_today"`
-	DailyBilled30d  []DailyTrafficPoint        `json:"daily_billed_30d"`
-	RenewalCalendar []billing.DayCalendarCell  `json:"renewal_calendar"`
+	ServerStatus        DashboardServerStatus     `json:"server_status"`
+	TodayTraffic        DashboardTodayTraffic     `json:"today_traffic"`
+	DatabaseBytes       int64                     `json:"database_bytes"`
+	DatabaseFileBytes   int64                     `json:"database_file_bytes"`
+	DatabaseWalShmBytes int64                     `json:"database_wal_shm_bytes"`
+	MonthBilling        DashboardMonthBilling     `json:"month_billing"`
+	LatencyOverview     DashboardLatencyOverview  `json:"latency_overview"`
+	AlertOverview       DashboardAlertOverview    `json:"alert_overview"`
+	HourlyToday         []HourlyTrafficPoint      `json:"hourly_today"`
+	DailyBilled30d      []DailyTrafficPoint       `json:"daily_billed_30d"`
+	RenewalCalendar     []billing.DayCalendarCell `json:"renewal_calendar"`
 }
 
 type DashboardServerStatus struct {
@@ -397,12 +399,14 @@ type DashboardTodayTraffic struct {
 }
 
 type DashboardMonthBilling struct {
-	Year            int    `json:"year"`
-	Month           int    `json:"month"`
-	Currency        string `json:"currency"`
-	PaidMicros      int64  `json:"paid_micros"`
-	PendingMicros   int64  `json:"pending_micros"`
-	ExpiringSoon    int    `json:"expiring_soon"`
+	Year                   int    `json:"year"`
+	Month                  int    `json:"month"`
+	Currency               string `json:"currency"`
+	PaidMicros             int64  `json:"paid_micros"`
+	YearPaidMicros         int64  `json:"year_paid_micros"`
+	RemainingPrepaidMicros int64  `json:"remaining_prepaid_micros"`
+	PendingMicros          int64  `json:"pending_micros"`
+	ExpiringSoon           int    `json:"expiring_soon"`
 }
 
 type DashboardLatencyOverview struct {
@@ -525,47 +529,71 @@ func (s *Service) GetDashboardSummary(ctx context.Context, calYear, calMonth int
 		latencyTrend6h = append(latencyTrend6h, recentRTTs[start:]...)
 	}
 
-	hourly := make([]HourlyTrafficPoint, 24)
-	var todayUp, todayDown int64
-	for h := 0; h < 24; h++ {
-		todayUp += hourlyUp[h]
-		todayDown += hourlyDown[h]
-		hourly[h] = HourlyTrafficPoint{
-			Hour:          h,
-			UploadBytes:   hourlyUp[h],
-			DownloadBytes: hourlyDown[h],
-		}
+	// Build cumulative hourly traffic curve up to the current CST hour (never emitting future 0-filled hours).
+	curHour := nowCST.Hour()
+	if curHour < 0 {
+		curHour = 0
 	}
-	// Supplement today total from daily ledger if panel restarted mid-day.
+	if curHour > 23 {
+		curHour = 23
+	}
+	var memUpTotal, memDownTotal int64
+	for h := 0; h <= curHour; h++ {
+		memUpTotal += hourlyUp[h]
+		memDownTotal += hourlyDown[h]
+	}
+
+	// Supplement today total from daily ledger if panel restarted mid-day so cumulative curve never resets to 0.
 	var ledgerUp, ledgerDown int64
 	_ = s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(upload_bytes), 0), COALESCE(SUM(download_bytes), 0)
 		FROM traffic_daily_ledgers
 		WHERE biz_date = ?
 	`, todayStr).Scan(&ledgerUp, &ledgerDown)
-	if ledgerUp > todayUp {
-		todayUp = ledgerUp
+	baseUp := int64(0)
+	if ledgerUp > memUpTotal {
+		baseUp = ledgerUp - memUpTotal
 	}
-	if ledgerDown > todayDown {
-		todayDown = ledgerDown
+	baseDown := int64(0)
+	if ledgerDown > memDownTotal {
+		baseDown = ledgerDown - memDownTotal
 	}
 
-	// Database size in bytes (main DB + WAL if present).
-	var dbBytes int64
+	hourly := make([]HourlyTrafficPoint, 0, curHour+1)
+	cumUp := baseUp
+	cumDown := baseDown
+	for h := 0; h <= curHour; h++ {
+		cumUp += hourlyUp[h]
+		cumDown += hourlyDown[h]
+		hourly = append(hourly, HourlyTrafficPoint{
+			Hour:          h,
+			UploadBytes:   cumUp,
+			DownloadBytes: cumDown,
+		})
+	}
+	todayUp := cumUp
+	todayDown := cumDown
+
+	// Database size in bytes split cleanly into main DB file vs WAL + SHM (Prototype L336-339).
+	var dbFileBytes, dbWalShmBytes int64
 	if s.dbPath != "" {
 		if info, statErr := os.Stat(s.dbPath); statErr == nil {
-			dbBytes = info.Size()
+			dbFileBytes = info.Size()
 		}
 		if walInfo, walErr := os.Stat(s.dbPath + "-wal"); walErr == nil {
-			dbBytes += walInfo.Size()
+			dbWalShmBytes += walInfo.Size()
+		}
+		if shmInfo, shmErr := os.Stat(s.dbPath + "-shm"); shmErr == nil {
+			dbWalShmBytes += shmInfo.Size()
 		}
 	}
-	if dbBytes == 0 {
+	if dbFileBytes == 0 && dbWalShmBytes == 0 {
 		var pageCount, pageSize int64
 		_ = s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pageCount)
 		_ = s.db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize)
-		dbBytes = pageCount * pageSize
+		dbFileBytes = pageCount * pageSize
 	}
+	dbBytes := dbFileBytes + dbWalShmBytes
 
 	// Billing overview & renewal calendar.
 	monthBill := DashboardMonthBilling{
@@ -577,6 +605,8 @@ func (s *Service) GetDashboardSummary(ctx context.Context, calYear, calMonth int
 	if s.billing != nil {
 		if ov, ovErr := s.billing.GetOverview(ctx, calYear, calMonth, currency); ovErr == nil {
 			monthBill.PaidMicros = ov.TotalPaidMicros
+			monthBill.YearPaidMicros = ov.YearTotalMicros
+			monthBill.RemainingPrepaidMicros = ov.RemainingPrepaidMicros
 			monthBill.PendingMicros = ov.PendingRenewalMicros
 			monthBill.ExpiringSoon = ov.ExpiringWithin30DaysCount
 			calCells = ov.DayView
@@ -610,8 +640,10 @@ func (s *Service) GetDashboardSummary(ctx context.Context, calYear, calMonth int
 			InRateBPS:     inRate,
 			OutRateBPS:    outRate,
 		},
-		DatabaseBytes: dbBytes,
-		MonthBilling:  monthBill,
+		DatabaseBytes:       dbBytes,
+		DatabaseFileBytes:   dbFileBytes,
+		DatabaseWalShmBytes: dbWalShmBytes,
+		MonthBilling:        monthBill,
 		LatencyOverview: DashboardLatencyOverview{
 			AvgRTTMs:       math.Round(avgRTT*100) / 100,
 			TargetCount:    latencyTargets,

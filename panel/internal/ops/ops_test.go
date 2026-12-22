@@ -911,8 +911,85 @@ func TestOpsHTTPRoutesAndDashboardSummary(t *testing.T) {
 	var dash DashboardSummary
 	_ = json.NewDecoder(rDash.Body).Decode(&dash)
 	_ = rDash.Body.Close()
-	if dash.ServerStatus.Total != 1 || dash.ServerStatus.Online != 1 || len(dash.HourlyToday) != 24 || len(dash.DailyBilled30d) != 30 {
+	if dash.ServerStatus.Total != 1 || dash.ServerStatus.Online != 1 || len(dash.HourlyToday) < 1 || len(dash.HourlyToday) > 24 || len(dash.DailyBilled30d) != 30 {
 		t.Fatalf("unexpected dashboard summary: %+v", dash)
+	}
+	for i := 1; i < len(dash.HourlyToday); i++ {
+		if dash.HourlyToday[i].UploadBytes < dash.HourlyToday[i-1].UploadBytes ||
+			dash.HourlyToday[i].DownloadBytes < dash.HourlyToday[i-1].DownloadBytes {
+			t.Fatalf("expected cumulative monotonic HourlyToday, got %+v", dash.HourlyToday)
+		}
+	}
+}
+
+func TestDashboardSummaryCumulativeCurveDBSplitAndOfflineBillingAlignment(t *testing.T) {
+	env := setupOpsTest(t)
+	ctx := context.Background()
+
+	// Fix clock at 14:30 CST (06:30 UTC) so HourlyToday must have 15 points (00..14), never future 0-filled hours!
+	fixedNow := time.Date(2026, 6, 15, 6, 30, 0, 0, time.UTC)
+	*env.now = fixedNow
+
+	cycleDays := 30
+	expAt := "2026-06-30T00:00:00Z"
+	srvRes, err := env.svc.CreateServer(ctx, CreateServerRequest{
+		Name:               "Dash-Node",
+		BillingPriceMicros: 10_000_000, // $10
+		BillingCurrency:    "USD",
+		BillingCycleDays:   &cycleDays,
+		BillingExpiredAt:   &expAt, // 15 days remaining => $5 remaining value
+	})
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	// Seed today's persisted ledger (simulating panel restart mid-day) + live hourly deltas
+	_, err = env.store.DB.ExecContext(ctx, `
+		INSERT INTO traffic_daily_ledgers(server_uuid, biz_date, upload_bytes, download_bytes, updated_at)
+		VALUES(?, '2026-06-15', 5000, 8000, ?)
+	`, srvRes.Server.UUID, db.FormatUTC(fixedNow))
+	if err != nil {
+		t.Fatalf("insert daily ledger: %v", err)
+	}
+	// Seed a $10 USD payment today (with NO FX snapshot in DB -> offline fallback 7.25 CNY!)
+	amt := int64(10_000_000)
+	if _, err := env.billing.CreateRecord(ctx, billing.CreateRecordRequest{
+		ServerUUID:   &srvRes.Server.UUID,
+		PaidDate:     "2026-06-15",
+		Type:         billing.RecordTypeRenewal,
+		AmountMicros: &amt,
+		Currency:     "USD",
+		Note:         "offline-fx-check",
+	}); err != nil {
+		t.Fatalf("create billing record: %v", err)
+	}
+
+	dash, err := env.svc.GetDashboardSummary(ctx, 2026, 6, "CNY")
+	if err != nil {
+		t.Fatalf("GetDashboardSummary: %v", err)
+	}
+	if len(dash.HourlyToday) != 15 {
+		t.Fatalf("expected 15 cumulative hourly points (00..14 CST), got %d", len(dash.HourlyToday))
+	}
+	if dash.HourlyToday[14].UploadBytes != 5000 || dash.HourlyToday[14].DownloadBytes != 8000 {
+		t.Fatalf("expected ledger baseline preserved in cumulative curve, got %+v", dash.HourlyToday[14])
+	}
+	for i := 1; i < len(dash.HourlyToday); i++ {
+		if dash.HourlyToday[i].UploadBytes < dash.HourlyToday[i-1].UploadBytes ||
+			dash.HourlyToday[i].DownloadBytes < dash.HourlyToday[i-1].DownloadBytes {
+			t.Fatalf("cumulative curve dropped at hour %d: %+v", i, dash.HourlyToday)
+		}
+	}
+	if dash.DatabaseFileBytes <= 0 || dash.DatabaseBytes != dash.DatabaseFileBytes+dash.DatabaseWalShmBytes {
+		t.Fatalf("expected split DB file + WAL/SHM bytes, got file=%d wal_shm=%d total=%d",
+			dash.DatabaseFileBytes, dash.DatabaseWalShmBytes, dash.DatabaseBytes)
+	}
+	// $10 USD at offline fallback 7.25 => ¥72.50 (72_500_000 micros), NEVER 10_000_000!
+	if dash.MonthBilling.PaidMicros != 72_500_000 || dash.MonthBilling.YearPaidMicros != 72_500_000 {
+		t.Fatalf("expected offline USD->CNY 72_500_000 micros, got month=%d year=%d",
+			dash.MonthBilling.PaidMicros, dash.MonthBilling.YearPaidMicros)
+	}
+	if dash.MonthBilling.RemainingPrepaidMicros <= 0 {
+		t.Fatalf("expected positive RemainingPrepaidMicros, got %d", dash.MonthBilling.RemainingPrepaidMicros)
 	}
 }
 

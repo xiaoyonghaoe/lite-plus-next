@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { useHealth, useLogoutMutation, type MeResponse } from '../api/auth';
+import { touchSession, useHealth, useLogoutMutation, type MeResponse } from '../api/auth';
 import {
   useDecoySites,
   useInbounds,
@@ -9,6 +9,7 @@ import {
   useProxyUsers,
   useRoutes,
   useServers,
+  useStatsConfig,
 } from '../api/endpoints';
 import type { PillVariant } from '../components/ui/Pill';
 import { NAV_GROUPS, findNavItemByPath, type ViewKey } from './nav';
@@ -191,7 +192,34 @@ export function AppShell({ me, children }: AppShellProps) {
   const usersQuery = useProxyUsers();
   const decoysQuery = useDecoySites();
   const monitorQuery = useMonitorTargets('latency');
+  const statsConfigQuery = useStatsConfig();
   const logoutMutation = useLogoutMutation();
+  const lastTouchRef = useRef<number>(0);
+
+  // Slide idle session expiration while admin is actively interacting with the panel.
+  useEffect(() => {
+    const MIN_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
+    const maybeTouch = (force = false) => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (!force && now - lastTouchRef.current < MIN_TOUCH_INTERVAL_MS) return;
+      lastTouchRef.current = now;
+      void touchSession().catch(() => {
+        // 401 is handled globally by setUnauthorizedHandler -> redirect to /login
+      });
+    };
+
+    maybeTouch(true);
+    const onActivity = () => maybeTouch(false);
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity, { passive: true });
+    const timer = window.setInterval(() => maybeTouch(false), MIN_TOUCH_INTERVAL_MS);
+    return () => {
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.clearInterval(timer);
+    };
+  }, [location.pathname]);
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -233,6 +261,13 @@ export function AppShell({ me, children }: AppShellProps) {
         return totalDecoys > 0
           ? { text: `${enabledDecoys}/${totalDecoys}`, variant: 'success' }
           : null;
+      case 'stats':
+        if (statsConfigQuery.data !== undefined) {
+          return statsConfigQuery.data.stats_enabled
+            ? { text: '开启', variant: 'success' }
+            : { text: '关闭', variant: 'muted' };
+        }
+        return null;
       case 'monitor':
         return monitorQuery.data ? { text: String(monitorQuery.data.length), variant: 'primary' } : null;
       default:
@@ -353,7 +388,15 @@ export function AppShell({ me, children }: AppShellProps) {
               <div className="font-medium">Agent 沙箱状态</div>
               <div className="text-[var(--muted-foreground)] mt-0.5">lite-agent · 零 root</div>
             </div>
-            <span className="w-2.5 h-2.5 rounded-full bg-[var(--success)]" />
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                onlineNodes > 0
+                  ? 'bg-[var(--success)]'
+                  : totalNodes > 0
+                    ? 'bg-[var(--warning)]'
+                    : 'bg-[var(--muted-foreground)]'
+              }`}
+            />
           </div>
           <div className="flex lg:hidden items-center gap-2">
             <button

@@ -1,4 +1,5 @@
 import {
+  ArrowRight,
   Check,
   Copy,
   ExternalLink,
@@ -52,7 +53,7 @@ import { copyText, formatBytes, formatDateShort, formatDateTime } from '@/lib/fo
 const NUMBER_INPUT_CLASS =
   'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono tabular-nums text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
-type UserModalTab = 'basic' | 'quota' | 'grants' | 'links';
+type UserModalTab = 'basic' | 'grants' | 'links';
 
 interface UserDraft {
   id?: string;
@@ -363,14 +364,14 @@ export function UsersPage() {
 
     const quotaGb = Number(draft.quota_gb);
     if (!Number.isFinite(quotaGb) || quotaGb < 0) {
-      setActiveTab('quota');
+      setActiveTab('basic');
       setModalError(new Error('流量上限必须为大于等于 0 的数字'));
       return;
     }
 
     const rateMbps = Number(draft.rate_limit_mbps);
     if (!Number.isFinite(rateMbps) || rateMbps < 0) {
-      setActiveTab('quota');
+      setActiveTab('basic');
       setModalError(new Error('带宽限速必须为大于等于 0 的数字'));
       return;
     }
@@ -527,8 +528,7 @@ export function UsersPage() {
   };
 
   const modalTabs: Array<{ key: UserModalTab; label: string }> = [
-    { key: 'basic', label: '基础资料' },
-    { key: 'quota', label: '流量与限速' },
+    { key: 'basic', label: '基础与配额' },
     { key: 'grants', label: `入站授权${draft.grants.length > 0 ? ` (${draft.grants.length})` : ''}` },
     {
       key: 'links',
@@ -881,85 +881,233 @@ export function UsersPage() {
           }}
         />
 
-        {/* USER TAB 1: BASIC (1:1 Prototype L3060-3090) */}
+        {/* USER TAB 1: BASIC + QUOTA & LIMITS */}
         {activeTab === 'basic' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-border">
-              <div>
-                <div className="text-sm font-semibold text-foreground">启用账号</div>
-                <div className="text-muted-foreground mt-0.5">
-                  禁用后立即向所有授权节点下发 revokeUser 踢线。
+          <div className="space-y-3.5">
+            {/* Section 1: Account Profile */}
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-border/70">
+                <div>
+                  <div className="text-xs font-semibold text-foreground">基础信息</div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                    禁用账号后会立即向所有授权节点下发踢线指令
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-xs text-muted-foreground">
+                    {draft.status === 'active' ? '已启用' : '已禁用'}
+                  </span>
+                  <Switch
+                    checked={draft.status === 'active'}
+                    onChange={(next) =>
+                      setDraft((prev) => ({ ...prev, status: next ? 'active' : 'disabled' }))
+                    }
+                    ariaLabel="启用账号"
+                  />
                 </div>
               </div>
-              <Switch
-                checked={draft.status === 'active'}
-                onChange={(next) =>
-                  setDraft((prev) => ({ ...prev, status: next ? 'active' : 'disabled' }))
-                }
-                ariaLabel="启用账号"
-              />
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
-                <Label>
-                  用户名 <span className="text-[var(--error)]">*</span>
-                </Label>
-                <Input
-                  type="text"
-                  value={draft.username}
-                  onChange={(e) => {
-                    setDraft({ ...draft, username: e.target.value });
-                    if (modalError) setModalError(null);
-                  }}
-                  placeholder="如：alice / yamin"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label>备注 / 邮箱</Label>
-                <Input
-                  type="text"
-                  value={draft.remark}
-                  onChange={(e) => setDraft({ ...draft, remark: e.target.value })}
-                  placeholder="如：家人 iPhone + Mac"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-1.5">
+                  <Label>
+                    用户名 <span className="text-[var(--error)]">*</span>
+                  </Label>
+                  <Input
+                    type="text"
+                    value={draft.username}
+                    onChange={(e) => {
+                      setDraft({ ...draft, username: e.target.value });
+                      if (modalError) setModalError(null);
+                    }}
+                    placeholder="如：alice / yamin"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>备注 / 邮箱</Label>
+                  <Input
+                    type="text"
+                    value={draft.remark}
+                    onChange={(e) => setDraft({ ...draft, remark: e.target.value })}
+                    placeholder="如：家人 iPhone + Mac"
+                  />
+                </div>
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-muted/50 border border-border space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-foreground">
-                  代理凭证管理（权密分离 · 按入站独立密钥）
-                </span>
-                <Pill variant="success">UUIDv4 + 独立密钥</Pill>
+            {/* Section 2: Quota, Rate Limits & Expiration */}
+            <div className="rounded-xl border border-border bg-muted/25 p-4 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border/70">
+                <div>
+                  <div className="text-xs font-semibold text-foreground">流量配额与限速</div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                    数值填 0 表示不限 · 按北京时间 00:00 月末截断自动重置
+                  </div>
+                </div>
+                {draft.id && (
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center rounded-md border border-border bg-card px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+                      本期已用：{formatBytes(draft.used_bytes)}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={resetUsageMutation.isPending}
+                      onClick={() => void handleModalResetUsage()}
+                    >
+                      {resetUsageMutation.isPending ? '清零中...' : '清零已用'}
+                    </Button>
+                  </div>
+                )}
               </div>
-              <div className="text-muted-foreground">
-                每个授权入站拥有独立随机密钥，移除某节点授权时保留原凭证不断网，仅删除入站/用户时外键级联清理，不再依赖旧派生公式。
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="space-y-1.5">
+                  <Label>流量上限</Label>
+                  <div className="relative">
+                    <NumberInput
+                      min={0}
+                      allowDecimal
+                      value={Number(draft.quota_gb) || 0}
+                      onChange={(v) => setDraft({ ...draft, quota_gb: String(v) })}
+                      className={`${NUMBER_INPUT_CLASS} bg-card pr-9`}
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground">
+                      GB
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>每月重置日</Label>
+                  <div className="relative">
+                    <NumberInput
+                      min={0}
+                      max={31}
+                      value={draft.traffic_reset_day}
+                      onChange={(v) => setDraft({ ...draft, traffic_reset_day: v })}
+                      className={`${NUMBER_INPUT_CLASS} bg-card pr-8`}
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground">
+                      日
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>带宽限速</Label>
+                  <div className="relative">
+                    <NumberInput
+                      min={0}
+                      value={Number(draft.rate_limit_mbps) || 0}
+                      onChange={(v) => setDraft({ ...draft, rate_limit_mbps: String(v) })}
+                      className={`${NUMBER_INPUT_CLASS} bg-card pr-12`}
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground">
+                      Mbps
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>在线 IP 上限</Label>
+                  <div className="relative">
+                    <NumberInput
+                      min={0}
+                      value={draft.device_limit}
+                      onChange={(v) => setDraft({ ...draft, device_limit: v })}
+                      className={`${NUMBER_INPUT_CLASS} bg-card pr-8`}
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground">
+                      个
+                    </span>
+                  </div>
+                </div>
               </div>
-              {draft.id ? (
-                <div className="flex flex-wrap gap-2 pt-1">
+
+              <div className="pt-3 border-t border-border/70 flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="space-y-1.5 sm:w-[220px] shrink-0">
+                  <Label>到期时间（留空永久）</Label>
+                  <DatePicker
+                    value={draft.expires_at}
+                    onChange={(v) => setDraft({ ...draft, expires_at: v })}
+                    placeholder="留空永久"
+                    clearable
+                    ariaLabel="到期时间"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 sm:pb-0.5">
+                  <span className="text-[11px] text-muted-foreground mr-0.5">快捷续期：</span>
+                  {(
+                    [
+                      ['+30 天', 30],
+                      ['+90 天', 90],
+                      ['+1 年', 365],
+                    ] as const
+                  ).map(([label, days]) => (
+                    <Button
+                      key={label}
+                      variant="outline"
+                      size="xs"
+                      className="bg-card"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          expires_at: addDaysToDateInput(prev.expires_at, days),
+                        }))
+                      }
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="text-muted-foreground hover:text-foreground"
+                    onClick={() => setDraft((prev) => ({ ...prev, expires_at: '' }))}
+                  >
+                    设为永久
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 3: Credentials & Security Actions */}
+            {draft.id ? (
+              <div className="rounded-xl border border-border bg-muted/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-foreground">代理凭证与会话</span>
+                    <Pill variant="success">权密分离 · 独立密钥</Pill>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                    按入站独立签发 CSPRNG 密钥，调整授权不断网
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     variant="outline"
                     size="sm"
+                    className="bg-card"
                     disabled={rotateCredsMutation.isPending}
                     onClick={() => void handleModalRotateCreds()}
                   >
                     <KeyRound className="h-3.5 w-3.5" />
-                    <span>{rotateCredsMutation.isPending ? '轮换中...' : '轮换全部入站密钥'}</span>
+                    <span>{rotateCredsMutation.isPending ? '轮换中...' : '轮换密钥'}</span>
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
+                    className="bg-card"
                     disabled={rotateSubMutation.isPending}
                     onClick={() => void handleModalRotateSub()}
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>{rotateSubMutation.isPending ? '重置中...' : '重置订阅链接 Token'}</span>
+                    <span>{rotateSubMutation.isPending ? '重置中...' : '重置订阅 Token'}</span>
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
-                    className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    className="bg-card border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                     disabled={kickUserMutation.isPending}
                     onClick={() => void handleModalKickUser()}
                   >
@@ -967,173 +1115,22 @@ export function UsersPage() {
                     <span>{kickUserMutation.isPending ? '踢线中...' : '强制踢线'}</span>
                   </Button>
                 </div>
-              ) : (
-                <div className="pt-1 text-[11px] text-foreground">
-                  ✓ 保存创建后将自动为所选授权入站签发独立 CSPRNG 密钥并生成 32 位个人订阅 Token（请前往「入站授权」标签勾选入站）
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* USER TAB 2: DIRECT QUOTA & RATE LIMITS (1:1 Prototype L3093-3144) */}
-        {activeTab === 'quota' && (
-          <div className="space-y-4">
-            <div className="p-4 rounded-xl soft-primary-box space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-foreground">直接流量上限（无套餐绑定）</span>
-                <span className="tabular-nums text-muted-foreground">
-                  本期已用：{formatBytes(draft.used_bytes)}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/80 bg-muted/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <span>
+                  保存后将自动为所选授权入站签发独立随机密钥，并生成 32 位个人订阅 Token
                 </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>流量上限（GB，填 0 为不限）</Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    value={draft.quota_gb}
-                    onChange={(e) => setDraft({ ...draft, quota_gb: e.target.value })}
-                    className="bg-card tabular-nums"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>每月流量重置日（1~31，0 为不重置）</Label>
-                  <NumberInput
-                    min={0}
-                    max={31}
-                    value={draft.traffic_reset_day}
-                    onChange={(v) => setDraft({ ...draft, traffic_reset_day: v })}
-                    className={`${NUMBER_INPUT_CLASS} bg-card`}
-                  />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-muted-foreground">快捷上限：</span>
-                {(
-                  [
-                    ['不限', '0'],
-                    ['100 GB', '100'],
-                    ['300 GB', '300'],
-                    ['500 GB', '500'],
-                    ['1 TB', '1024'],
-                  ] as const
-                ).map(([label, val]) => (
-                  <Button
-                    key={label}
-                    variant={draft.quota_gb === val ? 'default' : 'outline'}
-                    size="xs"
-                    onClick={() => setDraft((prev) => ({ ...prev, quota_gb: val }))}
-                  >
-                    {label}
-                  </Button>
-                ))}
-                <span className="mx-1 text-border">|</span>
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  className="text-[var(--success)]"
-                  onClick={() =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      quota_gb: String((Number(prev.quota_gb) || 0) + 100),
-                    }))
-                  }
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('grants')}
+                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline shrink-0"
                 >
-                  +100 GB 临时扩容
-                </Button>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  disabled={resetUsageMutation.isPending}
-                  onClick={() => void handleModalResetUsage()}
-                >
-                  {resetUsageMutation.isPending ? '清零中...' : '清零已用'}
-                </Button>
+                  <span>前往勾选入站授权</span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
               </div>
-              <div className="text-muted-foreground">
-                按北京时间 00:00 月末截断自动重置；跨节点用量每跨过 10% 实时同步防超发。
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <Label>到期时间（留空永久）</Label>
-                <DatePicker
-                  value={draft.expires_at}
-                  onChange={(v) => setDraft({ ...draft, expires_at: v })}
-                  placeholder="留空永久"
-                  clearable
-                  ariaLabel="到期时间"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label>带宽限速（Mbps，0 不限）</Label>
-                <Input
-                  type="number"
-                  min={0}
-                  value={draft.rate_limit_mbps}
-                  onChange={(e) => setDraft({ ...draft, rate_limit_mbps: e.target.value })}
-                  className="tabular-nums"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label>同时在线 IP 上限（0 不限）</Label>
-                <NumberInput
-                  min={0}
-                  value={draft.device_limit}
-                  onChange={(v) => setDraft({ ...draft, device_limit: v })}
-                  className={NUMBER_INPUT_CLASS}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-muted-foreground">快捷续期：</span>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    expires_at: addDaysToDateInput(prev.expires_at, 30),
-                  }))
-                }
-              >
-                +30 天
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    expires_at: addDaysToDateInput(prev.expires_at, 90),
-                  }))
-                }
-              >
-                +90 天
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    expires_at: addDaysToDateInput(prev.expires_at, 365),
-                  }))
-                }
-              >
-                +1 年
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setDraft((prev) => ({ ...prev, expires_at: '' }))}
-              >
-                设为永久
-              </Button>
-            </div>
+            )}
           </div>
         )}
 

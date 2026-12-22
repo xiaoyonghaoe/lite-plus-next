@@ -51,8 +51,9 @@ type Service struct {
 	loadAlerts         map[string]*loadAlertState
 	trafficAlerts      map[string]*steppedTrafficState
 	pingLossAlerts     map[string]*pingLossState
-	ewmaMachines       map[string]*EWMAStateMachine
-	reachability       map[string]*reachabilityGroupState
+	ewmaMachines          map[string]*EWMAStateMachine
+	returnRouteClassifier *ReturnRouteClassifier
+	reachability          map[string]*reachabilityGroupState
 	lastProbeAt        map[string]time.Time
 	lastPruneAt        map[string]time.Time
 	sshDedup           map[string]time.Time
@@ -140,8 +141,9 @@ func NewService(
 		loadAlerts:     make(map[string]*loadAlertState),
 		trafficAlerts:  make(map[string]*steppedTrafficState),
 		pingLossAlerts: make(map[string]*pingLossState),
-		ewmaMachines:   make(map[string]*EWMAStateMachine),
-		reachability:   make(map[string]*reachabilityGroupState),
+		ewmaMachines:          make(map[string]*EWMAStateMachine),
+		returnRouteClassifier: DefaultReturnRouteClassifier(),
+		reachability:          make(map[string]*reachabilityGroupState),
 		lastProbeAt:        make(map[string]time.Time),
 		lastPruneAt:        make(map[string]time.Time),
 		sshDedup:           make(map[string]time.Time),
@@ -152,6 +154,20 @@ func NewService(
 		opt(s)
 	}
 	return s
+}
+
+// SetReturnRouteClassifier overrides the 3-tier return-route ASN classifier (useful for tests or custom BGP tables).
+func (s *Service) SetReturnRouteClassifier(c *ReturnRouteClassifier) {
+	s.mu.Lock()
+	s.returnRouteClassifier = c
+	s.mu.Unlock()
+}
+
+func (s *Service) getReturnRouteClassifier() *ReturnRouteClassifier {
+	s.mu.RLock()
+	c := s.returnRouteClassifier
+	s.mu.RUnlock()
+	return c
 }
 
 // SetPanelShuttingDown suppresses offline alerts during graceful panel shutdown.

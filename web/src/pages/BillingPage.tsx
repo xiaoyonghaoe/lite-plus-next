@@ -36,7 +36,33 @@ interface LedgerDisplayRow {
   note: string;
   amountMicros: number;
   currency: string;
+  displayAmountMicros?: number;
+  displayCurrency?: string;
   status: 'paid' | 'upcoming';
+}
+
+const DEFAULT_FALLBACK_FX_RATES: Record<string, number> = {
+  USD: 1,
+  CNY: 7.25,
+  EUR: 0.92,
+  GBP: 0.79,
+  HKD: 7.8,
+  CAD: 1.38,
+};
+
+function resolveLedgerDisplayMicros(
+  row: LedgerDisplayRow,
+  targetCurrency: DisplayCurrency,
+  fxRates: Record<string, number>,
+): number {
+  if (
+    row.status === 'paid' &&
+    typeof row.displayAmountMicros === 'number' &&
+    row.displayCurrency === targetCurrency
+  ) {
+    return row.displayAmountMicros;
+  }
+  return convertMicros(row.amountMicros, row.currency, targetCurrency, fxRates);
 }
 
 const RECORD_TYPE_LABEL: Record<BillingRecordItem['type'], string> = {
@@ -68,7 +94,9 @@ function formatMoneyCompact(amountMicros: number, currency: DisplayCurrency): st
 }
 
 export function BillingPage() {
-  const recordsQuery = useBillingRecords();
+  const [tab, setTab] = useState<BillTab>('preview');
+  const [currency, setCurrency] = useState<DisplayCurrency>('CNY');
+  const recordsQuery = useBillingRecords(currency);
   const serversQuery = useServers();
   const fxQuery = useFxRates();
   const refreshFxMutation = useRefreshFxRatesMutation();
@@ -86,8 +114,6 @@ export function BillingPage() {
   const nextMonthTotal = now.getFullYear() * 12 + now.getMonth() + 1;
   const defaultCalcMonth = makeMonthKey(Math.floor(nextMonthTotal / 12), (nextMonthTotal % 12) + 1);
 
-  const [tab, setTab] = useState<BillTab>('preview');
-  const [currency, setCurrency] = useState<DisplayCurrency>('CNY');
   const [calMode, setCalMode] = useState<CalMode>('month');
   const [calYear, setCalYear] = useState(now.getFullYear());
   const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
@@ -115,7 +141,10 @@ export function BillingPage() {
   const records = useMemo(() => recordsQuery.data ?? [], [recordsQuery.data]);
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const fxRates = useMemo(
-    () => fxQuery.data?.rates ?? { USD: 1, CNY: 7.25, EUR: 0.92, GBP: 0.79, HKD: 7.78, CAD: 1.38 },
+    () => ({
+      ...DEFAULT_FALLBACK_FX_RATES,
+      ...(fxQuery.data?.rates ?? {}),
+    }),
     [fxQuery.data],
   );
   const usdToCny = fxRates['CNY'] ?? 7.25;
@@ -170,6 +199,8 @@ export function BillingPage() {
         note: r.note,
         amountMicros: r.amount_micros,
         currency: r.currency,
+        displayAmountMicros: r.display_amount_micros,
+        displayCurrency: r.display_currency,
         status: 'paid',
       })),
     [records],
@@ -196,7 +227,7 @@ export function BillingPage() {
   const kpiPaidDisplayMicros = useMemo(
     () =>
       kpiPaidRows.reduce(
-        (sum, r) => sum + convertMicros(r.amountMicros, r.currency, currency, fxRates),
+        (sum, r) => sum + resolveLedgerDisplayMicros(r, currency, fxRates),
         0,
       ),
     [kpiPaidRows, currency, fxRates],
@@ -247,7 +278,7 @@ export function BillingPage() {
       one_time: 0,
     };
     for (const r of kpiPaidRows) {
-      totals[r.type] += convertMicros(r.amountMicros, r.currency, currency, fxRates);
+      totals[r.type] += resolveLedgerDisplayMicros(r, currency, fxRates);
     }
     return TYPE_BUCKET_META.map((meta) => ({
       ...meta,
@@ -258,7 +289,7 @@ export function BillingPage() {
   const topServersBreakdown = useMemo(() => {
     const map = new Map<string, number>();
     for (const r of kpiPaidRows) {
-      const amt = convertMicros(r.amountMicros, r.currency, currency, fxRates);
+      const amt = resolveLedgerDisplayMicros(r, currency, fxRates);
       map.set(r.serverName, (map.get(r.serverName) ?? 0) + amt);
     }
     return [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
@@ -275,7 +306,7 @@ export function BillingPage() {
       const mPaid = paidRows.filter((r) => r.date.startsWith(prefix));
       const mUp = upcomingYearRows.filter((r) => r.date.startsWith(prefix));
       const micros = mPaid.reduce(
-        (s, r) => s + convertMicros(r.amountMicros, r.currency, currency, fxRates),
+        (s, r) => s + resolveLedgerDisplayMicros(r, currency, fxRates),
         0,
       );
       return { month: m, key, paidCount: mPaid.length, upCount: mUp.length, micros };
@@ -1003,12 +1034,7 @@ export function BillingPage() {
                     filteredListRows.map((r) => {
                       const isUp = r.status === 'upcoming';
                       const typePillClass = r.type === 'renewal' ? 'pill-muted' : 'pill-primary';
-                      const converted = convertMicros(
-                        r.amountMicros,
-                        r.currency,
-                        currency,
-                        fxRates,
-                      );
+                      const converted = resolveLedgerDisplayMicros(r, currency, fxRates);
                       return (
                         <tr key={r.id} className="hover:bg-[var(--content)]/60 transition">
                           <td className="py-2.5 px-3.5 font-mono tabular-nums whitespace-nowrap text-[var(--muted-foreground)]">

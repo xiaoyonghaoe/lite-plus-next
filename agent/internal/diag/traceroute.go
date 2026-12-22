@@ -20,7 +20,7 @@ const (
 func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
-		return wsproto.NetTracerouteResponse{Target: target, Error: "target is required"}
+		return wsproto.NetTracerouteResponse{Target: target, Hops: []wsproto.TracerouteHop{}, Error: "target is required"}
 	}
 	maxHops := req.MaxHops
 	if maxHops <= 0 || maxHops > 64 {
@@ -37,7 +37,7 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 	}
 	dstIP, ipv6, err := resolveTargetIP(ctx, host, req.IPVersion)
 	if err != nil {
-		return wsproto.NetTracerouteResponse{Target: target, Error: formatProbeErr("dns resolve", err)}
+		return wsproto.NetTracerouteResponse{Target: target, Hops: []wsproto.TracerouteHop{}, Error: formatProbeErr("dns resolve", err)}
 	}
 
 	network := "ip4:icmp"
@@ -50,6 +50,7 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 	if err != nil {
 		return wsproto.NetTracerouteResponse{
 			Target: target,
+			Hops:   []wsproto.TracerouteHop{},
 			Error:  fmt.Sprintf("open raw icmp socket (requires CAP_NET_RAW): %v", err),
 		}
 	}

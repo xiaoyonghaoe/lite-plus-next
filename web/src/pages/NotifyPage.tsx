@@ -100,6 +100,30 @@ export function NotifyPage() {
     setDraft({ ...cfg, ...patch });
   };
 
+  const applyAndPersistRulePatch = async (patch: Partial<NotifyTelegramConfig>, label: string) => {
+    const nextCfg: NotifyTelegramConfig = { ...cfg, ...patch };
+    setDraft(nextCfg);
+    // If channel can be persisted immediately (disabled, or has token+chat_id), persist right away so toggles never silently wait for left Save button.
+    const canAutoSave =
+      !nextCfg.enabled ||
+      Boolean((newBotToken.trim() || nextCfg.bot_token_masked) && (nextCfg.chat_id ?? '').trim());
+    if (!canAutoSave) {
+      setInlineFeedback('已修改，填写 Bot Token 与 Chat ID 后点击左侧「保存配置」生效');
+      return;
+    }
+    setErrorState(null);
+    try {
+      await saveMutation.mutateAsync({
+        ...nextCfg,
+        ...(newBotToken.trim() ? { bot_token: newBotToken.trim() } : {}),
+      });
+      setDraft(null);
+      setInlineFeedback(`✓ ${label}已自动保存`);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
   const handleSave = async () => {
     setErrorState(null);
     setNotice(null);
@@ -122,8 +146,17 @@ export function NotifyPage() {
     setErrorState(null);
     setNotice(null);
     setInlineFeedback(null);
+    const tok = newBotToken.trim();
+    const chatId = (cfg.chat_id ?? '').trim();
+    const threadId = (cfg.message_thread_id ?? '').trim();
+    const apiBase = (cfg.api_base_url ?? '').trim();
     try {
-      const res = await testMutation.mutateAsync();
+      const res = await testMutation.mutateAsync({
+        ...(tok ? { bot_token: tok } : {}),
+        ...(chatId ? { chat_id: chatId } : {}),
+        ...(threadId ? { message_thread_id: threadId } : {}),
+        ...(apiBase ? { api_base_url: apiBase } : {}),
+      });
       setInlineFeedback('✓ 测试消息已发送');
       setNotice(res.message || '测试消息已发送至 Telegram 会话');
     } catch (err) {
@@ -195,7 +228,7 @@ export function NotifyPage() {
                   <span className="text-[var(--muted-foreground)]">Chat ID</span>
                   <input
                     type="text"
-                    value={cfg.chat_id}
+                    value={cfg.chat_id ?? ''}
                     onChange={(e) => updateCfg({ chat_id: e.target.value })}
                     placeholder="1082947123"
                     className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono tabular-nums text-[var(--foreground)]"
@@ -205,7 +238,7 @@ export function NotifyPage() {
                   <span className="text-[var(--muted-foreground)]">话题 Thread ID（选填）</span>
                   <input
                     type="text"
-                    value={cfg.message_thread_id}
+                    value={cfg.message_thread_id ?? ''}
                     onChange={(e) => updateCfg({ message_thread_id: e.target.value })}
                     placeholder="留空发主会话"
                     className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono tabular-nums text-[var(--foreground)]"
@@ -217,7 +250,7 @@ export function NotifyPage() {
                 <span className="text-[var(--muted-foreground)]">自定义 API 反代端点（选填）</span>
                 <input
                   type="text"
-                  value={cfg.api_base_url}
+                  value={cfg.api_base_url ?? ''}
                   onChange={(e) => updateCfg({ api_base_url: e.target.value })}
                   placeholder="默认 https://api.telegram.org"
                   className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[var(--foreground)]"
@@ -263,7 +296,9 @@ export function NotifyPage() {
                 <button
                   key={tier.mode}
                   type="button"
-                  onClick={() => updateCfg({ silence_mode: tier.mode })}
+                  onClick={() =>
+                    void applyAndPersistRulePatch({ silence_mode: tier.mode }, `静默模式（${tier.label}）`)
+                  }
                   className={`flex-1 px-2 py-1 rounded-md transition ${
                     cfg.silence_mode === tier.mode
                       ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
@@ -313,7 +348,9 @@ export function NotifyPage() {
                     </button>
                     <Switch
                       checked={cfg[ev.field]}
-                      onChange={(next) => updateCfg({ [ev.field]: next })}
+                      onChange={(next) =>
+                        void applyAndPersistRulePatch({ [ev.field]: next }, ev.title)
+                      }
                       ariaLabel={ev.title}
                     />
                   </div>

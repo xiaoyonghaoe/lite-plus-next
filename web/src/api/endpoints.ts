@@ -1512,9 +1512,16 @@ export function useSaveNotifyConfigMutation() {
 
 export function useTestTelegramNotifyMutation() {
   return useMutation({
-    mutationFn: () =>
+    mutationFn: (payload?: {
+      bot_token?: string;
+      chat_id?: string;
+      message_thread_id?: string;
+      api_base_url?: string;
+      message?: string;
+    }) =>
       apiRequest<{ ok: boolean; message?: string }>('/api/v1/notify/telegram/test', {
         method: 'POST',
+        ...(payload ? { body: payload } : {}),
       }),
   });
 }
@@ -1536,12 +1543,15 @@ export function useTelegramPreview(
 // ============================================================================
 // Billing Cost Center
 // ============================================================================
-export function useBillingRecords() {
+export function useBillingRecords(displayCurrency?: 'CNY' | 'USD') {
+  const qs = displayCurrency ? `?currency=${encodeURIComponent(displayCurrency)}` : '';
   return useQuery({
-    queryKey: ['billing', 'records'],
+    queryKey: ['billing', 'records', displayCurrency ?? 'default'],
     queryFn: async () =>
       unwrapList(
-        await apiRequest<BillingRecordItem[] | ListWrap<BillingRecordItem>>('/api/v1/billing/records'),
+        await apiRequest<BillingRecordItem[] | ListWrap<BillingRecordItem>>(
+          `/api/v1/billing/records${qs}`,
+        ),
       ),
     retry: false,
   });

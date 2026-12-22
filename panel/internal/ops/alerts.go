@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
@@ -872,14 +874,14 @@ type EWMAConfig struct {
 	MinCoverageRatio   float64 // default 0.80
 }
 
-// DefaultEWMAConfig returns Spec 4.4 defaults.
+// DefaultEWMAConfig returns calibrated Spec 4.4 defaults compatible with 15s..60s probe intervals in a 300s window.
 func DefaultEWMAConfig() EWMAConfig {
 	return EWMAConfig{
 		WindowSec:          300,
-		MinSamples:         30,
+		MinSamples:         5,
 		CooldownSec:        1800,
 		DeviationRatio:     0.25,
-		BaselineMinSamples: 30,
+		BaselineMinSamples: 5,
 		MinCoverageRatio:   0.80,
 	}
 }
@@ -917,7 +919,7 @@ func NewEWMAStateMachine(cfg EWMAConfig) *EWMAStateMachine {
 		cfg.WindowSec = 300
 	}
 	if cfg.MinSamples <= 0 {
-		cfg.MinSamples = 30
+		cfg.MinSamples = 5
 	}
 	if cfg.CooldownSec <= 0 {
 		cfg.CooldownSec = 1800
@@ -926,7 +928,7 @@ func NewEWMAStateMachine(cfg EWMAConfig) *EWMAStateMachine {
 		cfg.DeviationRatio = 0.25
 	}
 	if cfg.BaselineMinSamples <= 0 {
-		cfg.BaselineMinSamples = 30
+		cfg.BaselineMinSamples = 5
 	}
 	if cfg.MinCoverageRatio <= 0 {
 		cfg.MinCoverageRatio = 0.80
@@ -1236,10 +1238,77 @@ var builtinASNPrefixes = []BGPPrefixRule{
 	{Prefix: netip.MustParsePrefix("202.97.0.0/16"), ASN: "AS4134"},
 	{Prefix: netip.MustParsePrefix("218.105.0.0/16"), ASN: "AS9929"},
 	{Prefix: netip.MustParsePrefix("210.51.0.0/16"), ASN: "AS9929"},
+	{Prefix: netip.MustParsePrefix("203.160.0.0/16"), ASN: "AS10099"},
+	{Prefix: netip.MustParsePrefix("202.111.160.0/20"), ASN: "AS10099"},
+	{Prefix: netip.MustParsePrefix("210.14.128.0/19"), ASN: "AS10099"},
 	{Prefix: netip.MustParsePrefix("219.158.0.0/16"), ASN: "AS4837"},
+	{Prefix: netip.MustParsePrefix("223.118.0.0/16"), ASN: "AS58807"},
+	{Prefix: netip.MustParsePrefix("223.119.0.0/16"), ASN: "AS58807"},
 	{Prefix: netip.MustParsePrefix("223.120.0.0/16"), ASN: "AS58453"},
 	{Prefix: netip.MustParsePrefix("221.183.0.0/16"), ASN: "AS58453"},
 	{Prefix: netip.MustParsePrefix("221.176.0.0/16"), ASN: "AS9808"},
+}
+
+// DefaultReturnRouteClassifier returns the production 3-tier return-route classifier:
+// Tier-1 builtin prefixes + Tier-2 extended carrier BGP prefixes + Tier-3 cached Team Cymru DNS TXT ASN lookup.
+func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
+	var cacheMu sync.RWMutex
+	cache := make(map[string]struct {
+		asn string
+		exp time.Time
+	})
+	return &ReturnRouteClassifier{
+		BGPPrefixes: []BGPPrefixRule{
+			{Prefix: netip.MustParsePrefix("240e::/20"), ASN: "AS4134"},
+			{Prefix: netip.MustParsePrefix("2408::/20"), ASN: "AS4837"},
+			{Prefix: netip.MustParsePrefix("2409::/20"), ASN: "AS9808"},
+			{Prefix: netip.MustParsePrefix("2402:4e00::/32"), ASN: "AS58807"},
+			{Prefix: netip.MustParsePrefix("103.22.144.0/22"), ASN: "AS10099"},
+		},
+		Tier3Lookup: func(ipStr string) string {
+			addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+			if err != nil || !addr.Is4() || addr.IsPrivate() || addr.IsLoopback() {
+				return ""
+			}
+			key := addr.String()
+			now := time.Now()
+			cacheMu.RLock()
+			if ent, ok := cache[key]; ok && now.Before(ent.exp) {
+				cacheMu.RUnlock()
+				return ent.asn
+			}
+			cacheMu.RUnlock()
+
+			b := addr.As4()
+			query := fmt.Sprintf("%d.%d.%d.%d.origin.asn.cymru.com", b[3], b[2], b[1], b[0])
+			lookupCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			defer cancel()
+			txts, err := net.DefaultResolver.LookupTXT(lookupCtx, query)
+			asn := ""
+			if err == nil && len(txts) > 0 {
+				parts := strings.Split(txts[0], "|")
+				if len(parts) > 0 {
+					fields := strings.Fields(parts[0])
+					if len(fields) > 0 {
+						asn = normalizeASN(fields[0])
+					}
+				}
+			}
+			cacheMu.Lock()
+			if len(cache) > 2048 {
+				cache = make(map[string]struct {
+					asn string
+					exp time.Time
+				})
+			}
+			cache[key] = struct {
+				asn string
+				exp time.Time
+			}{asn: asn, exp: now.Add(30 * time.Minute)}
+			cacheMu.Unlock()
+			return asn
+		},
+	}
 }
 
 // ReturnRouteStateRow represents a row in return_route_states.

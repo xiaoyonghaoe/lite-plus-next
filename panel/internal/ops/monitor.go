@@ -693,7 +693,7 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 	var resp wsproto.NetTracerouteResponse
 	_ = frame.DecodePayload(&resp)
 	if req.TargetID != "" && (resp.Error == "" || len(resp.Hops) > 0) {
-		detected := ClassifyReturnRoute(req.ISP, resp.Hops, nil)
+		detected := ClassifyReturnRoute(req.ISP, resp.Hops, s.getReturnRouteClassifier())
 		_, _, _ = s.ProcessReturnRouteCheck(r.Context(), req.NodeUUID, req.TargetID, detected, req.ExpectedRoute, 2, 3, s.now().UTC())
 	}
 	apierr.WriteJSON(w, http.StatusOK, resp)

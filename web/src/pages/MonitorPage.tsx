@@ -112,16 +112,17 @@ export function MonitorPage() {
           max_hops: 20,
           timeout_ms: 800,
         });
-        if (res.error && res.hops.length === 0) {
+        const hops = Array.isArray(res.hops) ? res.hops : [];
+        if (res.error && hops.length === 0) {
           setNotice(`${serverName} → ${target.name} 路由探测失败：${res.error}`);
         } else {
-          const hopIps = res.hops
+          const hopIps = hops
             .filter((h) => h.ip)
             .slice(0, 6)
             .map((h) => `#${h.ttl} ${h.ip}${h.rtt_ms ? `(${h.rtt_ms.toFixed(1)}ms)` : ''}`)
             .join(' → ');
           setNotice(
-            `${serverName} → ${target.name} Traceroute ${res.reached ? '已到达' : '未到达'}（${res.hops.length} 跳）${hopIps ? `: ${hopIps}` : ''}`,
+            `${serverName} → ${target.name} Traceroute ${res.reached ? '已到达' : '未到达'}（${hops.length} 跳）${hopIps ? `: ${hopIps}` : ''}`,
           );
         }
       } else {

@@ -159,7 +159,7 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 		if resp.Error != "" && len(resp.Hops) == 0 {
 			return
 		}
-		detected := ClassifyReturnRoute(t.ISP, resp.Hops, nil)
+		detected := ClassifyReturnRoute(t.ISP, resp.Hops, s.getReturnRouteClassifier())
 		_, _, _ = s.ProcessReturnRouteCheck(ctx, nodeUUID, t.ID, detected, t.ExpectedRoute, 2, 3, now)
 		s.evaluateBoundMainlandReachability(ctx, nodeUUID, t, resp, now)
 		return

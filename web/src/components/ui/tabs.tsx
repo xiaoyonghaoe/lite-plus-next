@@ -16,7 +16,7 @@ export const TabsList = forwardRef<
     ref={ref}
     className={cn(
       variant === 'underline'
-        ? 'inline-flex items-center gap-5 overflow-x-auto whitespace-nowrap'
+        ? 'inline-flex items-center gap-5 whitespace-nowrap overflow-x-auto overflow-y-hidden'
         : 'inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-muted/70 p-0.5 whitespace-nowrap',
       className,
     )}
@@ -36,7 +36,7 @@ export const TabsTrigger = forwardRef<
     className={cn(
       'inline-flex items-center justify-center gap-1.5 text-xs font-medium transition-all outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50',
       variant === 'underline'
-        ? 'relative -mb-px border-b-2 border-transparent pb-2.5 pt-1 text-muted-foreground hover:text-foreground data-[state=active]:border-primary data-[state=active]:font-semibold data-[state=active]:text-primary'
+        ? 'relative pb-2.5 pt-1 text-muted-foreground hover:text-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-transparent after:transition-colors data-[state=active]:font-semibold data-[state=active]:text-primary data-[state=active]:after:bg-primary'
         : 'rounded-md px-2.5 py-1 text-muted-foreground hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm',
       className,
     )}

@@ -301,21 +301,21 @@ export function SettingsCfPage() {
         }}
       />
 
-      {/* TAB 1: CF DNS Credentials Pool (Strict 5-Col Table) */}
+      {/* TAB 1: CF DNS Credentials Pool (Strict 5-Col Table on md+, Mobile Cards on <md) */}
       {tab === 'dns' && (
         <Card className="overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold flex items-center gap-1.5">
-                <Cloud className="h-4 w-4 text-muted-foreground" />
+                <Cloud className="h-4 w-4 text-muted-foreground shrink-0" />
                 <span>Cloudflare DNS 凭证池（按根域名管理 · 全局三处复用）</span>
               </h2>
-              <p className="text-xs text-muted-foreground mt-0.5">
+              <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
                 仅需最小权限 <code className="font-mono">Zone:DNS:Edit</code>
                 ；AES-256-GCM 密文只存在主控库，<strong>绝不下发到任何 VPS 节点</strong>
               </p>
             </div>
-            <Button onClick={openNewCred}>
+            <Button onClick={openNewCred} className="self-start sm:self-auto shrink-0">
               <Plus className="h-3.5 w-3.5" />
               <span>新增 CF DNS 凭证</span>
             </Button>
@@ -328,39 +328,133 @@ export function SettingsCfPage() {
               />
             </div>
           ) : (
-            <Table className="min-w-[680px]">
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="px-4">凭证名称 / 根域名</TableHead>
-                  <TableHead className="px-4">Zone ID</TableHead>
-                  <TableHead className="px-4">API Token（脱敏）</TableHead>
-                  <TableHead className="px-4">权限校验</TableHead>
-                  <TableHead className="px-4 text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <>
+              <div className="hidden md:block">
+                <Table className="min-w-[680px]">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="px-4">凭证名称 / 根域名</TableHead>
+                      <TableHead className="px-4">Zone ID</TableHead>
+                      <TableHead className="px-4">API Token（脱敏）</TableHead>
+                      <TableHead className="px-4">权限校验</TableHead>
+                      <TableHead className="px-4 text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {creds.map((c) => (
+                      <TableRow key={c.id}>
+                        <TableCell className="px-4 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium">{c.name}</span>
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-foreground mt-0.5">
+                            {c.root_domain}
+                          </div>
+                        </TableCell>
+                        <TableCell className="px-4 font-mono text-muted-foreground whitespace-nowrap">
+                          {c.zone_id}
+                        </TableCell>
+                        <TableCell className="px-4 font-mono whitespace-nowrap">
+                          {c.token_masked}
+                        </TableCell>
+                        <TableCell className="px-4 whitespace-nowrap">
+                          <Pill
+                            variant={
+                              c.status === 'ok' ? 'success' : c.status === 'failed' ? 'error' : 'muted'
+                            }
+                            className="gap-1"
+                          >
+                            {c.status === 'ok' && <Check className="h-3 w-3" />}
+                            {c.status === 'ok'
+                              ? '校验通过'
+                              : c.status === 'failed'
+                                ? '校验失败'
+                                : '未校验'}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="px-4 text-right whitespace-nowrap space-x-1.5">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={verifyCredMutation.isPending}
+                            onClick={() =>
+                              verifyCredMutation.mutate(c.id, {
+                                onSuccess: (res) => {
+                                  if (res.valid || res.ok) {
+                                    setErrorState(null);
+                                    setNotice(`凭证「${c.name}」Zone:DNS:Edit 权限校验通过`);
+                                  } else {
+                                    setNotice(null);
+                                    setErrorState(
+                                      new Error(
+                                        `凭证「${c.name}」权限校验失败：${res.message || res.status || 'Token 无效或缺少 Zone:DNS:Edit 权限'}`,
+                                      ),
+                                    );
+                                  }
+                                },
+                                onError: (err) => setErrorState(err),
+                              })
+                            }
+                          >
+                            测试连接
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => openEditCred(c)}
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>编辑</span>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              void confirmAction({
+                                title: '删除 CF 凭证',
+                                description: `确认删除凭证「${c.name}」？`,
+                                confirmText: '删除',
+                              }).then((ok) => {
+                                if (!ok) return;
+                                deleteCredMutation.mutate(c.id, {
+                                  onSuccess: () => setNotice(`凭证「${c.name}」已删除`),
+                                  onError: (err) => setErrorState(err),
+                                });
+                              });
+                            }}
+                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>删除</span>
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {/* Mobile Credential Cards */}
+              <div className="md:hidden space-y-2.5 p-3 bg-muted/20">
                 {creds.map((c) => (
-                  <TableRow key={c.id}>
-                    <TableCell className="px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-medium">{c.name}</span>
+                  <div
+                    key={c.id}
+                    className="rounded-xl border border-border bg-card p-3.5 shadow-sm space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-semibold text-sm text-foreground truncate">
+                          {c.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-muted-foreground break-all">
+                          {c.root_domain}
+                        </div>
                       </div>
-                      <div className="font-mono text-[11px] text-muted-foreground mt-0.5">
-                        {c.root_domain}
-                      </div>
-                    </TableCell>
-                    <TableCell className="px-4 font-mono text-muted-foreground whitespace-nowrap">
-                      {c.zone_id}
-                    </TableCell>
-                    <TableCell className="px-4 font-mono whitespace-nowrap">
-                      {c.token_masked}
-                    </TableCell>
-                    <TableCell className="px-4 whitespace-nowrap">
                       <Pill
                         variant={
                           c.status === 'ok' ? 'success' : c.status === 'failed' ? 'error' : 'muted'
                         }
-                        className="gap-1"
+                        className="gap-1 shrink-0"
                       >
                         {c.status === 'ok' && <Check className="h-3 w-3" />}
                         {c.status === 'ok'
@@ -369,11 +463,33 @@ export function SettingsCfPage() {
                             ? '校验失败'
                             : '未校验'}
                       </Pill>
-                    </TableCell>
-                    <TableCell className="px-4 text-right whitespace-nowrap space-x-1.5">
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 text-[11px]">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-muted-foreground shrink-0">Zone ID</span>
+                        <span className="font-mono text-foreground text-right break-all">
+                          {c.zone_id || '--'}
+                        </span>
+                      </div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-muted-foreground shrink-0">Account ID</span>
+                        <span className="font-mono text-foreground text-right break-all">
+                          {c.account_id || '--'}
+                        </span>
+                      </div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-muted-foreground shrink-0">API Token</span>
+                        <span className="font-mono text-foreground text-right break-all">
+                          {c.token_masked}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-border/60">
                       <Button
                         variant="outline"
-                        size="xs"
+                        size="sm"
                         disabled={verifyCredMutation.isPending}
                         onClick={() =>
                           verifyCredMutation.mutate(c.id, {
@@ -398,15 +514,15 @@ export function SettingsCfPage() {
                       </Button>
                       <Button
                         variant="outline"
-                        size="xs"
+                        size="sm"
                         onClick={() => openEditCred(c)}
                       >
-                        <Pencil className="h-3 w-3" />
+                        <Pencil className="h-3.5 w-3.5" />
                         <span>编辑</span>
                       </Button>
                       <Button
                         variant="ghost"
-                        size="xs"
+                        size="sm"
                         onClick={() => {
                           void confirmAction({
                             title: '删除 CF 凭证',
@@ -422,29 +538,31 @@ export function SettingsCfPage() {
                         }}
                         className="text-destructive hover:text-destructive hover:bg-destructive/10"
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="h-3.5 w-3.5" />
                         <span>删除</span>
                       </Button>
-                    </TableCell>
-                  </TableRow>
+                    </div>
+                  </div>
                 ))}
-              </TableBody>
-            </Table>
+              </div>
+            </>
           )}
         </Card>
       )}
 
       {/* TAB 2: Public KV (Subscription + Probe Wall + probe_admin_uuid + 3 Final URL Previews) */}
       {tab === 'kv' && (
-        <Card className="p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+        <Card className="p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold">CF KV 公开数据（订阅分发 + 公开探针墙）</h3>
-              <p className="text-muted-foreground mt-0.5">
-                最小权限：<code className="font-mono">Account:Workers KV Storage:Edit</code> · 免费额度每日 1,000 次写入（当前估算 ~600 次/天）
+              <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                最小权限：<code className="font-mono break-all">Account:Workers KV Storage:Edit</code> · 免费额度每日 1,000 次写入（当前估算 ~600 次/天）
               </p>
             </div>
-            <Pill variant="success">{edge.has_public_kv_token ? '已启用' : 'PUBLIC_KV'}</Pill>
+            <Pill variant="success" className="shrink-0">
+              {edge.has_public_kv_token ? '已启用' : 'PUBLIC_KV'}
+            </Pill>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -553,7 +671,7 @@ export function SettingsCfPage() {
                 管理探针页 UUID 路径（访问此路径展示开启 SSH 端口按钮；根路径{' '}
                 <code className="font-mono">/</code> 绝不展示）
               </Label>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <Input
                   type="text"
                   value={edge.probe_admin_uuid}
@@ -565,7 +683,7 @@ export function SettingsCfPage() {
                   variant="outline"
                   disabled={genProbeUuidMutation.isPending}
                   onClick={() => void handleGenerateProbeUuid()}
-                  className="shrink-0"
+                  className="shrink-0 w-full sm:w-auto"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${genProbeUuidMutation.isPending ? 'animate-spin' : ''}`}
@@ -577,14 +695,14 @@ export function SettingsCfPage() {
           </div>
 
           {/* 3 Final URL Previews + Preview Subscription Landing Page Button */}
-          <div className="p-3.5 rounded-xl bg-muted/45 border border-border space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-1 min-w-0 text-[11px]">
-                <div className="text-muted-foreground">
+          <div className="p-3.5 rounded-xl bg-muted/45 border border-border space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1.5 min-w-0 text-[11px] leading-relaxed">
+                <div className="text-muted-foreground break-all">
                   ① 根路径纯公开探针页（无 SSH 开启按钮）：
-                  <span className="font-mono text-foreground ml-1">{cleanBase}/</span>
+                  <span className="font-mono text-foreground ml-1 break-all">{cleanBase}/</span>
                 </div>
-                <div className="text-muted-foreground">
+                <div className="text-muted-foreground break-all">
                   ② 管理探针页（带 SSH 开关 · 2FA 校验）：
                   <span className="font-mono font-semibold text-[var(--warning)] ml-1 break-all">
                     {adminUuidClean
@@ -592,7 +710,7 @@ export function SettingsCfPage() {
                       : '（未启用 · probe_admin_uuid 为空）'}
                   </span>
                 </div>
-                <div className="text-muted-foreground">
+                <div className="text-muted-foreground break-all">
                   ③ 订阅分发地址预览：
                   <span className="font-mono font-semibold text-[var(--primary)] ml-1 break-all">
                     {cleanBase}/{cleanPrefix}/&lt;32位用户Token&gt;
@@ -602,7 +720,7 @@ export function SettingsCfPage() {
               <Button
                 variant="outline"
                 onClick={() => setSubPreviewOpen(true)}
-                className="shrink-0"
+                className="shrink-0 w-full sm:w-auto"
               >
                 <Eye className="h-3.5 w-3.5" />
                 <span>预览订阅落地页</span>
@@ -610,14 +728,14 @@ export function SettingsCfPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border">
-            <span className="text-muted-foreground">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border">
+            <span className="text-muted-foreground leading-relaxed break-words">
               写入键：<code className="font-mono">sub:&lt;token&gt;</code>、
               <code className="font-mono">probe:live</code>、
               <code className="font-mono">probe:history</code>、
               <code className="font-mono">probe:meta</code>
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {edge.sub_mode === 'cf_kv' && (
                 <Button
                   variant="outline"
@@ -644,20 +762,22 @@ export function SettingsCfPage() {
 
       {/* TAB 3: Isolated SSH 2FA KV (auto-mirrors probe_admin_uuid) */}
       {tab === 'ssh2fa' && (
-        <Card className="p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+        <Card className="p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                <Shield className="h-4 w-4 text-muted-foreground" />
+                <Shield className="h-4 w-4 text-muted-foreground shrink-0" />
                 <span>SSH 2FA 敲门独立隔离 KV（高安全隔离）</span>
               </h3>
-              <p className="text-muted-foreground mt-0.5">
+              <p className="text-muted-foreground mt-0.5 leading-relaxed">
                 仅存放 <code className="font-mono">ssh:totp_secret</code> /{' '}
                 <code className="font-mono">ssh:totp_guard</code> /{' '}
                 <code className="font-mono">ssh:cmd_queue</code>，严禁与公开订阅/探针 KV 混用
               </p>
             </div>
-            <Pill variant="primary">服务端 TOTP</Pill>
+            <Pill variant="primary" className="shrink-0">
+              服务端 TOTP
+            </Pill>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -704,16 +824,20 @@ export function SettingsCfPage() {
             </div>
             <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-0.5">
               <div className="text-muted-foreground">主控队列轮询策略（固定优化）</div>
-              <div className="font-medium">每 12 秒轮询一次 ssh:cmd_queue（~7,200 读/天，远低于 10 万免费额度）</div>
+              <div className="font-medium leading-relaxed">
+                每 12 秒轮询一次 ssh:cmd_queue（~7,200 读/天，远低于 10 万免费额度）
+              </div>
             </div>
             <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-0.5">
               <div className="text-muted-foreground">临时放行 TTL 与自动关门</div>
-              <div className="font-medium">默认 30 分钟（敲门时可按次选 15m / 30m / 2h / 6h，内核 nftables 自动过期）</div>
+              <div className="font-medium leading-relaxed">
+                默认 30 分钟（敲门时可按次选 15m / 30m / 2h / 6h，内核 nftables 自动过期）
+              </div>
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-muted/45 border border-border flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="p-3.5 rounded-xl bg-muted/45 border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 leading-relaxed">
               <span className="text-muted-foreground">2FA 密钥状态：</span>
               <strong
                 className={
@@ -757,10 +881,11 @@ export function SettingsCfPage() {
             </div>
           </div>
 
-          <div className="flex justify-end pt-3 border-t border-border">
+          <div className="flex flex-wrap justify-end pt-3 border-t border-border">
             <Button
               disabled={saveEdgeMutation.isPending}
               onClick={() => void handleSaveEdge()}
+              className="w-full sm:w-auto"
             >
               <Check className="h-3.5 w-3.5" />
               <span>保存隔离 KV 设置</span>
@@ -875,10 +1000,12 @@ export function SettingsCfPage() {
                           </div>
                         </div>
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
                         <Input
                           type="text"
                           maxLength={6}
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
                           value={adminTotpCode}
                           onChange={(e) => setAdminTotpCode(e.target.value)}
                           placeholder="输入 6 位动态码确认启用"
@@ -898,6 +1025,7 @@ export function SettingsCfPage() {
                               onError: (err) => setErrorState(err),
                             });
                           }}
+                          className="shrink-0 w-full sm:w-auto"
                         >
                           确认启用
                         </Button>
@@ -906,10 +1034,12 @@ export function SettingsCfPage() {
                   )}
                 </div>
               ) : (
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <Input
                     type="text"
                     maxLength={6}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     value={disableTotpCode}
                     onChange={(e) => setDisableTotpCode(e.target.value)}
                     placeholder="输入当前 6 位 TOTP 步进验证以关闭"
@@ -929,6 +1059,7 @@ export function SettingsCfPage() {
                         onError: (err) => setErrorState(err),
                       });
                     }}
+                    className="shrink-0 w-full sm:w-auto"
                   >
                     关闭 2FA
                   </Button>
@@ -936,8 +1067,8 @@ export function SettingsCfPage() {
               )}
             </Card>
 
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between">
+            <Card className="p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold flex items-center gap-1.5">
                     <KeyRound className="h-4 w-4 text-muted-foreground" />
@@ -949,7 +1080,7 @@ export function SettingsCfPage() {
                 </div>
                 <Pill variant="primary">{passkeys.length} 台设备</Pill>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <Input
                   type="text"
                   value={newPasskeyName}
@@ -970,7 +1101,7 @@ export function SettingsCfPage() {
                       onError: (err) => setErrorState(err),
                     });
                   }}
-                  className="shrink-0"
+                  className="shrink-0 w-full sm:w-auto"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>{registerPasskeyMutation.isPending ? '注册中...' : '注册 Passkey'}</span>
@@ -1118,21 +1249,21 @@ export function SettingsCfPage() {
                 {modalCopyErr && (
                   <div className="px-3 py-2 rounded-lg pill-error text-[11px]">{modalCopyErr}</div>
                 )}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
                     <span className="text-muted-foreground whitespace-nowrap">选择预览用户：</span>
                     <AppSelect
                       value={selectedPreviewUser.id}
                       onValueChange={setPreviewUserId}
                       ariaLabel="选择预览用户"
-                      className="w-52"
+                      className="flex-1 sm:flex-none sm:w-52"
                       options={proxyUsers.map((u) => ({
                         value: u.id,
                         label: `${u.username} (${u.status})`,
                       }))}
                     />
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       variant="outline"
                       onClick={() =>
@@ -1194,14 +1325,16 @@ export function SettingsCfPage() {
                 </div>
 
                 <div className="rounded-xl border border-border overflow-hidden bg-background">
-                  <div className="px-3 py-1.5 border-b border-border bg-muted/45 flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span>主控本机直出实时渲染预览（{localIframeUrl}）</span>
-                    <Pill variant="success">实时 HTML</Pill>
+                  <div className="px-3 py-1.5 border-b border-border bg-muted/45 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="break-all">主控本机直出实时渲染预览（{localIframeUrl}）</span>
+                    <Pill variant="success" className="shrink-0">
+                      实时 HTML
+                    </Pill>
                   </div>
                   <iframe
                     title={`订阅落地页预览 · ${selectedPreviewUser.username}`}
                     src={localIframeUrl}
-                    className="w-full h-[360px] bg-white"
+                    className="w-full h-[320px] sm:h-[360px] bg-white"
                   />
                 </div>
               </div>

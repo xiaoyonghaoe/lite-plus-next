@@ -133,6 +133,24 @@ export function AppShell({ me, children }: AppShellProps) {
   }, [location.pathname]);
 
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  // Lock body scroll and listen for Escape while the mobile drawer is open.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileOpen]);
+
+  const MOBILE_TAB_KEYS: readonly ViewKey[] = ['dashboard', 'servers', 'inbounds', 'routes'];
+  const isMoreTabActive = !MOBILE_TAB_KEYS.includes(activeItem.key);
   const {
     colorTheme,
     darkMode,
@@ -212,24 +230,51 @@ export function AppShell({ me, children }: AppShellProps) {
   const adminName = me.admin?.username ?? 'admin';
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-background text-foreground">
-      {/* Mobile Top Bar */}
-      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-card/95 backdrop-blur border-b border-border">
-        <div className="flex items-center gap-2.5">
+    <div className="min-h-[100dvh] flex flex-col lg:flex-row bg-background text-foreground overflow-x-clip">
+      {/* Mobile Top Bar (shows active page title, live WSS status, theme toggle & drawer trigger) */}
+      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 pt-[env(safe-area-inset-top)] min-h-[3.25rem] bg-card/95 backdrop-blur border-b border-border">
+        <div className="flex items-center gap-2 min-w-0">
           <Button
-            variant="outline"
+            variant="ghost"
             size="icon"
-            className="h-8 w-8"
+            className="h-9 w-9 shrink-0 -ml-1"
             onClick={() => setMobileOpen(true)}
             aria-label="打开菜单"
           >
-            <Menu className="h-4 w-4" />
+            <Menu className="h-5 w-5" />
           </Button>
-          <span className="font-bold tracking-tight text-sm">Lite-Plus Next</span>
+          <div className="min-w-0">
+            <h1 className="font-semibold tracking-tight text-sm leading-tight truncate">
+              {activeItem.pageTitle}
+            </h1>
+            <div className="text-[10px] text-muted-foreground leading-tight truncate">
+              Lite-Plus Next · {topbarBadgeText}
+            </div>
+          </div>
         </div>
-        <Pill variant="success" className="tabular-nums">
-          WSS {wssRatio}
-        </Pill>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Pill
+            variant={onlineNodes > 0 ? 'success' : 'muted'}
+            className="tabular-nums text-[11px] px-2 py-0.5"
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full mr-1',
+                onlineNodes > 0 ? 'bg-[var(--success)]' : 'bg-muted-foreground',
+              )}
+            />
+            {wssRatio}
+          </Pill>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            onClick={toggleDarkMode}
+            aria-label="切换深色/浅色主题"
+          >
+            {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </Button>
+        </div>
       </header>
 
       {/* Mobile Sidebar Backdrop */}
@@ -243,7 +288,7 @@ export function AppShell({ me, children }: AppShellProps) {
       {/* Left Sidebar (shadcn/ui Sidebar aesthetic · 4 Groups · 15 Menus) */}
       <aside
         className={cn(
-          'fixed lg:sticky top-0 left-0 z-50 lg:z-20 h-screen w-[272px] shrink-0 bg-[var(--sidebar)] border-r border-border flex flex-col transform transition-transform duration-200',
+          'fixed lg:sticky top-0 left-0 z-50 lg:z-20 h-[100dvh] lg:h-screen w-[280px] max-w-[84vw] lg:w-[272px] shrink-0 bg-[var(--sidebar)] border-r border-border flex flex-col transform transition-transform duration-200 ease-out shadow-2xl lg:shadow-none',
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
         )}
       >
@@ -312,7 +357,7 @@ export function AppShell({ me, children }: AppShellProps) {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-border space-y-2.5 text-xs shrink-0 lg:hidden">
+        <div className="p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-border space-y-2.5 text-xs shrink-0 lg:hidden">
           <div className="space-y-1.5">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -492,10 +537,66 @@ export function AppShell({ me, children }: AppShellProps) {
           </div>
         </header>
 
-        <main className="flex-1 px-4 py-4 sm:px-5 sm:py-5 lg:px-6 lg:py-5 w-full space-y-5">
+        <main className="flex-1 min-w-0 px-3 py-3 sm:px-5 sm:py-5 lg:px-6 lg:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6 w-full space-y-4 sm:space-y-5">
           {children}
         </main>
       </div>
+
+      {/* Native Mobile Bottom Navigation Bar (< lg) */}
+      <nav
+        aria-label="移动端主导航"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-border bg-card/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(0,0,0,0.06)]"
+      >
+        <div className="grid grid-cols-5 h-14">
+          {(
+            [
+              { key: 'dashboard', path: '/', label: '总览' },
+              { key: 'servers', path: '/servers', label: '服务器' },
+              { key: 'inbounds', path: '/inbounds', label: '入站' },
+              { key: 'routes', path: '/routes', label: '路由' },
+            ] as const
+          ).map((tab) => (
+            <NavLink
+              key={tab.key}
+              to={tab.path}
+              end={tab.path === '/'}
+              className={({ isActive }) =>
+                cn(
+                  'relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
+                  isActive ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+                )
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  {isActive && (
+                    <span className="absolute top-0 left-1/2 -translate-x-1/2 h-0.5 w-7 rounded-b-full bg-primary" />
+                  )}
+                  {renderNavIcon(tab.key)}
+                  <span className="leading-none">{tab.label}</span>
+                </>
+              )}
+            </NavLink>
+          ))}
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            aria-label="打开全部菜单"
+            className={cn(
+              'relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
+              isMoreTabActive || mobileOpen
+                ? 'text-primary'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {(isMoreTabActive || mobileOpen) && (
+              <span className="absolute top-0 left-1/2 -translate-x-1/2 h-0.5 w-7 rounded-b-full bg-primary" />
+            )}
+            <Menu className="h-[18px] w-[18px] shrink-0" />
+            <span className="leading-none">更多</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }

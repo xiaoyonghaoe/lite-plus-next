@@ -83,15 +83,17 @@ export function KpiCard({
             : 'text-foreground';
 
   return (
-    <div className="p-4 rounded-xl bg-card border border-border shadow-sm flex flex-col justify-between">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-muted-foreground">{label}</span>
+    <div className="p-3 sm:p-4 rounded-xl bg-card border border-border shadow-sm flex flex-col justify-between min-w-0">
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
+        <span className="text-[11px] sm:text-xs font-medium text-muted-foreground truncate">
+          {label}
+        </span>
         {badge && <Pill variant={badgeVariant}>{badge}</Pill>}
       </div>
       <div
         className={cn(
-          'mt-1.5 tabular-nums',
-          valueClassName ?? 'text-xl font-bold tracking-tight',
+          'mt-1.5 tabular-nums truncate',
+          valueClassName ?? 'text-lg sm:text-xl font-bold tracking-tight',
           accentColor,
         )}
       >
@@ -147,9 +149,13 @@ export function PageTabs<T extends string>({
   right?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border text-xs">
-      <UnderlineTabs tabs={tabs} value={active} onValueChange={onChange} />
-      {right && <div className="flex flex-wrap items-center gap-2 pb-2">{right}</div>}
+    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3 border-b border-border text-xs">
+      <div className="min-w-0 overflow-x-auto scrollbar-none">
+        <UnderlineTabs tabs={tabs} value={active} onValueChange={onChange} />
+      </div>
+      {right && (
+        <div className="flex flex-wrap items-center gap-2 pb-2.5 sm:pb-2 shrink-0">{right}</div>
+      )}
     </div>
   );
 }

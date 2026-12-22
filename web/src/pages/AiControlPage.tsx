@@ -287,18 +287,18 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
 
   return (
     <section className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold flex items-center gap-1.5">
-            <Terminal className="h-4 w-4 text-muted-foreground" />
+            <Terminal className="h-4 w-4 text-muted-foreground shrink-0" />
             <span>AI 原生控制层（同一核心 API → 专用 CLI + 精简 MCP 双形态）</span>
           </h2>
-          <p className="text-xs text-muted-foreground mt-0.5">
+          <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
             彻底杜绝 AI 直接改库；所有变更操作支持 <code className="font-mono">dry_run</code> 预演、自解释报错、分级 Token 与{' '}
             <code className="font-mono">actor=ai</code> 审计
           </p>
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
+        <Button onClick={() => setCreateOpen(true)} className="self-start sm:self-auto shrink-0">
           <Plus className="h-3.5 w-3.5" />
           <span>创建分级 Token</span>
         </Button>
@@ -326,7 +326,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
       {/* TAB 1: Scoped API Tokens & MCP Tool Chips */}
       {tab === 'tokens' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
             {(
               [
                 ['ai:read', '只读查询 / 测速 / 路由测试 / 审计日志', 'success'],
@@ -337,7 +337,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
             ).map(([sc, desc, variant]) => (
               <Card key={sc} className="p-3.5 space-y-1">
                 <Pill variant={variant}>{sc}</Pill>
-                <div className="text-[11px] text-muted-foreground pt-1">{desc}</div>
+                <div className="text-[11px] text-muted-foreground pt-1 leading-relaxed">{desc}</div>
               </Card>
             ))}
           </div>
@@ -350,97 +350,180 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
               description="创建分级 Token 供 lite-ctl CLI 或 MCP Server 安全接入"
             />
           ) : (
-            <Card className="overflow-hidden">
-              <Table className="min-w-[680px]">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="px-4">名称</TableHead>
-                    <TableHead className="px-4">前缀</TableHead>
-                    <TableHead className="px-4">权限分级 (Scope)</TableHead>
-                    <TableHead className="px-4">最近使用 / 创建时间</TableHead>
-                    <TableHead className="px-4">状态</TableHead>
-                    <TableHead className="px-4 text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {tokens.map((tok) => {
-                    const revoked = Boolean(tok.revoked_at);
-                    return (
-                      <TableRow key={tok.id}>
-                        <TableCell className="px-4 font-semibold">{tok.name}</TableCell>
-                        <TableCell className="px-4 font-mono">{tok.prefix}••••</TableCell>
-                        <TableCell className="px-4">
-                          <Pill
-                            variant={
-                              tok.scope === 'ai:admin'
-                                ? 'warning'
-                                : tok.scope === 'ai:operate'
-                                  ? 'primary'
-                                  : tok.scope === 'site:api'
-                                    ? 'muted'
-                                    : 'success'
-                            }
-                          >
-                            {tok.scope}
-                          </Pill>
-                        </TableCell>
-                        <TableCell className="px-4 tabular-nums text-muted-foreground">
-                          {tok.last_used_at ? formatDateTime(tok.last_used_at) : '未使用'} · 建于{' '}
-                          {formatDateTime(tok.created_at).slice(0, 10)}
-                        </TableCell>
-                        <TableCell className="px-4">
-                          <Pill variant={revoked ? 'error' : 'success'}>
-                            {revoked ? '已吊销' : '启用中'}
-                          </Pill>
-                        </TableCell>
-                        <TableCell className="px-4 text-right">
-                          {!revoked && (
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => {
-                                void confirmAction({
-                                  title: '吊销 API Token',
-                                  description: `确认立即吊销 Token「${tok.name}」？`,
-                                  confirmText: '立即吊销',
-                                }).then((ok) => {
-                                  if (!ok) return;
-                                  revokeTokenMutation.mutate(tok.id, {
-                                    onSuccess: () => setNotice(`Token「${tok.name}」已吊销`),
-                                    onError: (err) => setErrorState(err),
-                                  });
-                                });
-                              }}
-                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
+            <>
+              {/* Desktop Token Table */}
+              <Card className="hidden md:block overflow-hidden">
+                <Table className="min-w-[680px]">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="px-4">名称</TableHead>
+                      <TableHead className="px-4">前缀</TableHead>
+                      <TableHead className="px-4">权限分级 (Scope)</TableHead>
+                      <TableHead className="px-4">最近使用 / 创建时间</TableHead>
+                      <TableHead className="px-4">状态</TableHead>
+                      <TableHead className="px-4 text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {tokens.map((tok) => {
+                      const revoked = Boolean(tok.revoked_at);
+                      return (
+                        <TableRow key={tok.id}>
+                          <TableCell className="px-4 font-semibold">{tok.name}</TableCell>
+                          <TableCell className="px-4 font-mono">{tok.prefix}••••</TableCell>
+                          <TableCell className="px-4">
+                            <Pill
+                              variant={
+                                tok.scope === 'ai:admin'
+                                  ? 'warning'
+                                  : tok.scope === 'ai:operate'
+                                    ? 'primary'
+                                    : tok.scope === 'site:api'
+                                      ? 'muted'
+                                      : 'success'
+                              }
                             >
-                              <Trash2 className="h-3 w-3" />
-                              <span>吊销</span>
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </Card>
+                              {tok.scope}
+                            </Pill>
+                          </TableCell>
+                          <TableCell className="px-4 tabular-nums text-muted-foreground">
+                            {tok.last_used_at ? formatDateTime(tok.last_used_at) : '未使用'} · 建于{' '}
+                            {formatDateTime(tok.created_at).slice(0, 10)}
+                          </TableCell>
+                          <TableCell className="px-4">
+                            <Pill variant={revoked ? 'error' : 'success'}>
+                              {revoked ? '已吊销' : '启用中'}
+                            </Pill>
+                          </TableCell>
+                          <TableCell className="px-4 text-right">
+                            {!revoked && (
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => {
+                                  void confirmAction({
+                                    title: '吊销 API Token',
+                                    description: `确认立即吊销 Token「${tok.name}」？`,
+                                    confirmText: '立即吊销',
+                                  }).then((ok) => {
+                                    if (!ok) return;
+                                    revokeTokenMutation.mutate(tok.id, {
+                                      onSuccess: () => setNotice(`Token「${tok.name}」已吊销`),
+                                      onError: (err) => setErrorState(err),
+                                    });
+                                  });
+                                }}
+                                className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>吊销</span>
+                              </Button>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Card>
+
+              {/* Mobile Token Card List */}
+              <div className="md:hidden space-y-2.5">
+                {tokens.map((tok) => {
+                  const revoked = Boolean(tok.revoked_at);
+                  const scopeVariant =
+                    tok.scope === 'ai:admin'
+                      ? 'warning'
+                      : tok.scope === 'ai:operate'
+                        ? 'primary'
+                        : tok.scope === 'site:api'
+                          ? 'muted'
+                          : 'success';
+
+                  return (
+                    <Card key={tok.id} className="p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="font-semibold text-sm text-foreground truncate">
+                            {tok.name}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Pill variant={scopeVariant}>{tok.scope}</Pill>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {tok.prefix}••••
+                            </span>
+                          </div>
+                        </div>
+                        <Pill variant={revoked ? 'error' : 'success'} className="shrink-0">
+                          {revoked ? '已吊销' : '启用中'}
+                        </Pill>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1 rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 text-[11px] tabular-nums">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">最近使用</span>
+                          <span className="text-foreground">
+                            {tok.last_used_at ? formatDateTime(tok.last_used_at) : '未使用'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">创建 / 到期</span>
+                          <span className="text-foreground">
+                            {formatDateTime(tok.created_at).slice(0, 10)}
+                            {tok.expires_at
+                              ? ` · 止 ${formatDateTime(tok.expires_at).slice(0, 10)}`
+                              : ' · 长期有效'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {!revoked && (
+                        <div className="flex justify-end pt-2 border-t border-border/60">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              void confirmAction({
+                                title: '吊销 API Token',
+                                description: `确认立即吊销 Token「${tok.name}」？`,
+                                confirmText: '立即吊销',
+                              }).then((ok) => {
+                                if (!ok) return;
+                                revokeTokenMutation.mutate(tok.id, {
+                                  onSuccess: () => setNotice(`Token「${tok.name}」已吊销`),
+                                  onError: (err) => setErrorState(err),
+                                });
+                              });
+                            }}
+                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>吊销 Token</span>
+                          </Button>
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
           )}
 
           {/* Square Code Chips for MCP Tools (live from GET /api/v1/ai/tools) */}
-          <Card className="p-5 space-y-2.5">
+          <Card className="p-4 sm:p-5 space-y-2.5">
             <div className="font-semibold flex items-center gap-1.5">
-              <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+              <KeyRound className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <span>精简高内聚 MCP 复合工具（{mcpTools.length} 个）</span>
             </div>
             {aiToolsQuery.isLoading ? (
               <LoadingBar text="正在加载 MCP 工具清单..." />
             ) : (
-              <div className="flex flex-wrap gap-2 font-mono">
+              <div className="flex flex-wrap gap-1.5 sm:gap-2 font-mono">
                 {mcpTools.map((t) => (
                   <span
                     key={t.name}
                     title={`${t.description} [${t.required_scope}${t.mutating ? ' · mutating' : ' · read-only'}]`}
-                    className="px-2.5 py-1 rounded-md border border-border bg-muted/45 text-[var(--code-foreground)]"
+                    className="px-2.5 py-1 rounded-md border border-border bg-muted/45 text-[11px] text-[var(--code-foreground)] break-all"
                   >
                     {t.name}
                   </span>
@@ -454,19 +537,19 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
       {/* TAB 2: Live MCP dry_run Runner + CLI & MCP Snippets */}
       {tab === 'cli_mcp' && (
         <div className="space-y-4">
-          <Card className="p-5 space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
+          <Card className="p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
                 <h3 className="text-sm font-semibold">
-                  真实 MCP <code className="font-mono">POST /api/v1/ai/mcp</code>{' '}
+                  真实 MCP <code className="font-mono break-all">POST /api/v1/ai/mcp</code>{' '}
                   <code className="font-mono">dry_run</code> 预演测试器
                 </h3>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
+                <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
                   直接调用主控真实 JSON-RPC <code className="font-mono">tools/call</code> 接口；写操作强制注入{' '}
                   <code className="font-mono">dry_run: true</code>（零落库、零推送，同步记录审计日志）
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
                 <AppSelect
                   value={selectedTool}
                   onValueChange={(next) => {
@@ -474,7 +557,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                     setCustomArgsText(null);
                   }}
                   ariaLabel="选择 MCP 预演工具"
-                  className="w-72 font-mono"
+                  className="w-full sm:w-72 font-mono"
                   options={DRY_RUN_TOOLS.map((item) => ({
                     value: item.tool,
                     label: item.label,
@@ -483,6 +566,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                 <Button
                   disabled={mcpCallMutation.isPending}
                   onClick={() => void handleRunRealMcpDryRun()}
+                  className="w-full sm:w-auto shrink-0"
                 >
                   <Play className="h-3.5 w-3.5" />
                   <span>{mcpCallMutation.isPending ? '正在调用后端 MCP...' : '运行真实 dry_run 预演'}</span>
@@ -491,8 +575,8 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span>
                     工具参数 <code className="font-mono">arguments</code> (可编辑 JSON)
                   </span>
@@ -501,7 +585,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                       variant="link"
                       size="xs"
                       onClick={() => setCustomArgsText(null)}
-                      className="h-auto p-0 text-primary"
+                      className="h-auto p-0 text-primary shrink-0"
                     >
                       重置默认参数
                     </Button>
@@ -518,14 +602,14 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                   <summary className="cursor-pointer hover:text-foreground">
                     查看完整 JSON-RPC 2.0 请求体
                   </summary>
-                  <pre className="mt-1.5 p-3 rounded-lg bg-muted/45 border border-border overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+                  <pre className="mt-1.5 p-3 rounded-lg bg-muted/45 border border-border overflow-x-auto max-w-full font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
                     {mcpRequestPreview}
                   </pre>
                 </details>
               </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
                   <span>后端真实返回（POST /api/v1/ai/mcp）</span>
                   {mcpResult && (
                     <span className="tabular-nums">
@@ -534,7 +618,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                     </span>
                   )}
                 </div>
-                <pre className="p-3 rounded-lg bg-muted/45 border border-border overflow-auto max-h-[260px] font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+                <pre className="p-3 rounded-lg bg-muted/45 border border-border overflow-x-auto overflow-y-auto max-w-full max-h-[260px] font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
                   {mcpCallMutation.isPending
                     ? '// 正在向 POST /api/v1/ai/mcp 发送真实 JSON-RPC tools/call 请求...'
                     : mcpResult
@@ -550,10 +634,10 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
           </Card>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between">
+            <Card className="p-4 sm:p-5 space-y-3 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
+                  <Terminal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   <span>专用 CLI (lite-ctl --json)</span>
                 </h3>
                 <Button
@@ -565,13 +649,13 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                   <span>{copiedKey === 'cli' ? '已复制' : '复制'}</span>
                 </Button>
               </div>
-              <pre className="p-3.5 rounded-lg bg-muted/45 border border-border font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
+              <pre className="p-3.5 rounded-lg bg-muted/45 border border-border font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto max-w-full leading-relaxed">
                 {cliSnippet}
               </pre>
             </Card>
 
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between">
+            <Card className="p-4 sm:p-5 space-y-3 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">MCP Server (Streamable HTTP / SSE)</h3>
                 <Button
                   variant="outline"
@@ -582,7 +666,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                   <span>{copiedKey === 'mcp' ? '已复制' : '复制 JSON'}</span>
                 </Button>
               </div>
-              <pre className="p-3.5 rounded-lg bg-muted/45 border border-border font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
+              <pre className="p-3.5 rounded-lg bg-muted/45 border border-border font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto max-w-full leading-relaxed">
                 {mcpSnippet}
               </pre>
               <div className="pt-2 border-t border-border space-y-2">
@@ -592,7 +676,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                     <span
                       key={t.name}
                       title={`${t.description} [${t.required_scope}]`}
-                      className="px-2.5 py-1 rounded-md border border-border bg-muted/45 text-[var(--code-foreground)]"
+                      className="px-2.5 py-1 rounded-md border border-border bg-muted/45 text-[11px] text-[var(--code-foreground)] break-all"
                     >
                       {t.name}
                     </span>
@@ -607,19 +691,22 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
       {/* TAB 3: Structured Audit Log Viewer */}
       {tab === 'audit' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <SegmentedTabs
-              value={actorFilter}
-              onValueChange={setActorFilter}
-              tabs={(['all', 'admin', 'ai', 'system', 'cf_edge'] as const).map((a) => ({
-                key: a,
-                label: a === 'all' ? '全部主体' : a,
-              }))}
-            />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="overflow-x-auto max-w-full">
+              <SegmentedTabs
+                value={actorFilter}
+                onValueChange={setActorFilter}
+                tabs={(['all', 'admin', 'ai', 'system', 'cf_edge'] as const).map((a) => ({
+                  key: a,
+                  label: a === 'all' ? '全部主体' : a,
+                }))}
+              />
+            </div>
             <Button
               variant="outline"
               size="sm"
               onClick={() => void auditQuery.refetch()}
+              className="self-start sm:self-auto shrink-0"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${auditQuery.isFetching ? 'animate-spin' : ''}`} />
               <span>刷新日志</span>
@@ -631,39 +718,71 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
           ) : auditEntries.length === 0 ? (
             <EmptyState title="暂无匹配审计日志" />
           ) : (
-            <Card className="overflow-hidden">
-              <Table className="min-w-[760px]">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="px-4">时间 (UTC)</TableHead>
-                    <TableHead>主体 (actor_type)</TableHead>
-                    <TableHead>动作</TableHead>
-                    <TableHead>资源</TableHead>
-                    <TableHead>IP</TableHead>
-                    <TableHead className="px-4 text-right">状态</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {auditEntries.map((log) => (
-                    <TableRow key={log.id}>
-                      <TableCell className="px-4 font-mono tabular-nums text-muted-foreground">
-                        {formatDateTime(log.created_at)}
-                      </TableCell>
-                      <TableCell>
-                        <Pill variant={log.actor_type === 'ai' ? 'primary' : 'muted'}>
-                          {log.actor_type}
-                        </Pill>
-                        {log.client_name && (
-                          <span className="ml-1.5 text-muted-foreground">{log.client_name}</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="font-mono font-medium">{log.action}</TableCell>
-                      <TableCell className="font-mono text-[11px] text-muted-foreground">
-                        {log.resource_type}
-                        {log.resource_id ? `:${log.resource_id}` : ''}
-                      </TableCell>
-                      <TableCell className="font-mono text-[11px]">{log.ip || '--'}</TableCell>
-                      <TableCell className="px-4 text-right">
+            <>
+              {/* Desktop Audit Log Table */}
+              <Card className="hidden md:block overflow-hidden">
+                <Table className="min-w-[760px]">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="px-4">时间 (UTC)</TableHead>
+                      <TableHead>主体 (actor_type)</TableHead>
+                      <TableHead>动作</TableHead>
+                      <TableHead>资源</TableHead>
+                      <TableHead>IP</TableHead>
+                      <TableHead className="px-4 text-right">状态</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {auditEntries.map((log) => (
+                      <TableRow key={log.id}>
+                        <TableCell className="px-4 font-mono tabular-nums text-muted-foreground">
+                          {formatDateTime(log.created_at)}
+                        </TableCell>
+                        <TableCell>
+                          <Pill variant={log.actor_type === 'ai' ? 'primary' : 'muted'}>
+                            {log.actor_type}
+                          </Pill>
+                          {log.client_name && (
+                            <span className="ml-1.5 text-muted-foreground">{log.client_name}</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono font-medium">{log.action}</TableCell>
+                        <TableCell className="font-mono text-[11px] text-muted-foreground">
+                          {log.resource_type}
+                          {log.resource_id ? `:${log.resource_id}` : ''}
+                        </TableCell>
+                        <TableCell className="font-mono text-[11px]">{log.ip || '--'}</TableCell>
+                        <TableCell className="px-4 text-right">
+                          <Pill
+                            variant={
+                              log.status === 'ok'
+                                ? 'success'
+                                : log.status === 'denied'
+                                  ? 'warning'
+                                  : 'error'
+                            }
+                          >
+                            {log.status}
+                          </Pill>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </Card>
+
+              {/* Mobile Audit Log Card List */}
+              <div className="md:hidden space-y-2.5">
+                {auditEntries.map((log) => {
+                  const target = log.resource_type
+                    ? `${log.resource_type}${log.resource_id ? `:${log.resource_id}` : ''}`
+                    : '--';
+                  return (
+                    <Card key={log.id} className="p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-mono font-semibold text-xs text-foreground break-all">
+                          {log.action}
+                        </span>
                         <Pill
                           variant={
                             log.status === 'ok'
@@ -672,15 +791,42 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                                 ? 'warning'
                                 : 'error'
                           }
+                          className="shrink-0"
                         >
                           {log.status}
                         </Pill>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </Card>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <Pill variant={log.actor_type === 'ai' ? 'primary' : 'muted'}>
+                          {log.actor_type}
+                        </Pill>
+                        {log.client_name && (
+                          <span className="text-foreground font-medium truncate">
+                            {log.client_name}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 space-y-1 text-[11px]">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">目标资源</span>
+                          <span className="font-mono text-foreground text-right break-all">
+                            {target}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 tabular-nums">
+                          <span className="text-muted-foreground shrink-0">时间 / IP</span>
+                          <span className="font-mono text-muted-foreground text-right">
+                            {formatDateTime(log.created_at)} · {log.ip || '--'}
+                          </span>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
       )}

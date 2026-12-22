@@ -172,16 +172,16 @@ export function NotifyPage() {
   return (
     <section className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold flex items-center gap-1.5">
-            <Bell className="h-4 w-4 text-muted-foreground" />
+            <Bell className="h-4 w-4 text-muted-foreground shrink-0" />
             <span>通知管理 · Telegram Bot 推送</span>
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
             首版聚焦 Telegram 单通道推送，覆盖登录、机器上线/下线、续费到期与回程切线/恢复（定时检测相同问题仅通知 1 次）
           </p>
         </div>
-        <Pill variant="primary" className="gap-1 px-2.5 py-1">
+        <Pill variant="primary" className="gap-1 px-2.5 py-1 shrink-0">
           <Send className="h-3 w-3" />
           <span>Telegram 单通道</span>
         </Pill>
@@ -200,23 +200,25 @@ export function NotifyPage() {
         {/* Left 5 Cols: Telegram Bot Channel Config + Silence */}
         <div className="lg:col-span-5 space-y-4">
           <Card className="p-4 space-y-3.5">
-            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border">
-              <div className="flex items-center gap-2.5">
+            <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-border">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-7 h-7 rounded-lg pill-primary inline-flex items-center justify-center shrink-0">
                   <Send className="h-3.5 w-3.5" />
                 </span>
-                <div>
-                  <div className="font-semibold">Telegram Bot 通知通道</div>
+                <div className="min-w-0">
+                  <div className="font-semibold truncate">Telegram Bot 通知通道</div>
                   <div className="text-[11px] text-muted-foreground">
                     当前仅启用 TG 推送 · 失败自动重试 3 次
                   </div>
                 </div>
               </div>
-              <Switch
-                checked={cfg.enabled}
-                onChange={(next) => updateCfg({ enabled: next })}
-                ariaLabel="启用 Telegram 通知"
-              />
+              <div className="shrink-0">
+                <Switch
+                  checked={cfg.enabled}
+                  onChange={(next) => updateCfg({ enabled: next })}
+                  ariaLabel="启用 Telegram 通知"
+                />
+              </div>
             </div>
 
             <div className="space-y-3">
@@ -269,13 +271,18 @@ export function NotifyPage() {
               </div>
             </div>
 
-            <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--success)] font-medium">
-                {inlineFeedback ?? ''}
-              </span>
-              <div className="flex items-center gap-2">
+            <div className="pt-2.5 border-t border-border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              {inlineFeedback ? (
+                <span className="text-[11px] text-[var(--success)] font-medium">
+                  {inlineFeedback}
+                </span>
+              ) : (
+                <span className="hidden sm:inline" />
+              )}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
                 <Button
                   variant="outline"
+                  className="w-full sm:w-auto"
                   disabled={testMutation.isPending}
                   onClick={() => void handleTest()}
                 >
@@ -283,6 +290,7 @@ export function NotifyPage() {
                   <span>{testMutation.isPending ? '发送中...' : '发送测试消息'}</span>
                 </Button>
                 <Button
+                  className="w-full sm:w-auto"
                   disabled={saveMutation.isPending}
                   onClick={() => void handleSave()}
                 >
@@ -295,7 +303,7 @@ export function NotifyPage() {
 
           {/* 5-Tier Silence Control */}
           <Card className="p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="font-semibold">全局静默控制</span>
               <span className="text-[11px] text-muted-foreground">
                 永不拦截恢复与登录通知
@@ -310,8 +318,9 @@ export function NotifyPage() {
                   `静默模式（${found?.label ?? nextMode}）`,
                 );
               }}
-              listClassName="flex w-full flex-wrap"
-              triggerClassName="flex-1"
+              className="w-full"
+              listClassName="grid grid-cols-5 sm:flex w-full"
+              triggerClassName="flex-1 px-1.5 sm:px-2.5 text-[11px] sm:text-xs"
               tabs={SILENCE_TIERS.map((tier) => ({ key: tier.mode, label: tier.label }))}
             />
           </Card>
@@ -323,23 +332,39 @@ export function NotifyPage() {
             <div className="px-4 py-3 border-b border-border">
               <div className="font-semibold">Telegram 通知事件规则（精简 4 大核心事件）</div>
               <div className="text-[11px] text-muted-foreground mt-0.5">
-                点击右侧「预览文案」可查看实际推送到 Telegram 的消息格式
+                点击「预览文案」可查看实际推送到 Telegram 的消息格式
               </div>
             </div>
-            <div className="divide-y divide-border">
+            <div className="p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
               {EVENT_META.map((ev) => (
                 <div
                   key={ev.key}
-                  className="p-4 flex items-center justify-between gap-3 hover:bg-muted/40 transition"
+                  className="p-3.5 rounded-xl border border-border bg-muted/20 hover:bg-muted/40 transition flex flex-col justify-between gap-3"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold">{ev.title}</span>
-                      <Pill variant="muted">{ev.badge}</Pill>
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-semibold text-foreground leading-snug">{ev.title}</div>
+                        <Pill variant="muted">{ev.badge}</Pill>
+                      </div>
+                      <div className="shrink-0 pt-0.5">
+                        <Switch
+                          checked={cfg[ev.field]}
+                          onChange={(next) =>
+                            void applyAndPersistRulePatch({ [ev.field]: next }, ev.title)
+                          }
+                          ariaLabel={ev.title}
+                        />
+                      </div>
                     </div>
-                    <div className="text-[11px] text-muted-foreground">{ev.desc}</div>
+                    <div className="text-[11px] text-muted-foreground leading-relaxed">
+                      {ev.desc}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="pt-2 border-t border-border/60 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted-foreground">
+                      {cfg[ev.field] ? '已开启推送' : '已暂停推送'}
+                    </span>
                     <Button
                       variant={previewKey === ev.key ? 'secondary' : 'outline'}
                       size="xs"
@@ -348,13 +373,6 @@ export function NotifyPage() {
                       <Eye className="h-3 w-3" />
                       <span>预览文案</span>
                     </Button>
-                    <Switch
-                      checked={cfg[ev.field]}
-                      onChange={(next) =>
-                        void applyAndPersistRulePatch({ [ev.field]: next }, ev.title)
-                      }
-                      ariaLabel={ev.title}
-                    />
                   </div>
                 </div>
               ))}
@@ -362,16 +380,16 @@ export function NotifyPage() {
           </Card>
 
           <Card className="p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold inline-flex items-center gap-1.5">
-                <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" />
+                <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <span>Telegram 推送消息预览</span>
               </span>
               <Pill variant="primary" className="text-[10px]">
                 {activePreview.previewTag}
               </Pill>
             </div>
-            <pre className="p-3 rounded-lg bg-muted/45 border border-border font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground">
+            <pre className="p-3 rounded-lg bg-muted/45 border border-border font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words overflow-x-auto text-foreground">
               {previewQuery.isLoading
                 ? '正在从服务端渲染真实消息预览...'
                 : previewQuery.error

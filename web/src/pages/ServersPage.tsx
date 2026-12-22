@@ -166,6 +166,29 @@ function formatBillingCycleLabel(days: number): string {
   return `${days}天`;
 }
 
+function regionBadgeText(region?: string): string {
+  const raw = (region || '').trim();
+  if (!raw) return '';
+  if (/^[\u{1F1E6}-\u{1F1FF}]{2}/u.test(raw)) {
+    return raw;
+  }
+  const code = raw.slice(0, 2).toUpperCase();
+  if (/^[A-Z]{2}$/.test(code)) {
+    const flag = String.fromCodePoint(
+      0x1f1e6 + (code.charCodeAt(0) - 65),
+      0x1f1e6 + (code.charCodeAt(1) - 65),
+    );
+    return `${flag} ${code}`;
+  }
+  return raw;
+}
+
+function resourceBarColor(pct: number): string {
+  if (pct >= 85) return 'var(--error)';
+  if (pct >= 65) return 'var(--warning)';
+  return 'var(--primary)';
+}
+
 const EMPTY_DRAFT: ServerDraft = {
   name: '',
   region: '',
@@ -468,8 +491,8 @@ export function ServersPage() {
 
   return (
     <section className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold">
             服务器管理 · 探针接入 · SSH 端口 · 带宽流量 · 账单到期
           </h2>
@@ -477,8 +500,8 @@ export function ServersPage() {
             统一录入各 VPS 的 SSH 端口（联动防火墙 SSH 规则）、带宽、月流量配额与重置时刻、到期时间与账单周期（联动成本中心）
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="relative w-52">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 text-xs shrink-0">
+          <div className="relative w-full sm:w-56">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="text"
@@ -488,27 +511,32 @@ export function ServersPage() {
               className="pl-8 bg-card"
             />
           </div>
-          <Button
-            variant="outline"
-            disabled={detectRegionsMutation.isPending || servers.length === 0}
-            onClick={() => {
-              setErrorState(null);
-              detectRegionsMutation.mutate(undefined, {
-                onSuccess: (res) => {
-                  const total = Object.keys(res.results ?? {}).length;
-                  setNotice(`国家自动识别完成：匹配 ${total} 台服务器（更新 ${res.updated} 台）`);
-                },
-                onError: (err) => setErrorState(err),
-              });
-            }}
-          >
-            <Globe className={`h-3.5 w-3.5 ${detectRegionsMutation.isPending ? 'animate-spin' : ''}`} />
-            <span>{detectRegionsMutation.isPending ? '识别中...' : '自动识别国家'}</span>
-          </Button>
-          <Button onClick={openNew}>
-            <Plus className="h-3.5 w-3.5" />
-            <span>添加服务器</span>
-          </Button>
+          <div className="grid grid-cols-2 sm:flex items-center gap-2">
+            <Button
+              variant="outline"
+              className="w-full sm:w-auto justify-center"
+              disabled={detectRegionsMutation.isPending || servers.length === 0}
+              onClick={() => {
+                setErrorState(null);
+                detectRegionsMutation.mutate(undefined, {
+                  onSuccess: (res) => {
+                    const total = Object.keys(res.results ?? {}).length;
+                    setNotice(`国家自动识别完成：匹配 ${total} 台服务器（更新 ${res.updated} 台）`);
+                  },
+                  onError: (err) => setErrorState(err),
+                });
+              }}
+            >
+              <Globe
+                className={`h-3.5 w-3.5 shrink-0 ${detectRegionsMutation.isPending ? 'animate-spin' : ''}`}
+              />
+              <span>{detectRegionsMutation.isPending ? '识别中...' : '自动识别国家'}</span>
+            </Button>
+            <Button onClick={openNew} className="w-full sm:w-auto justify-center">
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>添加服务器</span>
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -522,7 +550,7 @@ export function ServersPage() {
       />
 
       {/* Top 3 Compact KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs">
         <KpiCard
           label="服务器总数 / 在线"
           value={
@@ -533,20 +561,22 @@ export function ServersPage() {
           }
         />
         <KpiCard label="本月全网总流量" value={formatBytes(totalMonthBytes)} />
-        <KpiCard
-          label="月度账单折合"
-          value={formatMicros(monthlyBillCnyMicros, 'CNY')}
-          accent="primary"
-        />
+        <div className="col-span-2 sm:col-span-1">
+          <KpiCard
+            label="月度账单折合"
+            value={formatMicros(monthlyBillCnyMicros, 'CNY')}
+            accent="primary"
+          />
+        </div>
       </div>
 
-      {/* Strict 5-Column Server Table */}
+      {/* Strict 5-Column Server Table (Desktop) + Native Mobile Server Cards */}
       {serversQuery.isLoading ? (
         <LoadingBar text="正在加载服务器列表..." />
       ) : filtered.length === 0 ? (
         <EmptyState
           title="暂无服务器"
-          description="点击右上角「添加服务器」生成非 root lite-agent 探针安装命令"
+          description="点击「添加服务器」生成非 root lite-agent 探针安装命令"
           action={
             <Button onClick={openNew}>
               <Plus className="h-3.5 w-3.5" />
@@ -555,54 +585,212 @@ export function ServersPage() {
           }
         />
       ) : (
-        <Card className="overflow-hidden">
-          <Table className="min-w-[740px]">
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="px-4">服务器</TableHead>
-                <TableHead className="px-4">状态 / 负载</TableHead>
-                <TableHead className="px-4">带宽 / 月流量</TableHead>
-                <TableHead className="px-4">到期 / 账单</TableHead>
-                <TableHead className="px-4 text-right">操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filtered.map((s) => {
-                const used = s.month_used_bytes ?? 0;
-                const effLimit = s.traffic_limit_bytes > 0 ? s.traffic_limit_bytes : 0;
-                const pct =
-                  effLimit > 0 ? Math.min(100, Math.round((used / effLimit) * 100)) : 0;
-                const barColor =
-                  pct >= 85 ? 'var(--error)' : pct >= 65 ? 'var(--warning)' : 'var(--primary)';
-                const resetTxt =
-                  s.traffic_reset_day > 0 ? `每月 ${s.traffic_reset_day} 日重置` : '不重置';
-                const regionText = s.region_override || s.region;
+        <>
+          <Card className="hidden md:block overflow-hidden">
+            <Table className="min-w-[740px]">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="px-4">服务器</TableHead>
+                  <TableHead className="px-4">状态 / 负载</TableHead>
+                  <TableHead className="px-4">带宽 / 月流量</TableHead>
+                  <TableHead className="px-4">到期 / 账单</TableHead>
+                  <TableHead className="px-4 text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.map((s) => {
+                  const used = s.month_used_bytes ?? 0;
+                  const effLimit = s.traffic_limit_bytes > 0 ? s.traffic_limit_bytes : 0;
+                  const pct =
+                    effLimit > 0 ? Math.min(100, Math.round((used / effLimit) * 100)) : 0;
+                  const barColor = resourceBarColor(pct);
+                  const resetTxt =
+                    s.traffic_reset_day > 0 ? `每月 ${s.traffic_reset_day} 日重置` : '不重置';
+                  const regionText = s.region_override || s.region;
 
-                const ramDetail =
-                  (s.mem_total_bytes ?? 0) > 0
-                    ? `RAM ${formatBytes(s.mem_used_bytes ?? 0)}/${formatBytes(s.mem_total_bytes ?? 0)}`
-                    : null;
-                const diskDetail =
-                  (s.disk_total_bytes ?? 0) > 0
-                    ? `盘 ${formatBytes(s.disk_used_bytes ?? 0)}/${formatBytes(s.disk_total_bytes ?? 0)}`
-                    : null;
-                const loadDetail = [
-                  ramDetail,
-                  diskDetail,
-                  `Load ${(s.load_1 ?? 0).toFixed(2)}`,
-                  (s.avg_latency_ms ?? 0) > 0
-                    ? `延迟 ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
+                  const ramDetail =
+                    (s.mem_total_bytes ?? 0) > 0
+                      ? `RAM ${formatBytes(s.mem_used_bytes ?? 0)}/${formatBytes(s.mem_total_bytes ?? 0)}`
+                      : null;
+                  const diskDetail =
+                    (s.disk_total_bytes ?? 0) > 0
+                      ? `盘 ${formatBytes(s.disk_used_bytes ?? 0)}/${formatBytes(s.disk_total_bytes ?? 0)}`
+                      : null;
+                  const loadDetail = [
+                    ramDetail,
+                    diskDetail,
+                    `Load ${(s.load_1 ?? 0).toFixed(2)}`,
+                    (s.avg_latency_ms ?? 0) > 0
+                      ? `延迟 ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
 
-                return (
-                  <TableRow key={s.uuid}>
-                    <TableCell className="py-3 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-medium">
-                          {regionText ? `${regionText} ` : ''}
+                  return (
+                    <TableRow key={s.uuid}>
+                      <TableCell className="py-3 px-4 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium">
+                            {regionText ? `${regionText} ` : ''}
+                            {s.name}
+                          </span>
+                          {s.hidden && (
+                            <Pill variant="warning" className="text-[10px] px-1.5 py-0">
+                              隐藏
+                            </Pill>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-muted-foreground mt-0.5">
+                          {s.ipv4 || '待探针上报'}
+                          {s.ipv6 ? ` · ${s.ipv6}` : ''}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="py-3 px-4 whitespace-nowrap" title={loadDetail}>
+                        <div className="flex items-center gap-1.5 tabular-nums">
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              s.online ? 'bg-[var(--success)]' : 'bg-muted-foreground/50'
+                            }`}
+                          />
+                          <span
+                            className={
+                              s.online
+                                ? 'text-[var(--success)] font-medium'
+                                : 'text-muted-foreground'
+                            }
+                          >
+                            {s.online ? '在线' : '待接入'}
+                          </span>
+                          {s.online && (
+                            <span className="text-[11px] text-muted-foreground">
+                              · Load {(s.load_1 ?? 0).toFixed(2)}
+                              {(s.avg_latency_ms ?? 0) > 0
+                                ? ` · ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
+                          CPU {(s.cpu_pct ?? 0).toFixed(1)}% · 内存 {Math.round(s.mem_pct ?? 0)}%
+                          {(s.disk_pct ?? 0) > 0 ? ` · 磁盘 ${Math.round(s.disk_pct ?? 0)}%` : ''}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="py-3 px-4 min-w-[200px]">
+                        <div className="flex items-center justify-between gap-2 tabular-nums">
+                          <span>
+                            {formatBytes(used)} / {effLimit > 0 ? formatBytes(effLimit) : '不限'}
+                          </span>
+                          <span className="text-[11px] font-mono text-muted-foreground">
+                            {s.bandwidth_text || '--'}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-muted overflow-hidden mt-1.5">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${effLimit > 0 ? pct : used > 0 ? 12 : 0}%`,
+                              background: barColor,
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums mt-1">
+                          <span>
+                            {resetTxt} · {TRAFFIC_TYPE_LABEL[s.traffic_limit_type] ?? '双向'}
+                          </span>
+                          {s.online && (
+                            <span className="whitespace-nowrap">
+                              ↑ {formatSpeed(s.net_up_bps ?? 0)} · ↓ {formatSpeed(s.net_down_bps ?? 0)}
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="py-3 px-4 whitespace-nowrap">
+                        <div className="tabular-nums font-medium flex items-center gap-1.5">
+                          <span>{formatDateShort(s.billing_expired_at)}</span>
+                          {s.auto_renewal && (
+                            <Pill variant="success" className="text-[10px] px-1.5 py-0">
+                              自动续
+                            </Pill>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
+                          {s.billing_price_micros > 0
+                            ? `${formatMicros(s.billing_price_micros, s.billing_currency)} / ${formatBillingCycleLabel(s.billing_cycle_days)}`
+                            : '未设置价格'}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => {
+                              setInstallUuid(s.uuid);
+                              setInstallRawToken(null);
+                              setInstallGraceUntil(s.previous_token_expires_at ?? null);
+                            }}
+                          >
+                            <Terminal className="h-3 w-3" />
+                            <span>部署</span>
+                          </Button>
+                          <Button variant="outline" size="xs" onClick={() => openEdit(s)}>
+                            <Pencil className="h-3 w-3" />
+                            <span>编辑</span>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => void handleDelete(s)}
+                            className="text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>删除</span>
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </Card>
+
+          <div className="md:hidden space-y-2.5">
+            {filtered.map((s) => {
+              const used = s.month_used_bytes ?? 0;
+              const effLimit = s.traffic_limit_bytes > 0 ? s.traffic_limit_bytes : 0;
+              const pct = effLimit > 0 ? Math.min(100, Math.round((used / effLimit) * 100)) : 0;
+              const barColor = resourceBarColor(pct);
+              const resetTxt =
+                s.traffic_reset_day > 0 ? `每月 ${s.traffic_reset_day} 日重置` : '不重置';
+              const regionDisplay = regionBadgeText(s.region_override || s.region);
+              const cpuPct = Math.min(100, Math.max(0, s.cpu_pct ?? 0));
+              const memPct = Math.min(100, Math.max(0, Math.round(s.mem_pct ?? 0)));
+              const diskPct = Math.min(100, Math.max(0, Math.round(s.disk_pct ?? 0)));
+
+              return (
+                <Card key={s.uuid} className="p-3.5 space-y-3">
+                  {/* Card Header: Status Dot + Region + Name + IP + Expiry/Cost */}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            s.online ? 'bg-[var(--success)]' : 'bg-muted-foreground/50'
+                          }`}
+                          title={s.online ? '在线' : '待接入'}
+                        />
+                        {regionDisplay && (
+                          <span className="text-[11px] font-medium text-muted-foreground shrink-0">
+                            {regionDisplay}
+                          </span>
+                        )}
+                        <span className="font-semibold text-[13px] text-foreground truncate">
                           {s.name}
                         </span>
                         {s.hidden && (
@@ -611,124 +799,175 @@ export function ServersPage() {
                           </Pill>
                         )}
                       </div>
-                      <div className="text-[11px] font-mono text-muted-foreground mt-0.5">
+                      <div className="text-[11px] font-mono text-muted-foreground mt-0.5 break-all">
                         {s.ipv4 || '待探针上报'}
                         {s.ipv6 ? ` · ${s.ipv6}` : ''}
                       </div>
-                    </TableCell>
-
-                    <TableCell className="py-3 px-4 whitespace-nowrap" title={loadDetail}>
-                      <div className="flex items-center gap-1.5 tabular-nums">
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            s.online ? 'bg-[var(--success)]' : 'bg-muted-foreground/50'
-                          }`}
-                        />
-                        <span
-                          className={
-                            s.online
-                              ? 'text-[var(--success)] font-medium'
-                              : 'text-muted-foreground'
-                          }
+                    </div>
+                    <div className="shrink-0 text-right space-y-0.5 tabular-nums">
+                      <div className="flex items-center justify-end gap-1">
+                        <Pill
+                          variant={s.auto_renewal ? 'success' : 'muted'}
+                          className="text-[10px] px-1.5 py-0"
                         >
-                          {s.online ? '在线' : '待接入'}
-                        </span>
+                          {formatDateShort(s.billing_expired_at)}
+                        </Pill>
+                      </div>
+                      <div className="text-[10px] text-muted-foreground">
+                        {s.billing_price_micros > 0
+                          ? `${formatMicros(s.billing_price_micros, s.billing_currency)}/${formatBillingCycleLabel(s.billing_cycle_days)}`
+                          : '未设价格'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Resource Bars (3-col CPU / RAM / Disk) + Live Speed */}
+                  <div className="p-2.5 rounded-lg bg-muted/40 border border-border/80 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] tabular-nums">
+                      <span
+                        className={
+                          s.online
+                            ? 'text-[var(--success)] font-medium'
+                            : 'text-muted-foreground'
+                        }
+                      >
+                        {s.online ? '在线' : '待接入'}
                         {s.online && (
-                          <span className="text-[11px] text-muted-foreground">
-                            · Load {(s.load_1 ?? 0).toFixed(2)}
+                          <span className="text-muted-foreground font-normal">
+                            {' · '}Load {(s.load_1 ?? 0).toFixed(2)}
                             {(s.avg_latency_ms ?? 0) > 0
                               ? ` · ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
                               : ''}
                           </span>
                         )}
-                      </div>
-                      <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
-                        CPU {(s.cpu_pct ?? 0).toFixed(1)}% · 内存 {Math.round(s.mem_pct ?? 0)}%
-                        {(s.disk_pct ?? 0) > 0 ? ` · 磁盘 ${Math.round(s.disk_pct ?? 0)}%` : ''}
-                      </div>
-                    </TableCell>
+                      </span>
+                      {s.online && (
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          ↑ {formatSpeed(s.net_up_bps ?? 0)} · ↓ {formatSpeed(s.net_down_bps ?? 0)}
+                        </span>
+                      )}
+                    </div>
 
-                    <TableCell className="py-3 px-4 min-w-[200px]">
-                      <div className="flex items-center justify-between gap-2 tabular-nums">
-                        <span>
-                          {formatBytes(used)} / {effLimit > 0 ? formatBytes(effLimit) : '不限'}
-                        </span>
-                        <span className="text-[11px] font-mono text-muted-foreground">
-                          {s.bandwidth_text || '--'}
-                        </span>
+                    <div className="grid grid-cols-3 gap-2 tabular-nums">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-muted-foreground">CPU</span>
+                          <span className="font-medium">{cpuPct.toFixed(0)}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${cpuPct}%`,
+                              background: resourceBarColor(cpuPct),
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="h-1.5 rounded-full bg-muted overflow-hidden mt-1.5">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${effLimit > 0 ? pct : used > 0 ? 12 : 0}%`,
-                            background: barColor,
-                          }}
-                        />
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-muted-foreground">内存</span>
+                          <span className="font-medium">{memPct}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${memPct}%`,
+                              background: resourceBarColor(memPct),
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums mt-1">
-                        <span>
-                          {resetTxt} · {TRAFFIC_TYPE_LABEL[s.traffic_limit_type] ?? '双向'}
-                        </span>
-                        {s.online && (
-                          <span className="whitespace-nowrap">
-                            ↑ {formatSpeed(s.net_up_bps ?? 0)} · ↓ {formatSpeed(s.net_down_bps ?? 0)}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-muted-foreground">磁盘</span>
+                          <span className="font-medium">{diskPct}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${diskPct}%`,
+                              background: resourceBarColor(diskPct),
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Traffic Quota Bar */}
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] tabular-nums">
+                      <span className="font-medium text-foreground">
+                        {formatBytes(used)} / {effLimit > 0 ? formatBytes(effLimit) : '不限'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Pill variant="muted" className="text-[10px] px-1.5 py-0">
+                          {TRAFFIC_TYPE_LABEL[s.traffic_limit_type] ?? '双向'}
+                        </Pill>
+                        {s.bandwidth_text && (
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            {s.bandwidth_text}
                           </span>
                         )}
                       </div>
-                    </TableCell>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${effLimit > 0 ? pct : used > 0 ? 12 : 0}%`,
+                          background: barColor,
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-muted-foreground tabular-nums">
+                      <span>{resetTxt}</span>
+                      <span>{effLimit > 0 ? `${pct}%` : '不限量'}</span>
+                    </div>
+                  </div>
 
-                    <TableCell className="py-3 px-4 whitespace-nowrap">
-                      <div className="tabular-nums font-medium flex items-center gap-1.5">
-                        <span>{formatDateShort(s.billing_expired_at)}</span>
-                        {s.auto_renewal && (
-                          <Pill variant="success" className="text-[10px] px-1.5 py-0">
-                            自动续
-                          </Pill>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
-                        {s.billing_price_micros > 0
-                          ? `${formatMicros(s.billing_price_micros, s.billing_currency)} / ${formatBillingCycleLabel(s.billing_cycle_days)}`
-                          : '未设置价格'}
-                      </div>
-                    </TableCell>
-
-                    <TableCell className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => {
-                            setInstallUuid(s.uuid);
-                            setInstallRawToken(null);
-                            setInstallGraceUntil(s.previous_token_expires_at ?? null);
-                          }}
-                        >
-                          <Terminal className="h-3 w-3" />
-                          <span>部署</span>
-                        </Button>
-                        <Button variant="outline" size="xs" onClick={() => openEdit(s)}>
-                          <Pencil className="h-3 w-3" />
-                          <span>编辑</span>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => void handleDelete(s)}
-                          className="text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>删除</span>
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </Card>
+                  {/* Thumb-Friendly Footer Action Bar */}
+                  <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-border/70">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 w-full justify-center px-2 text-xs"
+                      onClick={() => {
+                        setInstallUuid(s.uuid);
+                        setInstallRawToken(null);
+                        setInstallGraceUntil(s.previous_token_expires_at ?? null);
+                      }}
+                    >
+                      <Terminal className="h-3.5 w-3.5 shrink-0" />
+                      <span>部署命令</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 w-full justify-center px-2 text-xs"
+                      onClick={() => openEdit(s)}
+                    >
+                      <Pencil className="h-3.5 w-3.5 shrink-0" />
+                      <span>编辑</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 w-full justify-center px-2 text-xs border-destructive/30 text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
+                      onClick={() => void handleDelete(s)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>删除</span>
+                    </Button>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        </>
       )}
 
       {/* Fixed-Height 3-Tab Server Edit Modal (.modal-lg) */}
@@ -765,10 +1004,10 @@ export function ServersPage() {
       >
         {editTab === 'basic' && (
           <div className="space-y-3.5">
-            <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
+            <div className="p-3.5 sm:p-4 rounded-xl border border-border bg-muted/35 space-y-3">
               <div className="font-semibold">服务器标识与 SSH 端口</div>
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
-                <div className="sm:col-span-3 space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
                   <Label className="text-muted-foreground">服务器名称 *</Label>
                   <Input
                     type="text"
@@ -777,7 +1016,7 @@ export function ServersPage() {
                     placeholder="如：美国 -p"
                   />
                 </div>
-                <div className="sm:col-span-3 space-y-1.5">
+                <div className="space-y-1.5">
                   <Label className="text-muted-foreground">国家 / 地区</Label>
                   <AppSelect
                     value={draft.region}
@@ -786,7 +1025,7 @@ export function ServersPage() {
                     ariaLabel="国家或地区"
                   />
                 </div>
-                <div className="sm:col-span-3 space-y-1.5">
+                <div className="space-y-1.5">
                   <Label className="text-muted-foreground">SSH 端口（手动登记）</Label>
                   <NumberInput
                     min={1}
@@ -796,7 +1035,7 @@ export function ServersPage() {
                     className={`${NUMBER_INPUT_CLASS} font-mono tabular-nums`}
                   />
                 </div>
-                <div className="sm:col-span-3 space-y-1.5">
+                <div className="space-y-1.5">
                   <Label className="text-muted-foreground">出站 IP 栈策略</Label>
                   <AppSelect
                     value={draft.dial_stack}
@@ -814,7 +1053,7 @@ export function ServersPage() {
               </div>
             </div>
 
-            <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
+            <div className="p-3.5 sm:p-4 rounded-xl border border-border bg-muted/35 space-y-3">
               <div className="font-semibold">标签与公开脱敏备注</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
@@ -847,8 +1086,8 @@ export function ServersPage() {
                   />
                 </div>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-border">
-                <div>
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-border">
+                <div className="min-w-0">
                   <div className="font-medium">在公开探针墙隐藏该服务器</div>
                   <div className="text-[11px] text-muted-foreground">
                     开启后不写入 CF KV 公开探针快照，仅主控后台可见
@@ -1118,7 +1357,7 @@ export function ServersPage() {
         }
       >
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <SegmentedTabs
               value={installPlatform}
               onValueChange={setInstallPlatform}
@@ -1141,9 +1380,11 @@ export function ServersPage() {
             )}
           </div>
 
-          <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>当前 Token: {installQuery.data?.token_masked ?? '••••••••'}</span>
+          <div className="p-3 sm:p-3.5 rounded-xl bg-muted/40 border border-border space-y-2 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span className="font-mono break-all">
+                当前 Token: {installQuery.data?.token_masked ?? '••••••••'}
+              </span>
               <Button
                 variant="ghost"
                 size="xs"

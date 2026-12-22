@@ -669,8 +669,8 @@ export function FirewallPage() {
       {/* TAB 1: Port & Inbound Rules (ZERO SSH rules shown!) */}
       {tab === 'rules' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-foreground">
                 主机防火墙规则（入站放行自动同步 · nftables 非 root）
               </h2>
@@ -678,12 +678,12 @@ export function FirewallPage() {
                 入站管理中开启「同时放行该端口」的规则会自动同步至此；每次应用带 6 秒防失联自动回滚看门狗
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 text-xs shrink-0">
               <AppSelect
                 value={activeNodeUuid ?? ''}
                 onValueChange={setSelectedNodeUuid}
                 disabled={servers.length === 0}
-                className="w-52"
+                className="w-full sm:w-52"
                 options={
                   servers.length === 0
                     ? [{ value: '', label: '暂无服务器' }]
@@ -693,34 +693,43 @@ export function FirewallPage() {
                       }))
                 }
               />
-              <AppSelect
-                value={originFilter}
-                onValueChange={(next) => setOriginFilter(next as 'all' | 'inbound' | 'manual')}
-                className="w-32"
-                options={[
-                  { value: 'all', label: '全部来源' },
-                  { value: 'inbound', label: '仅入站联动' },
-                  { value: 'manual', label: '仅手动规则' },
-                ]}
-              />
-              <Button
-                disabled={!activeNodeUuid}
-                onClick={() => {
-                  setRuleDraft({ ...EMPTY_RULE, node_uuid: activeNodeUuid ?? '' });
-                  setRuleModalOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>新建防火墙规则</span>
-              </Button>
+              <div className="grid grid-cols-2 sm:flex items-center gap-2">
+                <AppSelect
+                  value={originFilter}
+                  onValueChange={(next) => setOriginFilter(next as 'all' | 'inbound' | 'manual')}
+                  className="w-full sm:w-32"
+                  options={[
+                    { value: 'all', label: '全部来源' },
+                    { value: 'inbound', label: '仅入站联动' },
+                    { value: 'manual', label: '仅手动规则' },
+                  ]}
+                />
+                <Button
+                  disabled={!activeNodeUuid}
+                  className="w-full sm:w-auto justify-center"
+                  onClick={() => {
+                    setRuleDraft({ ...EMPTY_RULE, node_uuid: activeNodeUuid ?? '' });
+                    setRuleModalOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>新建防火墙规则</span>
+                </Button>
+              </div>
             </div>
           </div>
 
           {/* Host Policy Switches & Guardrails Strip (All 3 Switches) */}
           <Card>
-            <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="flex items-center gap-2">
+            <CardContent className="p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 sm:gap-4">
+                <div className="flex items-center justify-between sm:justify-start gap-2">
+                  <span className="order-2 sm:order-none">
+                    默认拒绝入站{' '}
+                    <code className="font-mono text-[11px] text-muted-foreground">
+                      (default_deny)
+                    </code>
+                  </span>
                   <Switch
                     checked={policy.default_deny_v4}
                     onChange={(next) =>
@@ -728,14 +737,14 @@ export function FirewallPage() {
                     }
                     ariaLabel="默认拒绝入站"
                   />
-                  <span>
-                    默认拒绝入站{' '}
+                </div>
+                <div className="flex items-center justify-between sm:justify-start gap-2">
+                  <span className="order-2 sm:order-none">
+                    禁 Ping{' '}
                     <code className="font-mono text-[11px] text-muted-foreground">
-                      (default_deny)
+                      (block_ping)
                     </code>
                   </span>
-                </div>
-                <div className="flex items-center gap-2">
                   <Switch
                     checked={policy.block_ping_v4}
                     onChange={(next) =>
@@ -743,26 +752,22 @@ export function FirewallPage() {
                     }
                     ariaLabel="禁 Ping"
                   />
-                  <span>
-                    禁 Ping{' '}
-                    <code className="font-mono text-[11px] text-muted-foreground">
-                      (block_ping)
-                    </code>
-                  </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Switch
-                    checked={protectionEffectiveActive}
-                    disabled={updateProtectionMutation.isPending}
-                    onChange={(next) => void handleToggleQuickProtection(next)}
-                    ariaLabel="单 IP 并发动态防护"
-                  />
-                  <span>
-                    单 IP 并发动态防护{' '}
-                    <code className="font-mono text-[11px] text-muted-foreground">
-                      (nftables -200)
-                    </code>
-                  </span>
+                <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      checked={protectionEffectiveActive}
+                      disabled={updateProtectionMutation.isPending}
+                      onChange={(next) => void handleToggleQuickProtection(next)}
+                      ariaLabel="单 IP 并发动态防护"
+                    />
+                    <span>
+                      单 IP 并发动态防护{' '}
+                      <code className="font-mono text-[11px] text-muted-foreground">
+                        (nftables -200)
+                      </code>
+                    </span>
+                  </div>
                   <Button variant="outline" size="xs" onClick={() => setTab('protection')}>
                     <span>策略与封禁</span>
                     <ArrowRight className="h-3 w-3" />
@@ -789,123 +794,236 @@ export function FirewallPage() {
               description="开启入站防火墙联动或点击「新建防火墙规则」添加规则（SSH 规则请切换至 Tab 2 管理）"
             />
           ) : (
-            <Card className="overflow-hidden">
-              <Table className="min-w-[820px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="px-4">优先级</TableHead>
-                    <TableHead className="px-4">状态</TableHead>
-                    <TableHead className="px-4">来源</TableHead>
-                    <TableHead className="px-4">所属节点</TableHead>
-                    <TableHead className="px-4">动作</TableHead>
-                    <TableHead className="px-4">协议 · 端口 · 栈</TableHead>
-                    <TableHead className="px-4">源 IP 范围 &amp; 规则说明</TableHead>
-                    <TableHead className="px-4 text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rules.map((r) => {
-                    const isDenyOthers = r.comment.includes('[deny-others]');
-                    const nodeName =
-                      serverNameMap.get(r.node_uuid) || activeServer?.name || r.node_uuid;
-                    return (
-                      <TableRow key={r.id} className={r.enabled ? '' : 'opacity-60'}>
-                        <TableCell className="px-4 font-mono tabular-nums text-muted-foreground">
-                          #{r.priority}
-                        </TableCell>
-                        <TableCell className="px-4">
-                          <Switch
-                            checked={r.enabled}
-                            disabled={r.origin === 'inbound'}
-                            onChange={(next) => void handleToggleRuleEnabled(r, next)}
-                            ariaLabel={`切换规则 #${r.priority}`}
-                          />
-                        </TableCell>
-                        <TableCell className="px-4">
-                          <Pill variant={r.origin === 'inbound' ? 'primary' : 'muted'} className="gap-1">
-                            {r.origin === 'inbound' ? (
-                              <>
-                                <Link2 className="h-3 w-3" />
-                                <span>入站联动</span>
-                              </>
-                            ) : (
-                              r.origin
+            <>
+              <Card className="hidden md:block overflow-hidden">
+                <Table className="min-w-[820px]">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="px-4">优先级</TableHead>
+                      <TableHead className="px-4">状态</TableHead>
+                      <TableHead className="px-4">来源</TableHead>
+                      <TableHead className="px-4">所属节点</TableHead>
+                      <TableHead className="px-4">动作</TableHead>
+                      <TableHead className="px-4">协议 · 端口 · 栈</TableHead>
+                      <TableHead className="px-4">源 IP 范围 &amp; 规则说明</TableHead>
+                      <TableHead className="px-4 text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rules.map((r) => {
+                      const isDenyOthers = r.comment.includes('[deny-others]');
+                      const nodeName =
+                        serverNameMap.get(r.node_uuid) || activeServer?.name || r.node_uuid;
+                      return (
+                        <TableRow key={r.id} className={r.enabled ? '' : 'opacity-60'}>
+                          <TableCell className="px-4 font-mono tabular-nums text-muted-foreground">
+                            #{r.priority}
+                          </TableCell>
+                          <TableCell className="px-4">
+                            <Switch
+                              checked={r.enabled}
+                              disabled={r.origin === 'inbound'}
+                              onChange={(next) => void handleToggleRuleEnabled(r, next)}
+                              ariaLabel={`切换规则 #${r.priority}`}
+                            />
+                          </TableCell>
+                          <TableCell className="px-4">
+                            <Pill
+                              variant={r.origin === 'inbound' ? 'primary' : 'muted'}
+                              className="gap-1"
+                            >
+                              {r.origin === 'inbound' ? (
+                                <>
+                                  <Link2 className="h-3 w-3" />
+                                  <span>入站联动</span>
+                                </>
+                              ) : (
+                                r.origin
+                              )}
+                            </Pill>
+                          </TableCell>
+                          <TableCell className="px-4 font-medium whitespace-nowrap">
+                            {nodeName}
+                          </TableCell>
+                          <TableCell className="px-4">
+                            <Pill variant={r.action === 'allow' ? 'success' : 'error'}>
+                              {r.action.toUpperCase()}
+                            </Pill>
+                          </TableCell>
+                          <TableCell className="px-4 font-mono whitespace-nowrap">
+                            {r.protocol.toUpperCase()} :{r.port} · IP{r.stack}
+                          </TableCell>
+                          <TableCell className="px-4">
+                            <span className="font-mono">{r.source || '0.0.0.0/0 (全部)'}</span>
+                            {isDenyOthers && (
+                              <Pill variant="warning" className="ml-1.5">
+                                [deny-others]
+                              </Pill>
                             )}
-                          </Pill>
-                        </TableCell>
-                        <TableCell className="px-4 font-medium whitespace-nowrap">
-                          {nodeName}
-                        </TableCell>
-                        <TableCell className="px-4">
+                            {r.comment && (
+                              <div className="text-[11px] text-muted-foreground mt-0.5">
+                                {r.comment}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="px-4 text-right whitespace-nowrap">
+                            {r.origin === 'inbound' ? (
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                onClick={() => navigate('/inbounds')}
+                              >
+                                <span>去入站编辑</span>
+                                <ArrowRight className="h-3 w-3" />
+                              </Button>
+                            ) : (
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  onClick={() => openEditRule(r)}
+                                  title="编辑规则"
+                                  aria-label={`编辑规则 #${r.priority}`}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                  onClick={() =>
+                                    activeNodeUuid &&
+                                    deleteRuleMutation.mutate(
+                                      { node_uuid: activeNodeUuid, id: r.id },
+                                      {
+                                        onSuccess: () => setNotice('手动防火墙规则已删除'),
+                                        onError: (err) => setErrorState(err),
+                                      },
+                                    )
+                                  }
+                                  title="删除规则"
+                                  aria-label={`删除规则 #${r.priority}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Card>
+
+              <div className="md:hidden space-y-2.5">
+                {rules.map((r) => {
+                  const isDenyOthers = r.comment.includes('[deny-others]');
+                  const nodeName =
+                    serverNameMap.get(r.node_uuid) || activeServer?.name || r.node_uuid;
+                  return (
+                    <Card
+                      key={r.id}
+                      className={`p-3.5 space-y-2.5 ${r.enabled ? '' : 'opacity-60'}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <Pill variant={r.action === 'allow' ? 'success' : 'error'}>
                             {r.action.toUpperCase()}
                           </Pill>
-                        </TableCell>
-                        <TableCell className="px-4 font-mono whitespace-nowrap">
-                          {r.protocol.toUpperCase()} :{r.port} · IP{r.stack}
-                        </TableCell>
-                        <TableCell className="px-4">
-                          <span className="font-mono">{r.source || '0.0.0.0/0 (全部)'}</span>
-                          {isDenyOthers && (
-                            <Pill variant="warning" className="ml-1.5">
-                              [deny-others]
-                            </Pill>
-                          )}
-                          {r.comment && (
-                            <div className="text-[11px] text-muted-foreground mt-0.5">
-                              {r.comment}
-                            </div>
-                          )}
-                        </TableCell>
-                        <TableCell className="px-4 text-right whitespace-nowrap">
+                          <span className="font-mono font-semibold text-foreground">
+                            {r.protocol.toUpperCase()} :{r.port}
+                          </span>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            IP{r.stack} · #{r.priority}
+                          </span>
+                        </div>
+                        <Switch
+                          checked={r.enabled}
+                          disabled={r.origin === 'inbound'}
+                          onChange={(next) => void handleToggleRuleEnabled(r, next)}
+                          ariaLabel={`切换规则 #${r.priority}`}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <Pill
+                          variant={r.origin === 'inbound' ? 'primary' : 'muted'}
+                          className="gap-1"
+                        >
                           {r.origin === 'inbound' ? (
+                            <>
+                              <Link2 className="h-3 w-3" />
+                              <span>入站联动</span>
+                            </>
+                          ) : (
+                            r.origin
+                          )}
+                        </Pill>
+                        <span className="font-medium text-foreground">{nodeName}</span>
+                        {isDenyOthers && <Pill variant="warning">[deny-others]</Pill>}
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-muted/40 border border-border/70 space-y-1 text-[11px]">
+                        <div className="flex items-start gap-1.5">
+                          <span className="text-muted-foreground shrink-0">源 IP:</span>
+                          <span className="font-mono text-foreground break-all">
+                            {r.source || '0.0.0.0/0 (全部)'}
+                          </span>
+                        </div>
+                        {r.comment && (
+                          <div className="text-muted-foreground break-words">{r.comment}</div>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-border/70">
+                        {r.origin === 'inbound' ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 w-full justify-center"
+                            onClick={() => navigate('/inbounds')}
+                          >
+                            <span>去入站编辑</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2">
                             <Button
                               variant="outline"
-                              size="xs"
-                              onClick={() => navigate('/inbounds')}
+                              size="sm"
+                              className="h-8 w-full justify-center"
+                              onClick={() => openEditRule(r)}
                             >
-                              <span>去入站编辑</span>
-                              <ArrowRight className="h-3 w-3" />
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>编辑规则</span>
                             </Button>
-                          ) : (
-                            <div className="inline-flex items-center justify-end gap-1">
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => openEditRule(r)}
-                                title="编辑规则"
-                                aria-label={`编辑规则 #${r.priority}`}
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                                onClick={() =>
-                                  activeNodeUuid &&
-                                  deleteRuleMutation.mutate(
-                                    { node_uuid: activeNodeUuid, id: r.id },
-                                    {
-                                      onSuccess: () => setNotice('手动防火墙规则已删除'),
-                                      onError: (err) => setErrorState(err),
-                                    },
-                                  )
-                                }
-                                title="删除规则"
-                                aria-label={`删除规则 #${r.priority}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </Card>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 w-full justify-center border-destructive/30 text-destructive hover:text-destructive hover:bg-destructive/10"
+                              onClick={() =>
+                                activeNodeUuid &&
+                                deleteRuleMutation.mutate(
+                                  { node_uuid: activeNodeUuid, id: r.id },
+                                  {
+                                    onSuccess: () => setNotice('手动防火墙规则已删除'),
+                                    onError: (err) => setErrorState(err),
+                                  },
+                                )
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>删除</span>
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
           )}
 
           {/* Bottom 2-Item Info Strip (1:1 Prototype L1554-1557) */}
@@ -933,9 +1051,9 @@ export function FirewallPage() {
       {tab === 'ssh' && (
         <div className="space-y-4">
           <Card>
-            <CardContent className="p-5 space-y-3.5">
+            <CardContent className="p-3.5 sm:p-5 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-foreground">
                     全局 SSH 登记可信 IP 白名单
                   </h3>
@@ -944,43 +1062,87 @@ export function FirewallPage() {
                     <code className="font-mono">Priority=1</code> 防火墙规则），其余公网流量一律拒绝
                   </p>
                 </div>
-                <Pill variant="success">防锁死校验：至少保留 1 条</Pill>
+                <Pill variant="success" className="shrink-0">
+                  防锁死校验：至少保留 1 条
+                </Pill>
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                {whitelist.length === 0 ? (
-                  <span className="text-muted-foreground">尚未登记任何可信 IP/CIDR</span>
-                ) : (
-                  whitelist.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-muted/50"
-                    >
-                      <Pill variant={entry.scope === 'global' ? 'primary' : 'muted'}>
-                        {entry.scope === 'global'
-                          ? '全局'
-                          : serverNameMap.get(entry.node_uuid ?? '') || entry.node_uuid || '节点'}
-                      </Pill>
-                      <span className="font-mono font-medium text-foreground">{entry.cidr}</span>
-                      {entry.note && <span className="text-muted-foreground">({entry.note})</span>}
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteWhitelist(entry.id)}
-                        className="rounded p-0.5 text-destructive hover:bg-destructive/10 transition"
-                        aria-label={`移除 ${entry.cidr}`}
+              {whitelist.length === 0 ? (
+                <div className="text-muted-foreground">尚未登记任何可信 IP/CIDR</div>
+              ) : (
+                <>
+                  <div className="hidden md:flex flex-wrap gap-2">
+                    {whitelist.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-muted/50"
                       >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
+                        <Pill variant={entry.scope === 'global' ? 'primary' : 'muted'}>
+                          {entry.scope === 'global'
+                            ? '全局'
+                            : serverNameMap.get(entry.node_uuid ?? '') || entry.node_uuid || '节点'}
+                        </Pill>
+                        <span className="font-mono font-medium text-foreground">{entry.cidr}</span>
+                        {entry.note && (
+                          <span className="text-muted-foreground">({entry.note})</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteWhitelist(entry.id)}
+                          className="rounded p-0.5 text-destructive hover:bg-destructive/10 transition"
+                          aria-label={`移除 ${entry.cidr}`}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="md:hidden space-y-2">
+                    {whitelist.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="p-3 rounded-xl border border-border bg-muted/40 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Pill variant={entry.scope === 'global' ? 'primary' : 'muted'}>
+                              {entry.scope === 'global'
+                                ? '全局'
+                                : serverNameMap.get(entry.node_uuid ?? '') ||
+                                  entry.node_uuid ||
+                                  '节点'}
+                            </Pill>
+                            <span className="font-mono font-semibold text-foreground break-all">
+                              {entry.cidr}
+                            </span>
+                          </div>
+                          {entry.note && (
+                            <div className="text-[11px] text-muted-foreground break-words">
+                              {entry.note}
+                            </div>
+                          )}
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => void handleDeleteWhitelist(entry.id)}
+                          className="h-8 w-8 shrink-0 text-destructive hover:text-destructive hover:bg-destructive/10"
+                          aria-label={`移除 ${entry.cidr}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-1">
                 <AppSelect
                   value={newWlScope}
                   onValueChange={setNewWlScope}
-                  className="w-48"
+                  className="w-full sm:w-48"
                   options={[
                     { value: 'global', label: '全局生效 (全部节点)' },
                     ...servers.map((s) => ({
@@ -994,7 +1156,7 @@ export function FirewallPage() {
                   value={newCidr}
                   onChange={(e) => setNewCidr(e.target.value)}
                   placeholder="IP 或 CIDR（如 203.0.113.5/32）"
-                  className="w-56 font-mono"
+                  className="w-full sm:w-56 font-mono"
                 />
                 <Input
                   type="text"
@@ -1007,10 +1169,11 @@ export function FirewallPage() {
                     }
                   }}
                   placeholder="备注（如：公司出口）"
-                  className="flex-1 min-w-[160px]"
+                  className="w-full sm:flex-1 sm:min-w-[160px]"
                 />
                 <Button
                   disabled={addSshWlMutation.isPending || !newCidr.trim()}
+                  className="w-full sm:w-auto justify-center"
                   onClick={() => void handleAddWhitelist()}
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -1021,8 +1184,8 @@ export function FirewallPage() {
           </Card>
 
           <Card className="overflow-hidden">
-            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
-              <div>
+            <div className="px-3.5 sm:px-4 py-3 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
                 <div className="text-sm font-semibold text-foreground">
                   各服务器 SSH 收紧开关、端口与临时放行状态
                 </div>
@@ -1035,6 +1198,7 @@ export function FirewallPage() {
               <Button
                 variant="outline"
                 size="sm"
+                className="w-full sm:w-auto justify-center shrink-0"
                 disabled={servers.length === 0}
                 onClick={() => {
                   const preferred =
@@ -1050,110 +1214,214 @@ export function FirewallPage() {
                 <span>测试 CF 2FA 临时敲门</span>
               </Button>
             </div>
-            <Table className="min-w-[740px]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="px-4">服务器</TableHead>
-                  <TableHead className="px-4">启用 SSH 收紧（默认关）</TableHead>
-                  <TableHead className="px-4">SSH 端口（手动登记）</TableHead>
-                  <TableHead className="px-4">当前放行状态</TableHead>
-                  <TableHead className="px-4 text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {servers.map((srv) => {
-                  const activeGrant = tempGrants.find(
-                    (g) =>
-                      g.node_uuid === srv.uuid &&
-                      !g.revoked_at &&
-                      Date.parse(g.expires_at) > Date.now(),
-                  );
-                  const portVal = sshPortEdits[srv.uuid] ?? srv.ssh_port ?? 22;
-                  return (
-                    <TableRow key={srv.uuid}>
-                      <TableCell className="px-4 font-semibold text-foreground">
-                        {srv.name}
-                      </TableCell>
-                      <TableCell className="px-4">
-                        <div className="flex items-center gap-2">
-                          <Switch
-                            checked={srv.ssh_whitelist_enabled}
-                            onChange={(next) => void handleToggleSshLockdown(srv.uuid, next)}
-                            ariaLabel={`切换 ${srv.name} SSH 收紧`}
-                          />
-                          <Pill variant={srv.ssh_whitelist_enabled ? 'success' : 'muted'}>
-                            {srv.ssh_whitelist_enabled ? '已收紧' : '默认未收紧'}
-                          </Pill>
-                        </div>
-                      </TableCell>
-                      <TableCell className="px-4">
-                        <div className="inline-flex items-center gap-1.5">
-                          <NumberInput
-                            min={1}
-                            max={65535}
-                            value={portVal}
-                            onChange={(v) =>
-                              setSshPortEdits((prev) => ({
-                                ...prev,
-                                [srv.uuid]: v,
-                              }))
-                            }
-                            className="flex h-7 w-20 rounded-md border border-input bg-card px-2 py-1 text-xs font-mono text-foreground shadow-sm hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                          />
-                          {portVal !== srv.ssh_port && (
-                            <Button
-                              size="xs"
-                              onClick={() => void handleSaveSshPort(srv.uuid, portVal)}
-                            >
-                              保存
-                            </Button>
+            <div className="hidden md:block">
+              <Table className="min-w-[740px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="px-4">服务器</TableHead>
+                    <TableHead className="px-4">启用 SSH 收紧（默认关）</TableHead>
+                    <TableHead className="px-4">SSH 端口（手动登记）</TableHead>
+                    <TableHead className="px-4">当前放行状态</TableHead>
+                    <TableHead className="px-4 text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {servers.map((srv) => {
+                    const activeGrant = tempGrants.find(
+                      (g) =>
+                        g.node_uuid === srv.uuid &&
+                        !g.revoked_at &&
+                        Date.parse(g.expires_at) > Date.now(),
+                    );
+                    const portVal = sshPortEdits[srv.uuid] ?? srv.ssh_port ?? 22;
+                    return (
+                      <TableRow key={srv.uuid}>
+                        <TableCell className="px-4 font-semibold text-foreground">
+                          {srv.name}
+                        </TableCell>
+                        <TableCell className="px-4">
+                          <div className="flex items-center gap-2">
+                            <Switch
+                              checked={srv.ssh_whitelist_enabled}
+                              onChange={(next) => void handleToggleSshLockdown(srv.uuid, next)}
+                              ariaLabel={`切换 ${srv.name} SSH 收紧`}
+                            />
+                            <Pill variant={srv.ssh_whitelist_enabled ? 'success' : 'muted'}>
+                              {srv.ssh_whitelist_enabled ? '已收紧' : '默认未收紧'}
+                            </Pill>
+                          </div>
+                        </TableCell>
+                        <TableCell className="px-4">
+                          <div className="inline-flex items-center gap-1.5">
+                            <NumberInput
+                              min={1}
+                              max={65535}
+                              value={portVal}
+                              onChange={(v) =>
+                                setSshPortEdits((prev) => ({
+                                  ...prev,
+                                  [srv.uuid]: v,
+                                }))
+                              }
+                              className="flex h-7 w-20 rounded-md border border-input bg-card px-2 py-1 text-xs font-mono text-foreground shadow-sm hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            />
+                            {portVal !== srv.ssh_port && (
+                              <Button
+                                size="xs"
+                                onClick={() => void handleSaveSshPort(srv.uuid, portVal)}
+                              >
+                                保存
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="px-4">
+                          {activeGrant ? (
+                            <Pill variant="warning">
+                              开放中 ({activeGrant.scope === 'my_ip' ? activeGrant.client_ip : '全公网'}) 至{' '}
+                              {formatDateTime(activeGrant.expires_at).slice(11, 16)}
+                            </Pill>
+                          ) : (
+                            <span className="text-muted-foreground">无临时放行</span>
                           )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="px-4">
-                        {activeGrant ? (
-                          <Pill variant="warning">
-                            开放中 ({activeGrant.scope === 'my_ip' ? activeGrant.client_ip : '全公网'}) 至{' '}
-                            {formatDateTime(activeGrant.expires_at).slice(11, 16)}
-                          </Pill>
-                        ) : (
-                          <span className="text-muted-foreground">无临时放行</span>
+                        </TableCell>
+                        <TableCell className="px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setTempOpenNode(srv.uuid)}
+                            >
+                              <Lock className="h-3 w-3" />
+                              <span>临时开启 SSH</span>
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() =>
+                                sshTempMutation.mutate(
+                                  { node_uuid: srv.uuid, action: 'close' },
+                                  {
+                                    onSuccess: () =>
+                                      setNotice(`已立即关闭「${srv.name}」的临时 SSH 放行`),
+                                    onError: (err) => setErrorState(err),
+                                  },
+                                )
+                              }
+                            >
+                              立即关闭
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+
+            <div className="md:hidden p-3 space-y-2.5">
+              {servers.map((srv) => {
+                const activeGrant = tempGrants.find(
+                  (g) =>
+                    g.node_uuid === srv.uuid &&
+                    !g.revoked_at &&
+                    Date.parse(g.expires_at) > Date.now(),
+                );
+                const portVal = sshPortEdits[srv.uuid] ?? srv.ssh_port ?? 22;
+                return (
+                  <div
+                    key={srv.uuid}
+                    className="p-3.5 rounded-xl border border-border bg-muted/30 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[13px] text-foreground truncate">
+                        {srv.name}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Pill variant={srv.ssh_whitelist_enabled ? 'success' : 'muted'}>
+                          {srv.ssh_whitelist_enabled ? '已收紧' : '默认未收紧'}
+                        </Pill>
+                        <Switch
+                          checked={srv.ssh_whitelist_enabled}
+                          onChange={(next) => void handleToggleSshLockdown(srv.uuid, next)}
+                          ariaLabel={`切换 ${srv.name} SSH 收紧`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                      <span className="text-muted-foreground">SSH 端口</span>
+                      <div className="inline-flex items-center gap-1.5">
+                        <NumberInput
+                          min={1}
+                          max={65535}
+                          value={portVal}
+                          onChange={(v) =>
+                            setSshPortEdits((prev) => ({
+                              ...prev,
+                              [srv.uuid]: v,
+                            }))
+                          }
+                          className="flex h-8 w-24 rounded-md border border-input bg-card px-2 py-1 text-xs font-mono text-foreground shadow-sm hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        />
+                        {portVal !== srv.ssh_port && (
+                          <Button
+                            size="xs"
+                            className="h-8 px-2.5"
+                            onClick={() => void handleSaveSshPort(srv.uuid, portVal)}
+                          >
+                            保存
+                          </Button>
                         )}
-                      </TableCell>
-                      <TableCell className="px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            onClick={() => setTempOpenNode(srv.uuid)}
-                          >
-                            <Lock className="h-3 w-3" />
-                            <span>临时开启 SSH</span>
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() =>
-                              sshTempMutation.mutate(
-                                { node_uuid: srv.uuid, action: 'close' },
-                                {
-                                  onSuccess: () =>
-                                    setNotice(`已立即关闭「${srv.name}」的临时 SSH 放行`),
-                                  onError: (err) => setErrorState(err),
-                                },
-                              )
-                            }
-                          >
-                            立即关闭
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <span className="text-muted-foreground">临时放行状态</span>
+                      {activeGrant ? (
+                        <Pill variant="warning" className="break-all">
+                          开放中 ({activeGrant.scope === 'my_ip' ? activeGrant.client_ip : '全公网'}) 至{' '}
+                          {formatDateTime(activeGrant.expires_at).slice(11, 16)}
+                        </Pill>
+                      ) : (
+                        <span className="text-muted-foreground">无临时放行</span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-border/70">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 w-full justify-center"
+                        onClick={() => setTempOpenNode(srv.uuid)}
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        <span>临时开启 SSH</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 w-full justify-center border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() =>
+                          sshTempMutation.mutate(
+                            { node_uuid: srv.uuid, action: 'close' },
+                            {
+                              onSuccess: () =>
+                                setNotice(`已立即关闭「${srv.name}」的临时 SSH 放行`),
+                              onError: (err) => setErrorState(err),
+                            },
+                          )
+                        }
+                      >
+                        立即关闭
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </Card>
         </div>
       )}
@@ -1161,8 +1429,8 @@ export function FirewallPage() {
       {/* TAB 3: Dynamic Protection (/api/v1/protection/*) */}
       {tab === 'protection' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-foreground">
                 动态防护管理（nftables -200 · 节点策略 / 封禁列表 / 跨节点联动组）
               </h2>
@@ -1170,13 +1438,13 @@ export function FirewallPage() {
                 直连主控 <code className="font-mono">/api/v1/protection/*</code>：修改白名单自动解封命中 IP，支持 L4 限流、L7 日志检测与跨节点共享封禁组
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">当前节点：</span>
+            <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+              <span className="text-muted-foreground shrink-0">当前节点：</span>
               <AppSelect
                 value={activeNodeUuid ?? ''}
                 onValueChange={setSelectedNodeUuid}
                 disabled={servers.length === 0}
-                className="w-44"
+                className="flex-1 sm:w-44"
                 options={
                   servers.length === 0
                     ? [{ value: '', label: '暂无服务器' }]
@@ -1192,9 +1460,9 @@ export function FirewallPage() {
             <>
               {/* Node Protection Config & Whitelist */}
               <Card>
-                <CardContent className="p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
-                    <div className="flex flex-wrap items-center gap-4">
+                <CardContent className="p-3.5 sm:p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border">
+                    <div className="flex flex-wrap items-center gap-3 sm:gap-4">
                       <div className="flex items-center gap-2">
                         <Switch
                           checked={protectionConfig.enabled}
@@ -1223,7 +1491,7 @@ export function FirewallPage() {
                         <span>运行时生效 (runtime_enabled)</span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Pill variant="muted">rev #{protectionConfig.revision}</Pill>
                       {protectionConfig.updated_at && (
                         <span className="text-[11px] text-muted-foreground tabular-nums">
@@ -1245,23 +1513,23 @@ export function FirewallPage() {
                         protectionConfig.whitelist.map((cidr) => (
                           <span
                             key={cidr}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-muted/50 font-mono text-foreground"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-muted/50 font-mono text-foreground max-w-full"
                           >
-                            <span>{cidr}</span>
+                            <span className="break-all">{cidr}</span>
                             <button
                               type="button"
                               disabled={updateProtectionMutation.isPending}
                               onClick={() => void handleRemoveProtectionWhitelist(cidr)}
-                              className="rounded p-0.5 text-destructive hover:bg-destructive/10 transition disabled:opacity-50"
+                              className="rounded p-1 text-destructive hover:bg-destructive/10 transition disabled:opacity-50 shrink-0"
                               aria-label={`移除防护白名单 ${cidr}`}
                             >
-                              <X className="h-3 w-3" />
+                              <X className="h-3.5 w-3.5" />
                             </button>
                           </span>
                         ))
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                       <Input
                         type="text"
                         value={protWhitelistInput}
@@ -1273,10 +1541,11 @@ export function FirewallPage() {
                           }
                         }}
                         placeholder="输入 IP 或 CIDR（如 203.0.113.10/32）"
-                        className="w-64 font-mono"
+                        className="w-full sm:w-64 font-mono"
                       />
                       <Button
                         disabled={updateProtectionMutation.isPending || !protWhitelistInput.trim()}
+                        className="w-full sm:w-auto justify-center"
                         onClick={() => void handleAddProtectionWhitelist()}
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -1294,15 +1563,15 @@ export function FirewallPage() {
                       {protectionConfig.policies.length === 0 ? (
                         <div className="text-muted-foreground">暂无防护策略</div>
                       ) : (
-                        <div className="space-y-1.5">
+                        <div className="space-y-2">
                           {protectionConfig.policies.map((pol) => (
                             <div
                               key={pol.id}
-                              className="p-2.5 rounded-lg border border-border bg-muted/40 flex items-center justify-between gap-2"
+                              className="p-3 rounded-xl border border-border bg-muted/40 flex items-start justify-between gap-2"
                             >
-                              <div className="space-y-0.5 min-w-0">
+                              <div className="space-y-1 min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-semibold text-foreground">
+                                  <span className="font-semibold text-foreground break-words">
                                     {pol.name || pol.id.slice(0, 8)}
                                   </span>
                                   <Pill variant={pol.mode === 'enforce' ? 'error' : 'warning'}>
@@ -1317,7 +1586,7 @@ export function FirewallPage() {
                                     </Pill>
                                   )}
                                 </div>
-                                <div className="text-[11px] text-muted-foreground font-mono">
+                                <div className="text-[11px] text-muted-foreground font-mono break-words">
                                   syn={pol.syn_rate ?? 0}/s · conn={pol.conn_limit ?? 0} · ban=
                                   {(pol.ban_duration_sec ?? 600) < 0
                                     ? '永久'
@@ -1338,7 +1607,7 @@ export function FirewallPage() {
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                className="shrink-0 text-destructive hover:text-destructive hover:bg-destructive/10"
+                                className="h-8 w-8 shrink-0 text-destructive hover:text-destructive hover:bg-destructive/10"
                                 disabled={updateProtectionMutation.isPending}
                                 onClick={() => void handleRemoveProtectionPolicy(pol.id)}
                                 title="删除策略"
@@ -1355,7 +1624,7 @@ export function FirewallPage() {
                         <div className="text-[11px] font-medium text-muted-foreground">
                           新增防护策略（支持 L4 限速/并发 + L7 日志源关联）
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                           <div className="space-y-1">
                             <Label className="text-[10px] text-muted-foreground font-normal">
                               策略名称
@@ -1548,6 +1817,7 @@ export function FirewallPage() {
                         )}
                         <Button
                           size="sm"
+                          className="w-full sm:w-auto justify-center"
                           disabled={updateProtectionMutation.isPending}
                           onClick={() => void handleAddProtectionPolicy()}
                         >
@@ -1564,27 +1834,27 @@ export function FirewallPage() {
                       {protectionConfig.log_sources.length === 0 ? (
                         <div className="text-muted-foreground">暂无 L7 日志源</div>
                       ) : (
-                        <div className="space-y-1.5">
+                        <div className="space-y-2">
                           {protectionConfig.log_sources.map((ls) => (
                             <div
                               key={ls.id}
-                              className="p-2.5 rounded-lg border border-border bg-muted/40 flex items-center justify-between gap-2"
+                              className="p-3 rounded-xl border border-border bg-muted/40 flex items-center justify-between gap-2"
                             >
-                              <div className="space-y-0.5 min-w-0">
-                                <div className="flex items-center gap-1.5">
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <Pill variant="primary">{ls.parser}</Pill>
                                   <Pill variant={ls.deploy_mode === 'proxy' ? 'warning' : 'success'}>
                                     {ls.deploy_mode}
                                   </Pill>
                                 </div>
-                                <div className="font-mono text-[11px] text-muted-foreground truncate">
+                                <div className="font-mono text-[11px] text-muted-foreground break-all">
                                   {ls.path}
                                 </div>
                               </div>
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                className="shrink-0 text-destructive hover:text-destructive hover:bg-destructive/10"
+                                className="h-8 w-8 shrink-0 text-destructive hover:text-destructive hover:bg-destructive/10"
                                 disabled={updateProtectionMutation.isPending}
                                 onClick={() => void handleRemoveProtectionLogSource(ls.id)}
                                 title="移除日志源"
@@ -1649,6 +1919,7 @@ export function FirewallPage() {
                         <Button
                           variant="outline"
                           size="sm"
+                          className="w-full sm:w-auto justify-center"
                           disabled={
                             updateProtectionMutation.isPending || !newLogSourceDraft.path.trim()
                           }
@@ -1665,16 +1936,16 @@ export function FirewallPage() {
 
               {/* Active Bans Table + Manual Ban Form */}
               <Card className="overflow-hidden">
-                <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-foreground">
+                <div className="px-3.5 sm:px-4 py-3 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-foreground break-words">
                       节点封禁列表（/api/v1/protection/nodes/{activeNodeUuid.slice(0, 8)}.../bans）
                     </div>
                     <div className="text-[11px] text-muted-foreground mt-0.5">
                       单节点保留最近 50 条封禁记录；撤销联动组共享封禁将自动向同组全部节点广播解封
                     </div>
                   </div>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground shrink-0">
                     <Checkbox
                       checked={showRevokedBans}
                       onCheckedChange={(next) => setShowRevokedBans(next === true)}
@@ -1683,51 +1954,64 @@ export function FirewallPage() {
                   </label>
                 </div>
 
-                <div className="p-4 border-b border-border bg-muted/35 flex flex-wrap items-center gap-2">
+                <div className="p-3.5 sm:p-4 border-b border-border bg-muted/35 grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
                   <Input
                     type="text"
                     value={banIp}
                     onChange={(e) => setBanIp(e.target.value)}
                     placeholder="封禁 IP（如 198.51.100.25）"
-                    className="w-48 font-mono bg-card"
+                    className="w-full sm:w-48 font-mono bg-card"
                   />
-                  <AppSelect
-                    value={String(banDurationSec)}
-                    onValueChange={(next) => setBanDurationSec(Number(next))}
-                    className="w-28"
-                    options={[
-                      { value: '600', label: '10 分钟' },
-                      { value: '3600', label: '1 小时' },
-                      { value: '86400', label: '24 小时' },
-                      { value: '-1', label: '永久封禁' },
-                    ]}
-                  />
-                  <AppSelect
-                    value={banGroupId}
-                    onValueChange={setBanGroupId}
-                    className="w-36"
-                    options={[
-                      { value: '', label: '仅本节点' },
-                      ...protectionGroups.map((g) => ({
-                        value: g.id,
-                        label: `关联组：${g.name}`,
-                      })),
-                    ]}
-                  />
+                  <div className="grid grid-cols-2 sm:contents gap-2">
+                    <AppSelect
+                      value={String(banDurationSec)}
+                      onValueChange={(next) => setBanDurationSec(Number(next))}
+                      className="w-full sm:w-28"
+                      options={[
+                        { value: '600', label: '10 分钟' },
+                        { value: '3600', label: '1 小时' },
+                        { value: '86400', label: '24 小时' },
+                        { value: '-1', label: '永久封禁' },
+                      ]}
+                    />
+                    <AppSelect
+                      value={banGroupId}
+                      onValueChange={setBanGroupId}
+                      className="w-full sm:w-36"
+                      options={[
+                        { value: '', label: '仅本节点' },
+                        ...protectionGroups.map((g) => ({
+                          value: g.id,
+                          label: `关联组：${g.name}`,
+                        })),
+                      ]}
+                    />
+                  </div>
                   <Input
                     type="text"
                     value={banDetail}
                     onChange={(e) => setBanDetail(e.target.value)}
                     placeholder="封禁原因备注（可选）"
-                    className="flex-1 min-w-[160px] bg-card"
+                    className="w-full sm:flex-1 sm:min-w-[160px] bg-card"
                   />
                   <Button
                     variant="destructive"
-                    disabled={createBanMutation.isPending || !banIp.trim()}
+                    className="w-full sm:w-auto justify-center"
+                    disabled={
+                      createBanMutation.isPending ||
+                      broadcastBanMutation.isPending ||
+                      !banIp.trim()
+                    }
                     onClick={() => void handleCreateManualBan()}
                   >
                     <Shield className="h-3.5 w-3.5" />
-                    <span>{createBanMutation.isPending ? '封禁中...' : '手动封禁 IP'}</span>
+                    <span>
+                      {createBanMutation.isPending || broadcastBanMutation.isPending
+                        ? '封禁中...'
+                        : banGroupId
+                          ? '全组广播封禁'
+                          : '手动封禁 IP'}
+                    </span>
                   </Button>
                 </div>
 
@@ -1740,27 +2024,108 @@ export function FirewallPage() {
                     <EmptyState title="当前节点暂无封禁 IP" />
                   </div>
                 ) : (
-                  <Table className="min-w-[700px]">
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="px-4">IP 地址</TableHead>
-                        <TableHead className="px-3">来源</TableHead>
-                        <TableHead className="px-3">说明 / 联动组</TableHead>
-                        <TableHead className="px-3">到期时间</TableHead>
-                        <TableHead className="px-3">状态</TableHead>
-                        <TableHead className="px-4 text-right">操作</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
+                  <>
+                    <div className="hidden md:block">
+                      <Table className="min-w-[700px]">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="px-4">IP 地址</TableHead>
+                            <TableHead className="px-3">来源</TableHead>
+                            <TableHead className="px-3">说明 / 联动组</TableHead>
+                            <TableHead className="px-3">到期时间</TableHead>
+                            <TableHead className="px-3">状态</TableHead>
+                            <TableHead className="px-4 text-right">操作</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {protectionBans.map((ban) => {
+                            const revoked = Boolean(ban.revoked_at);
+                            const isPermanent = ban.expires_at.startsWith('9999-');
+                            return (
+                              <TableRow key={ban.id}>
+                                <TableCell className="px-4 font-mono font-semibold text-foreground">
+                                  {ban.ip}
+                                </TableCell>
+                                <TableCell className="px-3">
+                                  <Pill
+                                    variant={
+                                      ban.reason_type === 'shared'
+                                        ? 'primary'
+                                        : ban.reason_type === 'manual'
+                                          ? 'warning'
+                                          : 'muted'
+                                    }
+                                  >
+                                    {ban.reason_type}
+                                  </Pill>
+                                </TableCell>
+                                <TableCell className="px-3">
+                                  <span>{ban.detail || '--'}</span>
+                                  {ban.group_id && (
+                                    <Pill variant="primary" className="ml-1.5">
+                                      {groupNameMap.get(ban.group_id) || ban.group_id.slice(0, 8)}
+                                    </Pill>
+                                  )}
+                                </TableCell>
+                                <TableCell className="px-3 font-mono tabular-nums text-muted-foreground">
+                                  {isPermanent ? '永久封禁' : formatDateTime(ban.expires_at)}
+                                </TableCell>
+                                <TableCell className="px-3">
+                                  <Pill variant={revoked ? 'muted' : 'error'}>
+                                    {revoked ? '已解封' : '封禁中'}
+                                  </Pill>
+                                </TableCell>
+                                <TableCell className="px-4 text-right">
+                                  {!revoked && (
+                                    <Button
+                                      variant="outline"
+                                      size="xs"
+                                      disabled={revokeBanMutation.isPending}
+                                      onClick={() =>
+                                        revokeBanMutation.mutate(
+                                          { node_uuid: activeNodeUuid, id: ban.id },
+                                          {
+                                            onSuccess: () =>
+                                              setNotice(
+                                                ban.group_id
+                                                  ? `已全组广播解封 ${ban.ip}`
+                                                  : `已解封 ${ban.ip}`,
+                                              ),
+                                            onError: (err) => setErrorState(err),
+                                          },
+                                        )
+                                      }
+                                    >
+                                      {ban.group_id ? '全组解封' : '解封'}
+                                    </Button>
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+
+                    <div className="md:hidden p-3 space-y-2.5">
                       {protectionBans.map((ban) => {
                         const revoked = Boolean(ban.revoked_at);
                         const isPermanent = ban.expires_at.startsWith('9999-');
                         return (
-                          <TableRow key={ban.id}>
-                            <TableCell className="px-4 font-mono font-semibold text-foreground">
-                              {ban.ip}
-                            </TableCell>
-                            <TableCell className="px-3">
+                          <div
+                            key={ban.id}
+                            className="p-3.5 rounded-xl border border-border bg-muted/30 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="font-mono font-semibold text-[13px] text-foreground break-all">
+                                {ban.ip}
+                              </span>
+                              <Pill variant={revoked ? 'muted' : 'error'} className="shrink-0">
+                                {revoked ? '已解封' : '封禁中'}
+                              </Pill>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                               <Pill
                                 variant={
                                   ban.reason_type === 'shared'
@@ -1772,28 +2137,28 @@ export function FirewallPage() {
                               >
                                 {ban.reason_type}
                               </Pill>
-                            </TableCell>
-                            <TableCell className="px-3">
-                              <span>{ban.detail || '--'}</span>
                               {ban.group_id && (
-                                <Pill variant="primary" className="ml-1.5">
-                                  {groupNameMap.get(ban.group_id) || ban.group_id.slice(0, 8)}
+                                <Pill variant="primary">
+                                  组：{groupNameMap.get(ban.group_id) || ban.group_id.slice(0, 8)}
                                 </Pill>
                               )}
-                            </TableCell>
-                            <TableCell className="px-3 font-mono tabular-nums text-muted-foreground">
-                              {isPermanent ? '永久封禁' : formatDateTime(ban.expires_at)}
-                            </TableCell>
-                            <TableCell className="px-3">
-                              <Pill variant={revoked ? 'muted' : 'error'}>
-                                {revoked ? '已解封' : '封禁中'}
-                              </Pill>
-                            </TableCell>
-                            <TableCell className="px-4 text-right">
-                              {!revoked && (
+                              <span className="font-mono tabular-nums text-muted-foreground">
+                                {isPermanent ? '永久封禁' : `到期 ${formatDateTime(ban.expires_at)}`}
+                              </span>
+                            </div>
+
+                            {ban.detail && (
+                              <div className="text-[11px] text-muted-foreground break-words">
+                                {ban.detail}
+                              </div>
+                            )}
+
+                            {!revoked && (
+                              <div className="pt-2 border-t border-border/70">
                                 <Button
                                   variant="outline"
-                                  size="xs"
+                                  size="sm"
+                                  className="h-8 w-full justify-center"
                                   disabled={revokeBanMutation.isPending}
                                   onClick={() =>
                                     revokeBanMutation.mutate(
@@ -1810,23 +2175,23 @@ export function FirewallPage() {
                                     )
                                   }
                                 >
-                                  {ban.group_id ? '全组解封' : '解封'}
+                                  {ban.group_id ? '全组解封' : '解封该 IP'}
                                 </Button>
-                              )}
-                            </TableCell>
-                          </TableRow>
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
-                    </TableBody>
-                  </Table>
+                    </div>
+                  </>
                 )}
               </Card>
 
               {/* Cross-Node Protection Groups */}
               <Card>
-                <CardContent className="p-5 space-y-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                <CardContent className="p-3.5 sm:p-5 space-y-3.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-foreground">
                         跨节点联动防护组（/api/v1/protection/groups）
                       </h3>
@@ -1834,7 +2199,7 @@ export function FirewallPage() {
                         将策略关联至同一联动组后，成员节点可共享封禁；退组或删组自动清空对应共享封禁快照
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0">
                       <Input
                         type="text"
                         value={newGroupName}
@@ -1846,9 +2211,10 @@ export function FirewallPage() {
                           }
                         }}
                         placeholder="联动组名称（如 美西落地联防）"
-                        className="w-56"
+                        className="w-full sm:w-56"
                       />
                       <Button
+                        className="w-full sm:w-auto justify-center"
                         disabled={createGroupMutation.isPending || !newGroupName.trim()}
                         onClick={() => void handleCreateProtectionGroup()}
                       >
@@ -1871,14 +2237,18 @@ export function FirewallPage() {
                           className="p-3.5 rounded-xl border border-border bg-muted/40 space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-foreground">{g.name}</span>
-                              <Pill variant="muted">rev #{g.revision}</Pill>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-semibold text-foreground truncate">
+                                {g.name}
+                              </span>
+                              <Pill variant="muted" className="shrink-0">
+                                rev #{g.revision}
+                              </Pill>
                             </div>
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                              className="h-8 w-8 shrink-0 text-destructive hover:text-destructive hover:bg-destructive/10"
                               disabled={deleteGroupMutation.isPending}
                               onClick={() => {
                                 void confirmAction({
@@ -1926,7 +2296,7 @@ export function FirewallPage() {
                                         },
                                       )
                                     }
-                                    className="rounded p-0.5 text-destructive hover:bg-destructive/10 transition disabled:opacity-50"
+                                    className="rounded p-1 text-destructive hover:bg-destructive/10 transition disabled:opacity-50"
                                     title="移出该联动组并清空共享封禁"
                                     aria-label={`移出节点 ${serverNameMap.get(mUuid) || mUuid}`}
                                   >
@@ -1969,7 +2339,7 @@ export function FirewallPage() {
         }
       >
         <div className="space-y-3.5">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label>目标服务器</Label>
               <AppSelect
@@ -2120,7 +2490,7 @@ export function FirewallPage() {
             <SegmentedTabs
               value={knockScope}
               onValueChange={setKnockScope}
-              listClassName="grid w-full grid-cols-2"
+              listClassName="grid w-full grid-cols-1 sm:grid-cols-2"
               triggerClassName="py-1.5"
               tabs={[
                 { key: 'my_ip', label: '仅放行当前 IP (推荐)' },
@@ -2137,7 +2507,7 @@ export function FirewallPage() {
             <SegmentedTabs
               value={String(knockTtlSec)}
               onValueChange={(v) => setKnockTtlSec(Number(v))}
-              listClassName="grid w-full grid-cols-4"
+              listClassName="grid w-full grid-cols-2 sm:grid-cols-4"
               triggerClassName="py-1.5"
               tabs={[
                 { key: '900', label: '15 分钟' },

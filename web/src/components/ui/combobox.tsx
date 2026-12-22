@@ -400,7 +400,11 @@ export function MultiCombobox({
               e.preventDefault();
             }
           }}
-          style={anchorWidth ? { width: anchorWidth } : undefined}
+          style={
+            anchorWidth
+              ? { width: anchorWidth, maxWidth: 'calc(100vw - 1.5rem)' }
+              : { maxWidth: 'calc(100vw - 1.5rem)' }
+          }
           className={cn(POPOVER_CONTENT_CLASS, 'min-w-[200px]')}
         >
           <div
@@ -736,7 +740,11 @@ export function EditableCombobox({
               e.preventDefault();
             }
           }}
-          style={anchorWidth ? { width: anchorWidth } : undefined}
+          style={
+            anchorWidth
+              ? { width: anchorWidth, maxWidth: 'calc(100vw - 1.5rem)' }
+              : { maxWidth: 'calc(100vw - 1.5rem)' }
+          }
           className={cn(POPOVER_CONTENT_CLASS, 'min-w-[180px]')}
         >
           <div
@@ -923,7 +931,11 @@ export function SearchableSelect({
         <PopoverPrimitive.Content
           align="start"
           sideOffset={4}
-          style={anchorWidth ? { width: Math.max(anchorWidth, 280) } : { minWidth: 280 }}
+          style={
+            anchorWidth
+              ? { width: Math.max(anchorWidth, 260), maxWidth: 'calc(100vw - 1.5rem)' }
+              : { minWidth: 260, maxWidth: 'calc(100vw - 1.5rem)' }
+          }
           className={POPOVER_CONTENT_CLASS}
         >
           <div className="border-b border-border p-1.5">

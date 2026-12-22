@@ -12,7 +12,15 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
+import {
+  Card,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { confirmAction } from '@/components/ui/confirm-dialog';
 import { Input, Label } from '@/components/ui/input';
@@ -27,7 +35,7 @@ import {
   useUpdateMonitorBindingsMutation,
   useUpsertMonitorTargetMutation,
 } from '../api/endpoints';
-import type { MonitorTargetItem } from '../api/types';
+import type { MonitorTargetItem, TracerouteProbeResult } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { NumberInput } from '../components/ui/NumberInput';
@@ -188,6 +196,13 @@ export function MonitorPage() {
   const pingMutation = useRunPingMutation();
   const traceMutation = useRunTracerouteMutation();
   const [probingKey, setProbingKey] = useState<string | null>(null);
+  const [traceModal, setTraceModal] = useState<{
+    serverName: string;
+    targetName: string;
+    targetAddr: string;
+    expectedRoute?: string;
+    result: TracerouteProbeResult;
+  } | null>(null);
 
   const expectedRouteOptions = useMemo<SelectOption[]>(() => {
     const base = EXPECTED_ROUTE_PRESETS.map((r) => ({ value: r, label: r }));
@@ -219,6 +234,15 @@ export function MonitorPage() {
           timeout_ms: 800,
         });
         const hops = Array.isArray(res.hops) ? res.hops : [];
+        if (hops.length > 0) {
+          setTraceModal({
+            serverName,
+            targetName: target.name,
+            targetAddr: target.target,
+            expectedRoute: target.expected_route || undefined,
+            result: res,
+          });
+        }
         if (res.error && hops.length === 0) {
           setNotice(`${serverName} → ${target.name} 路由探测失败：${res.error}`);
         } else {
@@ -416,20 +440,21 @@ export function MonitorPage() {
         active={kind}
         onChange={setKind}
         right={
-          <>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
             <SegmentedTabs
               value={viewMode}
               onValueChange={setViewMode}
+              listClassName="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
               tabs={[
                 { key: 'server', label: '服务器视图', icon: <Server className="h-3.5 w-3.5" /> },
                 { key: 'target', label: '监控节点视图', icon: <Globe className="h-3.5 w-3.5" /> },
               ]}
             />
-            <Button onClick={openNew}>
+            <Button onClick={openNew} className="w-full sm:w-auto justify-center">
               <Plus className="h-3.5 w-3.5" />
               <span>新增监控目标</span>
             </Button>
-          </>
+          </div>
         }
       />
 
@@ -475,15 +500,15 @@ export function MonitorPage() {
         />
       ) : viewMode === 'server' ? (
         /* Server View: Compact 3-4 Column Cards */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
           {servers.map((srv) => {
             const flag = regionFlag(srv.region_override || srv.region);
             const boundCount = targets.filter((t) => t.bound_node_uuids.includes(srv.uuid)).length;
             return (
-              <Card key={srv.uuid} className="overflow-hidden flex flex-col">
+              <Card key={srv.uuid} className="overflow-hidden flex flex-col min-w-0">
                 <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span className="font-semibold text-[13px] text-foreground truncate">
                         {flag} {srv.name}
                       </span>
@@ -503,7 +528,7 @@ export function MonitorPage() {
                       variant="outline"
                       size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, true)}
-                      className="bg-card px-2"
+                      className="bg-card h-7 sm:h-6 px-2.5 sm:px-2"
                     >
                       全选
                     </Button>
@@ -511,7 +536,7 @@ export function MonitorPage() {
                       variant="ghost"
                       size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, false)}
-                      className="px-2 text-muted-foreground hover:text-foreground"
+                      className="h-7 sm:h-6 px-2 text-muted-foreground hover:text-foreground"
                     >
                       清空
                     </Button>
@@ -529,11 +554,11 @@ export function MonitorPage() {
                     return (
                       <div
                         key={t.id}
-                        className={`px-3.5 py-2 flex items-center justify-between gap-2 transition-colors ${
+                        className={`px-3.5 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 transition-colors ${
                           bound ? 'hover:bg-muted/25' : 'bg-muted/10 opacity-75 hover:opacity-100'
                         }`}
                       >
-                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <div className="flex min-w-[140px] flex-1 items-center gap-2">
                           <Checkbox
                             checked={bound}
                             onCheckedChange={() => void handleToggleBinding(t, srv.uuid)}
@@ -543,7 +568,7 @@ export function MonitorPage() {
                             className="min-w-0 flex-1 cursor-pointer"
                             onClick={() => void handleToggleBinding(t, srv.uuid)}
                           >
-                            <div className="flex items-center gap-1">
+                            <div className="flex items-center gap-1 min-w-0">
                               <span
                                 className={`text-xs font-medium truncate ${
                                   bound ? 'text-foreground' : 'text-muted-foreground'
@@ -566,7 +591,7 @@ export function MonitorPage() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1 shrink-0 ml-auto">
                           {bound && (
                             <span
                               className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
@@ -579,7 +604,7 @@ export function MonitorPage() {
                               type="button"
                               onClick={() => void handleToggleCnReachability(t, srv.uuid)}
                               title="切换大陆可达性联合判定"
-                              className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                              className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-1 sm:px-1.5 sm:py-0.5 text-[10px] font-medium transition-colors ${
                                 cnEnabled
                                   ? 'border-emerald-500/30 bg-emerald-500/10 text-[var(--success)]'
                                   : 'border-border bg-card text-muted-foreground hover:text-foreground'
@@ -596,12 +621,12 @@ export function MonitorPage() {
                               disabled={probingKey === probeKey}
                               onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
                               title="立即执行一次探测"
-                              className="h-6 w-6 text-muted-foreground hover:text-primary"
+                              className="h-8 w-8 text-muted-foreground hover:text-primary"
                             >
                               {probingKey === probeKey ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               ) : (
-                                <Play className="h-3 w-3" />
+                                <Play className="h-3.5 w-3.5" />
                               )}
                             </Button>
                           )}
@@ -610,9 +635,9 @@ export function MonitorPage() {
                             size="icon"
                             onClick={() => openEdit(t)}
                             title={`编辑目标 ${t.name}`}
-                            className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
                           >
-                            <Pencil className="h-3 w-3" />
+                            <Pencil className="h-3.5 w-3.5" />
                           </Button>
                         </div>
                       </div>
@@ -625,11 +650,11 @@ export function MonitorPage() {
         </div>
       ) : (
         /* Target Node View: Compact 3-4 Column Cards */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
           {targets.map((t) => (
-            <Card key={t.id} className="overflow-hidden flex flex-col">
+            <Card key={t.id} className="overflow-hidden flex flex-col min-w-0">
               <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex items-start justify-between gap-2">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-semibold text-[13px] text-foreground truncate">
                       {t.name}
@@ -655,7 +680,7 @@ export function MonitorPage() {
                     variant="outline"
                     size="xs"
                     onClick={() => void handleBatchTarget(t, true)}
-                    className="bg-card px-2"
+                    className="bg-card h-7 sm:h-6 px-2.5 sm:px-2"
                   >
                     全选
                   </Button>
@@ -664,9 +689,9 @@ export function MonitorPage() {
                     size="icon"
                     onClick={() => openEdit(t)}
                     title={`编辑目标 ${t.name}`}
-                    className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="h-3.5 w-3.5" />
                   </Button>
                   <Button
                     variant="ghost"
@@ -685,9 +710,9 @@ export function MonitorPage() {
                       });
                     }}
                     title={`删除目标 ${t.name}`}
-                    className="h-6 w-6 text-muted-foreground hover:text-[var(--error)] hover:bg-destructive/10"
+                    className="h-8 w-8 text-muted-foreground hover:text-[var(--error)] hover:bg-destructive/10"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>
@@ -704,11 +729,11 @@ export function MonitorPage() {
                   return (
                     <div
                       key={srv.uuid}
-                      className={`px-3.5 py-2 flex items-center justify-between gap-2 transition-colors ${
+                      className={`px-3.5 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 transition-colors ${
                         bound ? 'hover:bg-muted/25' : 'bg-muted/10 opacity-75 hover:opacity-100'
                       }`}
                     >
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <div className="flex min-w-[140px] flex-1 items-center gap-2">
                         <Checkbox
                           checked={bound}
                           onCheckedChange={() => void handleToggleBinding(t, srv.uuid)}
@@ -718,7 +743,7 @@ export function MonitorPage() {
                           className="min-w-0 flex-1 cursor-pointer"
                           onClick={() => void handleToggleBinding(t, srv.uuid)}
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <span
                               className={`text-xs font-medium truncate ${
                                 bound ? 'text-foreground' : 'text-muted-foreground'
@@ -738,7 +763,7 @@ export function MonitorPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0 ml-auto">
                         {bound && (
                           <span
                             className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
@@ -751,7 +776,7 @@ export function MonitorPage() {
                             type="button"
                             onClick={() => void handleToggleCnReachability(t, srv.uuid)}
                             title="切换大陆可达性联合判定"
-                            className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                            className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-1 sm:px-1.5 sm:py-0.5 text-[10px] font-medium transition-colors ${
                               cnEnabled
                                 ? 'border-emerald-500/30 bg-emerald-500/10 text-[var(--success)]'
                                 : 'border-border bg-card text-muted-foreground hover:text-foreground'
@@ -768,12 +793,12 @@ export function MonitorPage() {
                             disabled={probingKey === probeKey}
                             onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
                             title="立即执行一次探测"
-                            className="h-6 w-6 text-muted-foreground hover:text-primary"
+                            className="h-8 w-8 text-muted-foreground hover:text-primary"
                           >
                             {probingKey === probeKey ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
-                              <Play className="h-3 w-3" />
+                              <Play className="h-3.5 w-3.5" />
                             )}
                           </Button>
                         )}
@@ -940,6 +965,104 @@ export function MonitorPage() {
             />
           </div>
         </div>
+      </Modal>
+
+      {/* Traceroute Result Modal: Desktop Table + Native Mobile Hop Cards */}
+      <Modal
+        open={Boolean(traceModal)}
+        size="lg"
+        title={
+          traceModal ? `路由追踪结果 · ${traceModal.serverName} → ${traceModal.targetName}` : ''
+        }
+        subtitle={traceModal?.targetAddr}
+        onClose={() => setTraceModal(null)}
+        footer={
+          <Button variant="outline" onClick={() => setTraceModal(null)}>
+            关闭
+          </Button>
+        }
+      >
+        {traceModal && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <Pill variant={traceModal.result.reached ? 'success' : 'warning'}>
+                {traceModal.result.reached ? '已到达目标' : '未到达目标'}
+              </Pill>
+              <Pill variant="muted" className="tabular-nums">
+                共 {traceModal.result.hops.length} 跳
+              </Pill>
+              {traceModal.expectedRoute && (
+                <Pill variant="primary">期望线路：{traceModal.expectedRoute}</Pill>
+              )}
+              {traceModal.result.error && (
+                <span className="text-[var(--error)] break-words">{traceModal.result.error}</span>
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-hidden rounded-xl border border-border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="px-3 w-16">跳数</TableHead>
+                    <TableHead className="px-3">IP 地址</TableHead>
+                    <TableHead className="px-3 w-28">时延</TableHead>
+                    <TableHead className="px-3">ASN / 归属</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {traceModal.result.hops.map((hop) => (
+                    <TableRow key={hop.ttl}>
+                      <TableCell className="px-3 font-mono tabular-nums text-muted-foreground">
+                        #{hop.ttl}
+                      </TableCell>
+                      <TableCell className="px-3 font-mono text-foreground">
+                        {hop.ip || '* (超时)'}
+                      </TableCell>
+                      <TableCell className="px-3 font-mono tabular-nums">
+                        {hop.rtt_ms !== undefined && hop.rtt_ms > 0
+                          ? `${hop.rtt_ms.toFixed(1)} ms`
+                          : '--'}
+                      </TableCell>
+                      <TableCell className="px-3 text-muted-foreground">
+                        {hop.asn || '--'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+
+            <div className="md:hidden space-y-2">
+              {traceModal.result.hops.map((hop) => (
+                <div
+                  key={hop.ttl}
+                  className="p-2.5 rounded-xl border border-border bg-muted/35 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Pill variant="muted" className="font-mono text-[10px] px-1.5 py-0 shrink-0">
+                        #{hop.ttl}
+                      </Pill>
+                      <span className="font-mono font-medium text-foreground break-all">
+                        {hop.ip || '* (超时)'}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground shrink-0">
+                      {hop.rtt_ms !== undefined && hop.rtt_ms > 0
+                        ? `${hop.rtt_ms.toFixed(1)} ms`
+                        : '--'}
+                    </span>
+                  </div>
+                  {hop.asn && (
+                    <div className="text-[11px] text-muted-foreground break-words pl-1">
+                      {hop.asn}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Modal>
     </section>
   );

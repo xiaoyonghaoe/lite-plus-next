@@ -244,31 +244,33 @@ export function CfEdgePreviewPage() {
       ) : (
         <>
           {/* Dual-Mode Isolation Switcher Bar (Admin-only preview control) */}
-      <Card className="p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <div className="font-semibold flex items-center gap-2">
-            <Cloud className="h-4 w-4 text-muted-foreground" />
+      <Card className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="font-semibold flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <Cloud className="h-4 w-4 text-muted-foreground shrink-0" />
             <span>Cloudflare Pages 边缘双页面隔离预览</span>
-            <Pill variant={mode === 'public' ? 'success' : 'warning'}>
+            <Pill variant={mode === 'public' ? 'success' : 'warning'} className="max-w-full break-all">
               {mode === 'public'
                 ? '页面 A：根路径 / (纯只读公开)'
                 : `页面 B：/${adminUuid} (2FA 管理)`}
             </Pill>
           </div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-[11px] text-muted-foreground leading-relaxed">
             {mode === 'public'
               ? '生产版根路径 `/` 严格不渲染任何 SSH 按钮、不泄露 admin UUID、仅读取 PUBLIC_KV（隐藏节点与公网 IP 已自动脱敏）'
               : '隐藏 UUID 路径经 CF Pages Functions 服务端比对 SSH_SECRET_KV，额外展示 SSH 2FA 临时开关；错路径一律 404'}
           </div>
         </div>
-        <SegmentedTabs
-          value={mode}
-          onValueChange={setMode}
-          tabs={[
-            { key: 'public', label: '公开探针 (/)', icon: <Cloud className="h-3.5 w-3.5" /> },
-            { key: 'admin', label: '管理探针 (/<uuid>)', icon: <Shield className="h-3.5 w-3.5" /> },
-          ]}
-        />
+        <div className="overflow-x-auto max-w-full shrink-0">
+          <SegmentedTabs
+            value={mode}
+            onValueChange={setMode}
+            tabs={[
+              { key: 'public', label: '公开探针 (/)', icon: <Cloud className="h-3.5 w-3.5" /> },
+              { key: 'admin', label: '管理探针 (/<uuid>)', icon: <Shield className="h-3.5 w-3.5" /> },
+            ]}
+          />
+        </div>
       </Card>
 
       <FeedbackBanner error={serversQuery.error || edgeQuery.error || summaryQuery.error} />
@@ -276,17 +278,20 @@ export function CfEdgePreviewPage() {
       {/* Simulated CF Pages Browser Shell */}
       <div className="rounded-2xl border border-border bg-background overflow-hidden shadow-sm">
         {/* Lite-Theme Top Header Bar (Search + Sync only; Sort & Layout live in Filter Bar below Hero) */}
-        <div className="px-4 sm:px-6 py-3 bg-card border-b border-border flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="px-3.5 sm:px-6 py-3 bg-card border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="grid grid-cols-2 gap-0.5 w-6 h-6 shrink-0">
               <span className="rounded-[3px] bg-[var(--foreground)]" />
               <span className="rounded-[3px] bg-[var(--success)]" />
               <span className="rounded-[3px] bg-[var(--error)]" />
               <span className="rounded-[3px] bg-[var(--primary)]" />
             </div>
-            <div className="text-sm font-bold tracking-tight flex items-center gap-2 flex-wrap">
-              <span>Lite-Plus</span>
-              <Pill variant={mode === 'public' ? 'success' : 'warning'} className="font-mono font-normal">
+            <div className="text-sm font-bold tracking-tight flex items-center gap-2 flex-wrap min-w-0">
+              <span className="shrink-0">Lite-Plus</span>
+              <Pill
+                variant={mode === 'public' ? 'success' : 'warning'}
+                className="font-mono font-normal max-w-full break-all"
+              >
                 {mode === 'public'
                   ? `${baseDomain.replace(/^https?:\/\//, '')}/ · KV ${edge?.probe_push_interval_min ?? 3}分钟快照`
                   : `${baseDomain.replace(/^https?:\/\//, '')}/${adminUuid}`}
@@ -294,13 +299,13 @@ export function CfEdgePreviewPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs w-full sm:w-auto">
             <Input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索服务器名称 / 地区..."
-              className="w-44 sm:w-52"
+              className="w-full sm:w-52"
             />
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-card text-muted-foreground tabular-nums">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
@@ -309,38 +314,40 @@ export function CfEdgePreviewPage() {
           </div>
         </div>
 
-        <div className="p-4 sm:p-6 space-y-5">
+        <div className="p-3.5 sm:p-6 space-y-4 sm:space-y-5">
           {/* Hero Card: SYSTEM HEALTH + LIVE TRAFFIC (1:1 Prototype L1722-1817) */}
-          <div className="cf-hero-card rounded-2xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          <div className="cf-hero-card rounded-2xl p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-center">
             {/* Left: SYSTEM HEALTH */}
-            <div className="lg:col-span-5 lg:border-r border-[var(--border)] lg:pr-6 space-y-4">
+            <div className="lg:col-span-5 lg:border-r border-[var(--border)] lg:pr-6 space-y-3.5 sm:space-y-4 min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--success)]">
                     <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
                     <span>SYSTEM HEALTH</span>
                   </div>
-                  <div className="text-lg font-bold mt-0.5">全球运行态势</div>
+                  <div className="text-base sm:text-lg font-bold mt-0.5">全球运行态势</div>
                 </div>
-                <span className="text-xs text-[var(--muted-foreground)] tabular-nums">
+                <span className="text-xs text-[var(--muted-foreground)] tabular-nums shrink-0">
                   分布 {regionCount} 个区域
                 </span>
               </div>
 
-              <div className="flex items-center gap-5">
+              <div className="flex items-center gap-3.5 sm:gap-5">
                 <DonutRing percent={onlinePct} label="在线率" />
-                <div className="grid grid-cols-3 gap-4 flex-1 text-center sm:text-left tabular-nums">
+                <div className="grid grid-cols-3 gap-2 sm:gap-4 flex-1 text-center sm:text-left tabular-nums min-w-0">
                   <div>
-                    <div className="text-xs text-[var(--muted-foreground)]">服务器</div>
-                    <div className="text-2xl font-bold mt-0.5">{total}</div>
+                    <div className="text-[11px] sm:text-xs text-[var(--muted-foreground)]">服务器</div>
+                    <div className="text-xl sm:text-2xl font-bold mt-0.5">{total}</div>
                   </div>
                   <div>
-                    <div className="text-xs text-[var(--muted-foreground)]">在线</div>
-                    <div className="text-2xl font-bold mt-0.5 text-[var(--success)]">{online}</div>
+                    <div className="text-[11px] sm:text-xs text-[var(--muted-foreground)]">在线</div>
+                    <div className="text-xl sm:text-2xl font-bold mt-0.5 text-[var(--success)]">
+                      {online}
+                    </div>
                   </div>
                   <div>
-                    <div className="text-xs text-[var(--muted-foreground)]">离线</div>
-                    <div className="text-2xl font-bold mt-0.5 text-[var(--error)]">
+                    <div className="text-[11px] sm:text-xs text-[var(--muted-foreground)]">离线</div>
+                    <div className="text-xl sm:text-2xl font-bold mt-0.5 text-[var(--error)]">
                       {total - online}
                     </div>
                   </div>
@@ -349,25 +356,29 @@ export function CfEdgePreviewPage() {
             </div>
 
             {/* Right: LIVE TRAFFIC + Gradient-Filled Dual Curve SVG */}
-            <div className="lg:col-span-7 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+            <div className="lg:col-span-7 space-y-3 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
+                <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--primary)]">
                     <span className="w-2 h-2 rounded-full bg-[var(--primary)]" />
                     <span>LIVE TRAFFIC</span>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-baseline gap-4 tabular-nums">
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 tabular-nums">
                     <div>
-                      <span className="text-2xl font-bold">{formatBytes(displayOutBytes)}</span>
+                      <span className="text-xl sm:text-2xl font-bold">
+                        {formatBytes(displayOutBytes)}
+                      </span>
                       <span className="text-xs text-[var(--success)] ml-1 font-medium">上传</span>
                     </div>
                     <div>
-                      <span className="text-2xl font-bold">{formatBytes(displayInBytes)}</span>
+                      <span className="text-xl sm:text-2xl font-bold">
+                        {formatBytes(displayInBytes)}
+                      </span>
                       <span className="text-xs text-[var(--primary)] ml-1 font-medium">下载</span>
                     </div>
                   </div>
                 </div>
-                <div className="text-right tabular-nums">
+                <div className="text-left sm:text-right tabular-nums shrink-0">
                   <div className="text-[11px] text-[var(--muted-foreground)]">当前速率（聚合）</div>
                   <div className="text-xs font-semibold mt-0.5">
                     <span className="text-[var(--success)]">↑ {formatSpeed(totalSpeedUp)}</span>
@@ -433,7 +444,7 @@ export function CfEdgePreviewPage() {
           </div>
 
           {/* Dedicated Filter & Sort Bar below Hero Card (1:1 Prototype L1820-1843) */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
             <div className="flex items-baseline gap-2">
               <span className="text-sm font-bold">全部服务器</span>
               <span className="text-xs text-[var(--muted-foreground)] tabular-nums">{total} 台</span>
@@ -451,7 +462,7 @@ export function CfEdgePreviewPage() {
                 value={sortBy}
                 onValueChange={(v) => setSortBy(v as typeof sortBy)}
                 ariaLabel="服务器排序方式"
-                className="w-40"
+                className="flex-1 sm:flex-none sm:w-40 min-w-[130px]"
                 options={[
                   { value: 'default', label: '默认排序' },
                   { value: 'online', label: '在线优先' },
@@ -460,7 +471,7 @@ export function CfEdgePreviewPage() {
                   { value: 'traffic', label: '流量使用率从高到低' },
                 ]}
               />
-              <div className="inline-flex items-center rounded-lg bg-muted p-0.5 border border-border/60">
+              <div className="inline-flex items-center rounded-lg bg-muted p-0.5 border border-border/60 shrink-0">
                 <button
                   type="button"
                   onClick={() => setLayout('grid')}
@@ -505,22 +516,31 @@ export function CfEdgePreviewPage() {
                   <div
                     key={s.uuid}
                     onClick={() => setDetailServer(s)}
-                    className={`cf-card-hover cursor-pointer p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3 transition ${
+                    className={`cf-card-hover cursor-pointer p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 transition ${
                       s.online ? '' : 'opacity-75'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-[160px]">
-                      <span className="px-1.5 py-0.5 rounded pill-primary font-mono font-semibold text-[11px]">
-                        {regionCode}
-                      </span>
-                      <div>
-                        <div className="font-semibold text-sm">{s.name}</div>
-                        <div className="text-[11px] text-[var(--muted-foreground)]">
-                          {s.os || 'Linux'} · {formatUptime(s.uptime_sec)}
+                    <div className="flex items-center justify-between gap-2.5 min-w-0 sm:min-w-[160px]">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded pill-primary font-mono font-semibold text-[11px] shrink-0">
+                          {regionCode}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm truncate">{s.name}</div>
+                          <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                            {s.os || 'Linux'} · {formatUptime(s.uptime_sec)}
+                          </div>
                         </div>
                       </div>
+                      <span
+                        className={`sm:hidden px-2 py-0.5 rounded-full shrink-0 ${
+                          s.online ? 'pill-success' : 'pill-error'
+                        }`}
+                      >
+                        {s.online ? '● 在线' : '● 离线'}
+                      </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 tabular-nums">
                       <span>
                         CPU <strong>{(s.cpu_pct ?? 0).toFixed(1)}%</strong>
                       </span>
@@ -538,7 +558,7 @@ export function CfEdgePreviewPage() {
                         {formatBytes(used)} / {limit > 0 ? `${formatBytes(limit)} (${pct}%)` : '不限'}
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded-full ${
+                        className={`hidden sm:inline-block px-2 py-0.5 rounded-full ${
                           s.online ? 'pill-success' : 'pill-error'
                         }`}
                       >
@@ -564,7 +584,7 @@ export function CfEdgePreviewPage() {
               })}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5 text-xs">
               {visibleServers.map((s) => {
                 const cpu = s.cpu_pct ?? 0;
                 const mem = s.mem_pct ?? 0;
@@ -615,7 +635,7 @@ export function CfEdgePreviewPage() {
                   <div
                     key={s.uuid}
                     onClick={() => setDetailServer(s)}
-                    className={`cf-card-hover cursor-pointer p-5 rounded-2xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-4 transition ${
+                    className={`cf-card-hover cursor-pointer p-4 sm:p-5 rounded-2xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between gap-4 transition min-w-0 ${
                       s.online ? '' : 'opacity-75'
                     }`}
                   >
@@ -648,30 +668,32 @@ export function CfEdgePreviewPage() {
                       </div>
 
                       {/* 2. Borderless 2-Col Hero Speed Block */}
-                      <div className="grid grid-cols-2 gap-4 pt-1">
-                        <div>
+                      <div className="grid grid-cols-2 gap-3 sm:gap-4 pt-1">
+                        <div className="min-w-0">
                           <div className="text-[11px] font-medium text-[var(--primary)]">↑ 上传</div>
                           <div className="mt-1 flex items-baseline gap-1 tabular-nums">
-                            <span className="text-2xl font-bold tracking-tight">{upParts.val}</span>
-                            <span className="text-[11px] text-[var(--muted-foreground)]">
+                            <span className="text-xl sm:text-2xl font-bold tracking-tight truncate">
+                              {upParts.val}
+                            </span>
+                            <span className="text-[11px] text-[var(--muted-foreground)] shrink-0">
                               {upParts.unit}
                             </span>
                           </div>
-                          <div className="text-[11px] text-[var(--muted-foreground)] mt-1 tabular-nums">
+                          <div className="text-[11px] text-[var(--muted-foreground)] mt-1 tabular-nums truncate">
                             累计 {formatBytes(s.net_out_total ?? 0)}
                           </div>
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <div className="text-[11px] font-medium text-[var(--success)]">↓ 下载</div>
                           <div className="mt-1 flex items-baseline gap-1 tabular-nums">
-                            <span className="text-2xl font-bold tracking-tight">
+                            <span className="text-xl sm:text-2xl font-bold tracking-tight truncate">
                               {downParts.val}
                             </span>
-                            <span className="text-[11px] text-[var(--muted-foreground)]">
+                            <span className="text-[11px] text-[var(--muted-foreground)] shrink-0">
                               {downParts.unit}
                             </span>
                           </div>
-                          <div className="text-[11px] text-[var(--muted-foreground)] mt-1 tabular-nums">
+                          <div className="text-[11px] text-[var(--muted-foreground)] mt-1 tabular-nums truncate">
                             累计 {formatBytes(s.net_in_total ?? 0)}
                           </div>
                         </div>
@@ -893,7 +915,7 @@ export function CfEdgePreviewPage() {
                       {/* ONLY rendered in Admin Probe Mode (`/<probe_admin_uuid>`); NEVER rendered on `/` */}
                       {mode === 'admin' && (
                         <div
-                          className="pt-2.5 border-t border-dashed border-border flex items-center justify-between gap-2"
+                          className="pt-2.5 border-t border-dashed border-border flex flex-wrap items-center justify-between gap-2"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <Pill variant={s.ssh_whitelist_enabled ? 'primary' : 'muted'}>

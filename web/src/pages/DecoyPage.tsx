@@ -197,6 +197,32 @@ export function DecoyPage() {
     setDecoyOpen(true);
   };
 
+  const handleToggleDecoyEnabled = (d: DecoySiteItem, nextEnabled: boolean) => {
+    setErrorState(null);
+    setNotice(null);
+    upsertDecoyMutation.mutate(
+      {
+        id: d.id,
+        node_uuid: d.node_uuid,
+        domain: d.domain,
+        cert_id: d.cert_id ?? null,
+        clear_cert: !d.cert_id,
+        cf_credential_id: d.cf_credential_id ?? null,
+        disable_cf_auto: !d.cf_credential_id,
+        sync_dns: false,
+        template: d.template,
+        enable_http80: d.enable_http80,
+        max_conns: Math.max(16, d.max_conns),
+        enabled: nextEnabled,
+      },
+      {
+        onSuccess: () =>
+          setNotice(`伪装站「${d.domain}」已${nextEnabled ? '启用' : '停用'}`),
+        onError: (err) => setErrorState(err),
+      },
+    );
+  };
+
   const handleSaveDecoy = async () => {
     setErrorState(null);
     setNotice(null);
@@ -320,11 +346,11 @@ export function DecoyPage() {
       {/* TAB 1: Decoy Sites */}
       {tab === 'sites' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4 text-xs">
             <Card>
-              <CardContent className="p-4">
+              <CardContent className="p-3.5 sm:p-4">
                 <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                  <Shield className="h-3.5 w-3.5 text-muted-foreground" />
+                  <Shield className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   <span>防慢连接快断基线</span>
                 </div>
                 <div className="mt-1.5 text-muted-foreground leading-relaxed">
@@ -333,20 +359,20 @@ export function DecoyPage() {
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="p-4">
+              <CardContent className="p-3.5 sm:p-4">
                 <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                  <Lock className="h-3.5 w-3.5 text-muted-foreground" />
+                  <Lock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   <span>证书自动内存热切换</span>
                 </div>
                 <div className="mt-1.5 text-muted-foreground leading-relaxed">
-                  直读 <code className="font-mono">/opt/lite-plus-agent/certs/</code>，Root 通配符续期推送后零重启无缝切换，全程非 root
+                  直读 <code className="font-mono break-all">/opt/lite-plus-agent/certs/</code>，Root 通配符续期推送后零重启无缝切换，全程非 root
                 </div>
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="p-4">
+              <CardContent className="p-3.5 sm:p-4">
                 <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                  <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                  <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   <span>CF DNS 凭证集中复用</span>
                 </div>
                 <div className="mt-1.5 text-muted-foreground leading-relaxed">
@@ -364,101 +390,231 @@ export function DecoyPage() {
               description="配置节点级内置伪装站后，可在入站 REALITY/TLS 面板一键引用 127.0.0.1:8443 或 :8080"
             />
           ) : (
-            <Card className="overflow-hidden">
-              <Table className="min-w-[760px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="px-4">所属节点</TableHead>
-                    <TableHead className="px-4">绑定域名 &amp; CF DNS</TableHead>
-                    <TableHead className="px-4">监听地址（供入站回落）</TableHead>
-                    <TableHead className="px-4">关联证书 &amp; 模板</TableHead>
-                    <TableHead className="px-4">防慢连接 / :80 跳转</TableHead>
-                    <TableHead className="px-4">运行状态</TableHead>
-                    <TableHead className="px-4 text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {decoys.map((d) => {
-                    const boundCert = d.cert_id ? certMap.get(d.cert_id) : undefined;
-                    const matchedRoot =
-                      boundCert ??
-                      rootCerts.find((rc) => {
-                        const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
-                        return d.domain.toLowerCase().endsWith(suffix);
-                      });
-                    const certLabel = matchedRoot?.domain || '自动通配符';
-                    const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
+            <>
+              {/* Desktop Table */}
+              <Card className="hidden md:block overflow-hidden">
+                <Table className="min-w-[760px]">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="px-4">所属节点</TableHead>
+                      <TableHead className="px-4">绑定域名 &amp; CF DNS</TableHead>
+                      <TableHead className="px-4">监听地址（供入站回落）</TableHead>
+                      <TableHead className="px-4">关联证书 &amp; 模板</TableHead>
+                      <TableHead className="px-4">防慢连接 / :80 跳转</TableHead>
+                      <TableHead className="px-4">运行状态</TableHead>
+                      <TableHead className="px-4 text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {decoys.map((d) => {
+                      const boundCert = d.cert_id ? certMap.get(d.cert_id) : undefined;
+                      const matchedRoot =
+                        boundCert ??
+                        rootCerts.find((rc) => {
+                          const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
+                          return d.domain.toLowerCase().endsWith(suffix);
+                        });
+                      const certLabel = matchedRoot?.domain || '自动通配符';
+                      const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
 
-                    return (
-                      <TableRow key={d.id}>
-                        <TableCell className="px-4 font-medium whitespace-nowrap">
-                          {d.node_name || serverNameMap.get(d.node_uuid) || d.node_uuid}
-                        </TableCell>
-                        <TableCell className="px-4 font-mono whitespace-nowrap">
-                          {d.domain}
-                          {d.cf_credential_id && (
-                            <Pill variant="success" className="ml-1.5 font-sans">
-                              A/AAAA
+                      return (
+                        <TableRow key={d.id}>
+                          <TableCell className="px-4 font-medium whitespace-nowrap">
+                            {d.node_name || serverNameMap.get(d.node_uuid) || d.node_uuid}
+                          </TableCell>
+                          <TableCell className="px-4 font-mono whitespace-nowrap">
+                            {d.domain}
+                            {d.cf_credential_id && (
+                              <Pill variant="success" className="ml-1.5 font-sans">
+                                A/AAAA
+                              </Pill>
+                            )}
+                          </TableCell>
+                          <TableCell className="px-4 font-mono whitespace-nowrap text-muted-foreground">
+                            127.0.0.1:8443 (HTTPS) · :8080 (HTTP)
+                          </TableCell>
+                          <TableCell className="px-4 whitespace-nowrap">
+                            <span className="font-mono text-[11px]">{certLabel}</span> · {tplLabel}
+                          </TableCell>
+                          <TableCell className="px-4 whitespace-nowrap">
+                            <Pill variant="primary">
+                              禁KA · 3s/5s · {d.enable_http80 ? ':80跳转' : `${d.max_conns}并发`}
                             </Pill>
-                          )}
-                        </TableCell>
-                        <TableCell className="px-4 font-mono whitespace-nowrap text-muted-foreground">
-                          127.0.0.1:8443 (HTTPS) · :8080 (HTTP)
-                        </TableCell>
-                        <TableCell className="px-4 whitespace-nowrap">
-                          <span className="font-mono text-[11px]">{certLabel}</span> · {tplLabel}
-                        </TableCell>
-                        <TableCell className="px-4 whitespace-nowrap">
-                          <Pill variant="primary">
-                            禁KA · 3s/5s · {d.enable_http80 ? ':80跳转' : `${d.max_conns}并发`}
-                          </Pill>
-                        </TableCell>
-                        <TableCell className="px-4 whitespace-nowrap">
+                          </TableCell>
+                          <TableCell className="px-4 whitespace-nowrap">
+                            <Pill variant={d.enabled ? 'success' : 'muted'}>
+                              {d.enabled ? '运行中' : '已停用'}
+                            </Pill>
+                          </TableCell>
+                          <TableCell className="px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => openEditDecoy(d)}
+                                title="编辑伪装站"
+                                aria-label={`编辑伪装站 ${d.domain}`}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                onClick={() => {
+                                  void confirmAction({
+                                    title: '删除伪装站',
+                                    description: `确认删除伪装站「${d.domain}」？`,
+                                    confirmText: '删除',
+                                  }).then((ok) => {
+                                    if (!ok) return;
+                                    deleteDecoyMutation.mutate(d.id, {
+                                      onSuccess: () => setNotice(`伪装站「${d.domain}」已删除`),
+                                      onError: (err) => setErrorState(err),
+                                    });
+                                  });
+                                }}
+                                title="删除伪装站"
+                                aria-label={`删除伪装站 ${d.domain}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Card>
+
+              {/* Mobile Card List */}
+              <div className="md:hidden space-y-2.5">
+                {decoys.map((d) => {
+                  const boundCert = d.cert_id ? certMap.get(d.cert_id) : undefined;
+                  const matchedRoot =
+                    boundCert ??
+                    rootCerts.find((rc) => {
+                      const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
+                      return d.domain.toLowerCase().endsWith(suffix);
+                    });
+                  const certLabel = matchedRoot?.domain || '自动通配符';
+                  const certStatus = matchedRoot?.status;
+                  const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
+                  const nodeLabel = d.node_name || serverNameMap.get(d.node_uuid) || d.node_uuid;
+
+                  return (
+                    <Card key={d.id} className="p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-semibold text-sm text-foreground break-all">
+                              {d.domain}
+                            </span>
+                            {d.cf_credential_id && (
+                              <Pill variant="success" className="font-sans">
+                                A/AAAA
+                              </Pill>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground truncate">
+                            节点：{nodeLabel}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
                           <Pill variant={d.enabled ? 'success' : 'muted'}>
                             {d.enabled ? '运行中' : '已停用'}
                           </Pill>
-                        </TableCell>
-                        <TableCell className="px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => openEditDecoy(d)}
-                              title="编辑伪装站"
-                              aria-label={`编辑伪装站 ${d.domain}`}
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                              onClick={() => {
-                                void confirmAction({
-                                  title: '删除伪装站',
-                                  description: `确认删除伪装站「${d.domain}」？`,
-                                  confirmText: '删除',
-                                }).then((ok) => {
-                                  if (!ok) return;
-                                  deleteDecoyMutation.mutate(d.id, {
-                                    onSuccess: () => setNotice(`伪装站「${d.domain}」已删除`),
-                                    onError: (err) => setErrorState(err),
-                                  });
-                                });
-                              }}
-                              title="删除伪装站"
-                              aria-label={`删除伪装站 ${d.domain}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                          <Switch
+                            checked={d.enabled}
+                            disabled={upsertDecoyMutation.isPending}
+                            onChange={(next) => handleToggleDecoyEnabled(d, next)}
+                            ariaLabel={`切换伪装站 ${d.domain} 启用状态`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">证书状态</span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-mono text-foreground truncate">{certLabel}</span>
+                            {certStatus && (
+                              <Pill
+                                variant={
+                                  certStatus === 'issued'
+                                    ? 'success'
+                                    : certStatus === 'failed'
+                                      ? 'error'
+                                      : 'warning'
+                                }
+                              >
+                                {certStatus === 'issued'
+                                  ? '有效'
+                                  : certStatus === 'failed'
+                                    ? '异常'
+                                    : '签发中'}
+                              </Pill>
+                            )}
                           </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </Card>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">模板 / 超时基线</span>
+                          <span className="text-foreground text-right">
+                            {tplLabel} · 禁KA 3s/5s
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">监听地址</span>
+                          <span className="font-mono text-muted-foreground">
+                            127.0.0.1:8443 · :8080
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+                        <Pill variant="primary">
+                          {d.enable_http80 ? ':80跳转' : `${d.max_conns}并发`}
+                        </Pill>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openEditDecoy(d)}
+                            aria-label={`编辑伪装站 ${d.domain}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>编辑</span>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                            onClick={() => {
+                              void confirmAction({
+                                title: '删除伪装站',
+                                description: `确认删除伪装站「${d.domain}」？`,
+                                confirmText: '删除',
+                              }).then((ok) => {
+                                if (!ok) return;
+                                deleteDecoyMutation.mutate(d.id, {
+                                  onSuccess: () => setNotice(`伪装站「${d.domain}」已删除`),
+                                  onError: (err) => setErrorState(err),
+                                });
+                              });
+                            }}
+                            aria-label={`删除伪装站 ${d.domain}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>删除</span>
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
       )}
@@ -468,18 +624,18 @@ export function DecoyPage() {
         <div className="space-y-4">
           {/* Root Wildcard Certs Card */}
           <Card className="overflow-hidden">
-            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
-              <div>
+            <div className="px-3.5 sm:px-4 py-3 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
                 <div className="font-semibold text-foreground">
                   面板 Root 通配符证书（主力推荐 · CF DNS-01 自动签发与扇出续期）
                 </div>
-                <div className="text-[11px] text-muted-foreground mt-0.5">
+                <div className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
                   私钥 AES-256-GCM 存主控库，下发至节点{' '}
-                  <code className="font-mono">/opt/lite-plus-agent/certs/</code>
+                  <code className="font-mono break-all">/opt/lite-plus-agent/certs/</code>
                   ；到期前 30 天每 15 分钟自动续期并重推
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {certActionFeedback && (
                   <span className="text-[11px] text-[var(--success)] font-medium">
                     {certActionFeedback}
@@ -501,18 +657,124 @@ export function DecoyPage() {
             {rootCerts.length === 0 ? (
               <div className="p-6 text-center text-muted-foreground">暂无 Root 通配符证书</div>
             ) : (
-              <Table className="min-w-[700px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="px-4">通配符域名 (SAN)</TableHead>
-                    <TableHead className="px-3">签发方式 &amp; CF 凭证</TableHead>
-                    <TableHead className="px-3">签发者 / 指纹</TableHead>
-                    <TableHead className="px-3">到期剩余</TableHead>
-                    <TableHead className="px-3">已分发节点</TableHead>
-                    <TableHead className="px-4 text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <>
+                <div className="hidden md:block">
+                  <Table className="min-w-[700px]">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="px-4">通配符域名 (SAN)</TableHead>
+                        <TableHead className="px-3">签发方式 &amp; CF 凭证</TableHead>
+                        <TableHead className="px-3">签发者 / 指纹</TableHead>
+                        <TableHead className="px-3">到期剩余</TableHead>
+                        <TableHead className="px-3">已分发节点</TableHead>
+                        <TableHead className="px-4 text-right">操作</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {rootCerts.map((c) => {
+                        const daysLeft = calcDaysLeft(c.expires_at);
+                        const cfName =
+                          (c.cf_credential_id && cfCredMap.get(c.cf_credential_id)?.name) ||
+                          cfCreds.find((cr) =>
+                            c.domain.toLowerCase().endsWith(cr.root_domain.toLowerCase()),
+                          )?.name ||
+                          '默认 CF 凭证';
+                        const distributedNodes = nodeCerts.filter(
+                          (nc) => nc.root_cert_id === c.id,
+                        ).length;
+
+                        return (
+                          <TableRow key={c.id}>
+                            <TableCell className="px-4 font-mono font-semibold whitespace-nowrap">
+                              {c.domain}
+                              <Pill variant="success" className="ml-1.5 font-sans text-[10px]">
+                                自动续期
+                              </Pill>
+                            </TableCell>
+                            <TableCell className="px-3 whitespace-nowrap">
+                              CF DNS-01 · <span className="text-muted-foreground">{cfName}</span>
+                            </TableCell>
+                            <TableCell className="px-3 whitespace-nowrap">
+                              {c.issuer || 'Let’s Encrypt'}
+                              <span className="font-mono text-[10px] text-muted-foreground ml-1.5">
+                                {c.fingerprint_sha256 ? c.fingerprint_sha256.slice(0, 12) : '--'}
+                              </span>
+                            </TableCell>
+                            <TableCell className="px-3 tabular-nums whitespace-nowrap">
+                              {daysLeft !== null ? (
+                                <Pill
+                                  variant={
+                                    daysLeft <= 14 ? 'error' : daysLeft <= 30 ? 'warning' : 'success'
+                                  }
+                                >
+                                  剩 {daysLeft} 天
+                                </Pill>
+                              ) : (
+                                <Pill variant={c.status === 'issued' ? 'success' : 'warning'}>
+                                  {c.status}
+                                </Pill>
+                              )}
+                            </TableCell>
+                            <TableCell className="px-3 tabular-nums whitespace-nowrap">
+                              {distributedNodes} 台节点
+                            </TableCell>
+                            <TableCell className="px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() => {
+                                    const rootSuffix = c.domain.replace(/^\*\./, '');
+                                    setBindCertTarget(c);
+                                    setBindNodeUuid(servers[0]?.uuid ?? '');
+                                    setBindShareDomain(`node1.${rootSuffix}`);
+                                  }}
+                                >
+                                  <Link2 className="h-3 w-3" />
+                                  <span>绑定节点</span>
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={renewCertMutation.isPending}
+                                  onClick={() =>
+                                    renewCertMutation.mutate(c.id, {
+                                      onSuccess: () =>
+                                        setCertActionFeedback(
+                                          `✓ 已通过 proxy.cert.apply 校验 ${c.domain} 并同步至全部绑定节点`,
+                                        ),
+                                      onError: (err) => setErrorState(err),
+                                    })
+                                  }
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  <span>续期并扇出</span>
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                  onClick={() =>
+                                    deleteCertMutation.mutate(c.id, {
+                                      onSuccess: () => setNotice(`证书「${c.domain}」已删除`),
+                                      onError: (err) => setErrorState(err),
+                                    })
+                                  }
+                                  title="删除证书"
+                                  aria-label={`删除证书 ${c.domain}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                <div className="md:hidden space-y-2.5 p-3 bg-muted/20">
                   {rootCerts.map((c) => {
                     const daysLeft = calcDaysLeft(c.expires_at);
                     const cfName =
@@ -526,105 +788,124 @@ export function DecoyPage() {
                     ).length;
 
                     return (
-                      <TableRow key={c.id}>
-                        <TableCell className="px-4 font-mono font-semibold whitespace-nowrap">
-                          {c.domain}
-                          <Pill variant="success" className="ml-1.5 font-sans text-[10px]">
-                            自动续期
-                          </Pill>
-                        </TableCell>
-                        <TableCell className="px-3 whitespace-nowrap">
-                          CF DNS-01 · <span className="text-muted-foreground">{cfName}</span>
-                        </TableCell>
-                        <TableCell className="px-3 whitespace-nowrap">
-                          {c.issuer || 'Let’s Encrypt'}
-                          <span className="font-mono text-[10px] text-muted-foreground ml-1.5">
-                            {c.fingerprint_sha256 ? c.fingerprint_sha256.slice(0, 12) : '--'}
-                          </span>
-                        </TableCell>
-                        <TableCell className="px-3 tabular-nums whitespace-nowrap">
-                          {daysLeft !== null ? (
-                            <Pill
-                              variant={
-                                daysLeft <= 14 ? 'error' : daysLeft <= 30 ? 'warning' : 'success'
-                              }
-                            >
-                              剩 {daysLeft} 天
-                            </Pill>
-                          ) : (
-                            <Pill variant={c.status === 'issued' ? 'success' : 'warning'}>
-                              {c.status}
-                            </Pill>
-                          )}
-                        </TableCell>
-                        <TableCell className="px-3 tabular-nums whitespace-nowrap">
-                          {distributedNodes} 台节点
-                        </TableCell>
-                        <TableCell className="px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              onClick={() => {
-                                const rootSuffix = c.domain.replace(/^\*\./, '');
-                                setBindCertTarget(c);
-                                setBindNodeUuid(servers[0]?.uuid ?? '');
-                                setBindShareDomain(`node1.${rootSuffix}`);
-                              }}
-                            >
-                              <Link2 className="h-3 w-3" />
-                              <span>绑定节点</span>
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={renewCertMutation.isPending}
-                              onClick={() =>
-                                renewCertMutation.mutate(c.id, {
-                                  onSuccess: () =>
-                                    setCertActionFeedback(
-                                      `✓ 已通过 proxy.cert.apply 校验 ${c.domain} 并同步至全部绑定节点`,
-                                    ),
-                                  onError: (err) => setErrorState(err),
-                                })
-                              }
-                            >
-                              <RefreshCw className="h-3 w-3" />
-                              <span>续期并扇出</span>
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                              onClick={() =>
-                                deleteCertMutation.mutate(c.id, {
-                                  onSuccess: () => setNotice(`证书「${c.domain}」已删除`),
-                                  onError: (err) => setErrorState(err),
-                                })
-                              }
-                              title="删除证书"
-                              aria-label={`删除证书 ${c.domain}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                      <div
+                        key={c.id}
+                        className="rounded-xl border border-border bg-card p-3.5 shadow-sm space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-1">
+                            <div className="font-mono font-semibold text-sm text-foreground break-all">
+                              {c.domain}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Pill variant="primary">[root]</Pill>
+                              <Pill variant="success">自动续期</Pill>
+                            </div>
                           </div>
-                        </TableCell>
-                      </TableRow>
+                          <div className="shrink-0 tabular-nums">
+                            {daysLeft !== null ? (
+                              <Pill
+                                variant={
+                                  daysLeft <= 14 ? 'error' : daysLeft <= 30 ? 'warning' : 'success'
+                                }
+                              >
+                                剩 {daysLeft} 天
+                              </Pill>
+                            ) : (
+                              <Pill variant={c.status === 'issued' ? 'success' : 'warning'}>
+                                {c.status}
+                              </Pill>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground shrink-0">签发方式</span>
+                            <span className="text-foreground truncate">
+                              CF DNS-01 · {cfName}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground shrink-0">签发者 / 指纹</span>
+                            <span className="text-foreground truncate">
+                              {c.issuer || 'Let’s Encrypt'}{' '}
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {c.fingerprint_sha256 ? c.fingerprint_sha256.slice(0, 12) : '--'}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground shrink-0">已分发 / 引用</span>
+                            <span className="tabular-nums font-medium text-foreground">
+                              {distributedNodes} 台节点
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-border/60">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              const rootSuffix = c.domain.replace(/^\*\./, '');
+                              setBindCertTarget(c);
+                              setBindNodeUuid(servers[0]?.uuid ?? '');
+                              setBindShareDomain(`node1.${rootSuffix}`);
+                            }}
+                          >
+                            <Link2 className="h-3.5 w-3.5" />
+                            <span>绑定节点</span>
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={renewCertMutation.isPending}
+                            onClick={() =>
+                              renewCertMutation.mutate(c.id, {
+                                onSuccess: () =>
+                                  setCertActionFeedback(
+                                    `✓ 已通过 proxy.cert.apply 校验 ${c.domain} 并同步至全部绑定节点`,
+                                  ),
+                                onError: (err) => setErrorState(err),
+                              })
+                            }
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            <span>续期并扇出</span>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                            onClick={() =>
+                              deleteCertMutation.mutate(c.id, {
+                                onSuccess: () => setNotice(`证书「${c.domain}」已删除`),
+                                onError: (err) => setErrorState(err),
+                              })
+                            }
+                            title="删除证书"
+                            aria-label={`删除证书 ${c.domain}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
                     );
                   })}
-                </TableBody>
-              </Table>
+                </div>
+              </>
             )}
           </Card>
 
           {/* Node Certs Card */}
           <Card className="overflow-hidden">
-            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
-              <div>
+            <div className="px-3.5 sm:px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
                 <div className="font-semibold text-foreground">
                   节点级证书绑定（供入站 TLS 与伪装站引用 · 引用中禁止删除）
                 </div>
-                <div className="text-[11px] text-muted-foreground mt-0.5">
+                <div className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
                   支持 <code className="font-mono">root</code>（单级子域下发）、
                   <code className="font-mono">file</code>（本地文件每分钟指纹热载）与可选{' '}
                   <code className="font-mono">acme</code>（私钥永不离节点）
@@ -634,18 +915,86 @@ export function DecoyPage() {
             {nodeCerts.length === 0 ? (
               <div className="p-6 text-center text-muted-foreground">暂无节点级证书绑定</div>
             ) : (
-              <Table className="min-w-[720px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="px-4">所属节点</TableHead>
-                    <TableHead className="px-3">绑定域名 / 本地路径</TableHead>
-                    <TableHead className="px-3">模式</TableHead>
-                    <TableHead className="px-3">到期时间</TableHead>
-                    <TableHead className="px-3">引用关系</TableHead>
-                    <TableHead className="px-4 text-right">保护状态</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <>
+                <div className="hidden md:block">
+                  <Table className="min-w-[720px]">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="px-4">所属节点</TableHead>
+                        <TableHead className="px-3">绑定域名 / 本地路径</TableHead>
+                        <TableHead className="px-3">模式</TableHead>
+                        <TableHead className="px-3">到期时间</TableHead>
+                        <TableHead className="px-3">引用关系</TableHead>
+                        <TableHead className="px-4 text-right">保护状态</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {nodeCerts.map((c) => {
+                        const daysLeft = calcDaysLeft(c.expires_at);
+                        const refInbounds = inbounds.filter((i) => i.cert_id === c.id);
+                        const refDecoys = decoys.filter((d) => d.cert_id === c.id);
+                        const refNames = [
+                          ...refInbounds.map((i) => `入站:${i.name}`),
+                          ...refDecoys.map((d) => `伪装:${d.domain}`),
+                        ];
+                        const locked = refNames.length > 0;
+
+                        return (
+                          <TableRow key={c.id}>
+                            <TableCell className="px-4 font-medium whitespace-nowrap">
+                              {c.node_name || (c.node_uuid ? serverNameMap.get(c.node_uuid) : '--')}
+                            </TableCell>
+                            <TableCell className="px-3 font-mono whitespace-nowrap">
+                              {c.mode === 'file' ? c.cert_path : c.share_domain || c.domain}
+                            </TableCell>
+                            <TableCell className="px-3 whitespace-nowrap">
+                              <Pill variant={c.mode === 'root' ? 'primary' : 'muted'}>
+                                {c.mode === 'root'
+                                  ? 'root 统签下发'
+                                  : c.mode === 'file'
+                                    ? 'file 本地热载'
+                                    : 'acme 单节点'}
+                              </Pill>
+                            </TableCell>
+                            <TableCell className="px-3 tabular-nums whitespace-nowrap">
+                              {formatDateShort(c.expires_at)}
+                              {daysLeft !== null ? ` (${daysLeft}天)` : ''}
+                            </TableCell>
+                            <TableCell className="px-3 whitespace-nowrap text-muted-foreground">
+                              {locked ? refNames.join(' · ') : '未绑定入站'}
+                            </TableCell>
+                            <TableCell className="px-4 text-right whitespace-nowrap">
+                              {locked ? (
+                                <Pill variant="warning">入站引用 · 禁删</Pill>
+                              ) : (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Pill variant="muted">可解绑删除</Pill>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                    onClick={() =>
+                                      deleteCertMutation.mutate(c.id, {
+                                        onSuccess: () => setNotice('节点证书已解绑删除'),
+                                        onError: (err) => setErrorState(err),
+                                      })
+                                    }
+                                    title="解绑并删除节点证书"
+                                    aria-label={`解绑并删除 ${c.share_domain || c.domain}`}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                <div className="md:hidden space-y-2.5 p-3 bg-muted/20">
                   {nodeCerts.map((c) => {
                     const daysLeft = calcDaysLeft(c.expires_at);
                     const refInbounds = inbounds.filter((i) => i.cert_id === c.id);
@@ -655,40 +1004,57 @@ export function DecoyPage() {
                       ...refDecoys.map((d) => `伪装:${d.domain}`),
                     ];
                     const locked = refNames.length > 0;
+                    const nodeLabel =
+                      c.node_name || (c.node_uuid ? serverNameMap.get(c.node_uuid) : '--');
+                    const displayTarget =
+                      c.mode === 'file' ? c.cert_path : c.share_domain || c.domain;
 
                     return (
-                      <TableRow key={c.id}>
-                        <TableCell className="px-4 font-medium whitespace-nowrap">
-                          {c.node_name || (c.node_uuid ? serverNameMap.get(c.node_uuid) : '--')}
-                        </TableCell>
-                        <TableCell className="px-3 font-mono whitespace-nowrap">
-                          {c.mode === 'file' ? c.cert_path : c.share_domain || c.domain}
-                        </TableCell>
-                        <TableCell className="px-3 whitespace-nowrap">
-                          <Pill variant={c.mode === 'root' ? 'primary' : 'muted'}>
-                            {c.mode === 'root'
-                              ? 'root 统签下发'
-                              : c.mode === 'file'
-                                ? 'file 本地热载'
-                                : 'acme 单节点'}
+                      <div
+                        key={c.id}
+                        className="rounded-xl border border-border bg-card p-3.5 shadow-sm space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="font-mono font-semibold text-xs text-foreground break-all">
+                              {displayTarget}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              节点：{nodeLabel}
+                            </div>
+                          </div>
+                          <Pill variant={c.mode === 'root' ? 'primary' : 'muted'} className="shrink-0">
+                            [{c.mode}]
                           </Pill>
-                        </TableCell>
-                        <TableCell className="px-3 tabular-nums whitespace-nowrap">
-                          {formatDateShort(c.expires_at)}
-                          {daysLeft !== null ? ` (${daysLeft}天)` : ''}
-                        </TableCell>
-                        <TableCell className="px-3 whitespace-nowrap text-muted-foreground">
-                          {locked ? refNames.join(' · ') : '未绑定入站'}
-                        </TableCell>
-                        <TableCell className="px-4 text-right whitespace-nowrap">
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground shrink-0">到期 / 状态</span>
+                            <span className="tabular-nums text-foreground">
+                              {formatDateShort(c.expires_at)}
+                              {daysLeft !== null ? ` (剩 ${daysLeft} 天)` : ` · ${c.status}`}
+                            </span>
+                          </div>
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-muted-foreground shrink-0">
+                              引用计数 ({refNames.length})
+                            </span>
+                            <span className="text-foreground text-right break-all">
+                              {locked ? refNames.join(' · ') : '未绑定入站'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/60">
                           {locked ? (
                             <Pill variant="warning">入站引用 · 禁删</Pill>
                           ) : (
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <>
                               <Pill variant="muted">可解绑删除</Pill>
                               <Button
                                 variant="ghost"
-                                size="icon"
+                                size="sm"
                                 className="text-destructive hover:text-destructive hover:bg-destructive/10"
                                 onClick={() =>
                                   deleteCertMutation.mutate(c.id, {
@@ -696,19 +1062,19 @@ export function DecoyPage() {
                                     onError: (err) => setErrorState(err),
                                   })
                                 }
-                                title="解绑并删除节点证书"
                                 aria-label={`解绑并删除 ${c.share_domain || c.domain}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
+                                <span>解绑删除</span>
                               </Button>
-                            </div>
+                            </>
                           )}
-                        </TableCell>
-                      </TableRow>
+                        </div>
+                      </div>
                     );
                   })}
-                </TableBody>
-              </Table>
+                </div>
+              </>
             )}
           </Card>
         </div>
@@ -825,8 +1191,8 @@ export function DecoyPage() {
               className={NUMBER_INPUT_CLASS}
             />
           </div>
-          <div className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border">
-            <div>
+          <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border">
+            <div className="min-w-0">
               <div className="font-medium text-foreground">启用伪装站</div>
               <div className="text-[11px] text-muted-foreground">
                 关闭后停止该节点内置双回环伪装服务
@@ -838,8 +1204,8 @@ export function DecoyPage() {
               ariaLabel="启用伪装站"
             />
           </div>
-          <div className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border">
-            <div>
+          <div className="sm:col-span-2 flex items-center justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border">
+            <div className="min-w-0">
               <div className="font-medium text-foreground">开启公网 :80 → 301 HTTPS</div>
               <div className="text-[11px] text-muted-foreground">基于 CAP_NET_BIND_SERVICE</div>
             </div>
@@ -849,8 +1215,8 @@ export function DecoyPage() {
               ariaLabel="开启公网 80 跳转"
             />
           </div>
-          <label className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border cursor-pointer">
-            <div>
+          <label className="sm:col-span-2 flex items-center justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border cursor-pointer">
+            <div className="min-w-0">
               <div className="font-medium text-foreground">同步 CF A/AAAA 解析记录 (sync_dns)</div>
               <div className="text-[11px] text-muted-foreground">
                 由主控面板调用 Cloudflare DNS API 自动写入该节点的 A/AAAA 解析（Agent 永不接触 CF Token）

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   Check,
   Copy,
   Dices,
@@ -689,6 +691,13 @@ export function InboundsPage() {
     });
   };
 
+  const handleStepReorder = (idx: number, direction: -1 | 1) => {
+    const current = filtered[idx];
+    const target = filtered[idx + direction];
+    if (!current || !target) return;
+    handleDropReorder(current.id, target.id);
+  };
+
   const handleResync = async (inb: InboundItem) => {
     setErrorState(null);
     try {
@@ -1193,15 +1202,15 @@ export function InboundsPage() {
 
   return (
     <section className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold tracking-tight">入站管理 · 虚拟入站 · 防火墙联动</h2>
           <p className="text-xs text-muted-foreground mt-0.5">
             双内核（sing-box + Xray）· 同节点端口防撞车 · 按住行首手柄拖拽排序
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="relative w-52">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 text-xs w-full lg:w-auto">
+          <div className="relative w-full sm:w-52">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
             <Input
               value={search}
@@ -1210,27 +1219,29 @@ export function InboundsPage() {
               className="bg-card pl-8"
             />
           </div>
-          <AppSelect
-            value={nodeFilter}
-            onValueChange={setNodeFilter}
-            ariaLabel="按节点筛选入站"
-            className="w-36"
-            options={[
-              { value: 'all', label: '全部节点' },
-              ...servers.map((s) => ({ value: s.uuid, label: s.name })),
-            ]}
-          />
-          <AppSelect
-            value={protoFilter}
-            onValueChange={setProtoFilter}
-            ariaLabel="按协议筛选入站"
-            className="w-32"
-            options={[
-              { value: 'all', label: '全部协议' },
-              ...ALL_PROTOCOLS.map((p) => ({ value: p, label: PROTO_DISPLAY[p] })),
-            ]}
-          />
-          <Button onClick={openNew}>
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
+            <AppSelect
+              value={nodeFilter}
+              onValueChange={setNodeFilter}
+              ariaLabel="按节点筛选入站"
+              className="w-full sm:w-36"
+              options={[
+                { value: 'all', label: '全部节点' },
+                ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+              ]}
+            />
+            <AppSelect
+              value={protoFilter}
+              onValueChange={setProtoFilter}
+              ariaLabel="按协议筛选入站"
+              className="w-full sm:w-32"
+              options={[
+                { value: 'all', label: '全部协议' },
+                ...ALL_PROTOCOLS.map((p) => ({ value: p, label: PROTO_DISPLAY[p] })),
+              ]}
+            />
+          </div>
+          <Button onClick={openNew} className="w-full sm:w-auto">
             <Plus className="h-3.5 w-3.5" />
             新建入站
           </Button>
@@ -1247,27 +1258,27 @@ export function InboundsPage() {
       />
 
       {/* Compact Inbound KPI Bar (1:1 Prototype) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-        <Card className="p-3.5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 text-xs">
+        <Card className="p-3 sm:p-3.5">
           <div className="text-muted-foreground">物理入站 / 启用</div>
           <div className="mt-1 text-xl font-bold tabular-nums tracking-tight">
             {inbounds.length}{' '}
             <span className="text-xs font-normal text-[var(--success)]">/ {enabledCount} 启用</span>
           </div>
         </Card>
-        <Card className="p-3.5">
+        <Card className="p-3 sm:p-3.5">
           <div className="text-muted-foreground">虚拟入站总数</div>
           <div className="mt-1 text-xl font-bold tabular-nums tracking-tight text-foreground">
             {totalVirtual}
           </div>
         </Card>
-        <Card className="p-3.5">
+        <Card className="p-3 sm:p-3.5">
           <div className="text-muted-foreground">防火墙联动规则</div>
           <div className="mt-1 text-sm font-semibold text-[var(--success)] tabular-nums">
             {fwLinked}/{inbounds.length} 已同步 nftables ✓
           </div>
         </Card>
-        <Card className="p-3.5">
+        <Card className="p-3 sm:p-3.5">
           <div className="text-muted-foreground">内核分布</div>
           <div className="mt-1 text-sm font-semibold tabular-nums">
             sing-box {sbCount} · Xray {xrayCount}
@@ -1289,7 +1300,8 @@ export function InboundsPage() {
           }
         />
       ) : (
-        <Card className="overflow-hidden">
+        <>
+        <Card className="hidden md:block overflow-hidden">
           <Table className="min-w-[960px]">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
@@ -1543,6 +1555,252 @@ export function InboundsPage() {
             </TableBody>
           </Table>
         </Card>
+
+        {/* Mobile Inbound Card List */}
+        <div className="md:hidden space-y-2.5">
+          {filtered.map((inb, idx) => {
+            const secVariant =
+              inb.security === 'reality'
+                ? 'primary'
+                : inb.security === 'tls'
+                  ? 'success'
+                  : 'muted';
+            const secLabel =
+              inb.security === 'reality'
+                ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : ''}`
+                : inb.security === 'tls'
+                  ? inb.settings.fallback ||
+                    inb.settings.masquerade ||
+                    inb.settings.fallback_enabled
+                    ? 'TLS · 明文回落 :8080'
+                    : 'TLS'
+                  : 'NONE';
+            const supportsTcpLimit =
+              inb.protocol !== 'hysteria2' &&
+              inb.protocol !== 'tuic' &&
+              !(inb.protocol === 'shadowsocks' && inb.settings.ss_network === 'udp');
+            const syncStatus = inb.sync_status ?? 'pending';
+            const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' =
+              syncStatus === 'synced'
+                ? 'success'
+                : syncStatus === 'syncing'
+                  ? 'primary'
+                  : syncStatus === 'failed'
+                    ? 'error'
+                    : syncStatus === 'offline'
+                      ? 'muted'
+                      : 'warning';
+            const syncLabel =
+              syncStatus === 'synced'
+                ? '已生效'
+                : syncStatus === 'syncing'
+                  ? '执行中'
+                  : syncStatus === 'failed'
+                    ? '执行失败'
+                    : syncStatus === 'offline'
+                      ? '节点离线'
+                      : '待同步';
+            const bindAddr = `${inb.listen || '0.0.0.0'}:${inb.port}`;
+            const nodeName = inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid;
+
+            return (
+              <Card
+                key={inb.id}
+                className={`p-3.5 space-y-3 ${inb.enabled ? '' : 'opacity-65'}`}
+              >
+                {/* Card Header */}
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-sm text-foreground truncate">
+                        {inb.name}
+                      </span>
+                      <Pill variant={syncVariant} className="shrink-0">
+                        {syncLabel}
+                      </Pill>
+                    </div>
+                    {inb.virtual_inbounds.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {inb.virtual_inbounds.map((v) => (
+                          <Pill key={v.id} variant="primary" className="text-[10px]">
+                            #{v.id} {v.name}
+                          </Pill>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="shrink-0 pt-0.5">
+                    <Switch
+                      checked={inb.enabled}
+                      onChange={(next) =>
+                        toggleMutation.mutate(
+                          { id: inb.id, enabled: next },
+                          {
+                            onSuccess: (res) => {
+                              if (res.sync_status === 'synced') {
+                                setNotice(`入站「${inb.name}」已${next ? '启用' : '停用'}并在节点生效 ✓`);
+                              } else if (res.sync_status === 'failed') {
+                                setErrorState(new Error(`入站「${inb.name}」节点执行失败：${res.sync_detail || ''}`));
+                              }
+                            },
+                            onError: (err) => setErrorState(err),
+                          },
+                        )
+                      }
+                      ariaLabel={`切换入站 ${inb.name}`}
+                    />
+                  </div>
+                </div>
+
+                {syncStatus === 'failed' && inb.sync_detail && (
+                  <div className="text-[11px] text-[var(--error)] break-words rounded-md border border-[var(--error)]/30 bg-[color-mix(in_srgb,var(--error)_8%,var(--card))] px-2.5 py-1.5">
+                    {inb.sync_detail}
+                  </div>
+                )}
+
+                {/* Meta 2-col Grid */}
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2.5 border-t border-border text-[11px]">
+                  <div className="min-w-0">
+                    <div className="text-muted-foreground">节点</div>
+                    <div className="font-medium text-foreground truncate mt-0.5">{nodeName}</div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-muted-foreground">协议 / 内核</div>
+                    <div className="mt-0.5">
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/60 border border-border font-mono text-[11px]">
+                        <span className="font-medium text-foreground">
+                          {PROTO_DISPLAY[inb.protocol]}
+                        </span>
+                        <span className="text-muted-foreground">/</span>
+                        <span className="text-muted-foreground">{inb.core}</span>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-muted-foreground">绑定地址</div>
+                    <div className="font-mono tabular-nums text-foreground break-all mt-0.5">
+                      {bindAddr}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-muted-foreground">安全 / 回落</div>
+                    <div className="mt-0.5">
+                      <Pill variant={secVariant} className="max-w-full truncate">
+                        {secLabel}
+                      </Pill>
+                    </div>
+                  </div>
+                  <div className="col-span-2 min-w-0">
+                    <div className="text-muted-foreground">防火墙联动与并发限流</div>
+                    <div className="mt-1">
+                      {!inb.firewall_allow ? (
+                        <Pill variant="muted">
+                          未联动防火墙
+                          {supportsTcpLimit && inb.max_conns_per_ip > 0
+                            ? ` · TCP限${inb.max_conns_per_ip}`
+                            : ''}
+                        </Pill>
+                      ) : inb.firewall_allow_nodes.length > 0 ? (
+                        <Pill variant="warning">
+                          仅放行{inb.firewall_allow_nodes.length}中转
+                          {supportsTcpLimit
+                            ? inb.max_conns_per_ip > 0
+                              ? ` · TCP限${inb.max_conns_per_ip}`
+                              : ' · 不限流(0)'
+                            : ''}
+                        </Pill>
+                      ) : (
+                        <Pill variant="success">
+                          全公网放行
+                          {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
+                        </Pill>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Touch-Friendly Footer Action Bar */}
+                <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1">
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-8 w-8"
+                      disabled={idx === 0 || reorderMutation.isPending}
+                      onClick={() => handleStepReorder(idx, -1)}
+                      aria-label={`上移入站 ${inb.name}`}
+                      title="上移"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-8 w-8"
+                      disabled={idx === filtered.length - 1 || reorderMutation.isPending}
+                      onClick={() => handleStepReorder(idx, 1)}
+                      aria-label={`下移入站 ${inb.name}`}
+                      title="下移"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleSelfCheck(inb)}
+                    >
+                      <Activity className="h-3.5 w-3.5" />
+                      自检
+                    </Button>
+                    {(syncStatus === 'failed' || syncStatus === 'pending') && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={resyncMutation.isPending}
+                        onClick={() => void handleResync(inb)}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        重试下发
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => openEdit(inb)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      编辑
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        void confirmAction({
+                          title: '删除入站',
+                          description: `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
+                          confirmText: '删除',
+                        }).then((ok) => {
+                          if (!ok) return;
+                          deleteMutation.mutate(inb.id, {
+                            onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
+                            onError: (err) => setErrorState(err),
+                          });
+                        });
+                      }}
+                      className="text-destructive border-destructive/30 hover:text-destructive hover:bg-destructive/10"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+        </>
       )}
 
       {/* Bottom 3-Item Guardrail Strip (1:1 Prototype L606-610) */}
@@ -1812,7 +2070,7 @@ export function InboundsPage() {
                         </Pill>
                       )}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                       <Input
                         value={draft.ss_server_key}
                         onChange={(e) => {
@@ -1828,7 +2086,7 @@ export function InboundsPage() {
                       />
                       <Button
                         variant="outline"
-                        className="shrink-0"
+                        className="w-full sm:w-auto shrink-0"
                         onClick={() =>
                           setDraft({
                             ...draft,
@@ -2140,7 +2398,7 @@ export function InboundsPage() {
                 </div>
               )}
 
-              <div className="flex gap-2 pt-1">
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
                 <Input
                   value={newVirtName}
                   onChange={(e) => setNewVirtName(e.target.value)}
@@ -2154,7 +2412,7 @@ export function InboundsPage() {
                   className="flex-1"
                 />
                 <Button
-                  className="shrink-0"
+                  className="w-full sm:w-auto shrink-0"
                   disabled={createVirtMutation.isPending}
                   onClick={() => void handleAddVirt()}
                 >
@@ -2869,7 +3127,7 @@ export function InboundsPage() {
                       <span className="block text-muted-foreground">
                         REALITY 公钥 (reality_public_key · 只读)
                       </span>
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-col sm:flex-row gap-1.5">
                         <Input
                           readOnly
                           value={draft.reality_public_key}
@@ -2877,7 +3135,7 @@ export function InboundsPage() {
                         />
                         <Button
                           variant="outline"
-                          className="shrink-0"
+                          className="w-full sm:w-auto shrink-0"
                           onClick={() => void handleCopyRealityPubKey()}
                         >
                           {copiedPubKey ? (
@@ -2962,7 +3220,7 @@ export function InboundsPage() {
                 保存前自动核验所选节点是否具备对应公网 IPv4 / IPv6；Agent 自动折叠双栈重叠套接字
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {(
                 [
                   ['ipv4', '仅 IPv4', '0.0.0.0'],
@@ -3057,13 +3315,13 @@ export function InboundsPage() {
 
           {/* 3x-ui style target input + instant probe */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="font-semibold text-foreground">自定义网址 / 域名探测</span>
               <span className="text-[11px] text-muted-foreground">
                 支持粘贴完整网址（自动清洗路径并补全 <code className="font-mono">:443</code>）
               </span>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <Input
                 value={probeInput}
                 onChange={(e) => setProbeInput(e.target.value)}
@@ -3078,7 +3336,7 @@ export function InboundsPage() {
               />
               <Button
                 size="lg"
-                className="shrink-0 text-xs px-4"
+                className="w-full sm:w-auto shrink-0 text-xs px-4"
                 disabled={realityProbeMutation.isPending || !draft.node_uuid}
                 onClick={() => void handleRealityProbe()}
               >
@@ -3095,7 +3353,7 @@ export function InboundsPage() {
           {/* 3x-ui style probe result card */}
           {realityProbeRes && (
             <div
-              className={`p-4 rounded-xl border space-y-3.5 bg-muted/40 ${
+              className={`p-3.5 sm:p-4 rounded-xl border space-y-3.5 bg-muted/40 ${
                 realityProbeRes.ok && realityProbeRes.alpn === 'h2'
                   ? 'border-[var(--success)]'
                   : realityProbeRes.ok
@@ -3103,8 +3361,8 @@ export function InboundsPage() {
                     : 'border-[var(--error)]'
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <Pill
                     variant={
                       realityProbeRes.ok && realityProbeRes.alpn === 'h2'
@@ -3120,11 +3378,12 @@ export function InboundsPage() {
                         ? '⚠️ 仅 TLS 1.3 (非 h2)'
                         : '❌ 不适合 / 探测失败'}
                   </Pill>
-                  <span className="font-mono font-semibold text-sm">{probeTargetTested}</span>
+                  <span className="font-mono font-semibold text-sm break-all">{probeTargetTested}</span>
                 </div>
                 {realityProbeRes.ok && (
                   <Button
                     size="sm"
+                    className="w-full sm:w-auto"
                     onClick={() => {
                       applyRealityTarget(
                         probeTargetTested,
@@ -3142,7 +3401,7 @@ export function InboundsPage() {
 
               {realityProbeRes.ok ? (
                 <>
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
                     <div className="px-3.5 py-2.5 rounded-lg bg-card border border-border">
                       <div className="text-[11px] text-muted-foreground">TLS 版本</div>
                       <div className="font-mono font-semibold text-sm mt-1 text-[var(--success)]">
@@ -3171,14 +3430,14 @@ export function InboundsPage() {
 
                   {realityProbeRes.san.length > 0 && (
                     <div className="space-y-2">
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-[11px] text-muted-foreground break-words">
                         证书 SAN 域名（点击可切换填入的 SNI，当前选中：
-                        <code className="font-mono text-foreground font-medium ml-1">
+                        <code className="font-mono text-foreground font-medium ml-1 break-all">
                           {probeSelectedSni || normalizeRealityTarget(probeTargetTested).host}
                         </code>
                         ）
                       </div>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-1.5 sm:gap-2">
                         {realityProbeRes.san.slice(0, 12).map((san) => {
                           const cleanSan = san.replace(/^\*\./, '');
                           const active = (probeSelectedSni || '') === cleanSan;
@@ -3187,7 +3446,7 @@ export function InboundsPage() {
                               key={san}
                               type="button"
                               onClick={() => setProbeSelectedSni(cleanSan)}
-                              className={`px-2.5 py-1 rounded-md font-mono text-[11px] border transition ${
+                              className={`max-w-full break-all text-left px-2.5 py-1 rounded-md font-mono text-[11px] border transition ${
                                 active
                                   ? 'pill-primary'
                                   : 'border-border bg-card hover:bg-accent'
@@ -3212,7 +3471,7 @@ export function InboundsPage() {
           {/* CatEacc 9-region + Global curated SNI pool (spacious table layout, zero inner scroll trap) */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-foreground">
                   CatEacc 非 CF 优选 SNI 推荐池
                 </span>
@@ -3220,7 +3479,7 @@ export function InboundsPage() {
                   {sniCatalogQuery.data?.from_remote ? '已同步上游' : '内置基线'}
                 </Pill>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
@@ -3280,29 +3539,103 @@ export function InboundsPage() {
                 </div>
 
                 <Card className="overflow-hidden">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead className="px-4">推荐域名</TableHead>
-                        <TableHead className="px-4">站点说明</TableHead>
-                        <TableHead className="px-4">节点实测</TableHead>
-                        <TableHead className="px-4 text-right">操作</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {((sniCatalogQuery.data?.groups ?? []).find((g) => g.code === activeSniRegion)
-                        ?.items ?? []
-                      ).map((item) => {
-                        const scan = realityScanMap[item.domain.toLowerCase()];
-                        return (
-                          <TableRow key={item.domain}>
-                            <TableCell className="py-2.5 px-4 font-mono font-medium">
-                              {item.domain}
-                            </TableCell>
-                            <TableCell className="py-2.5 px-4 text-muted-foreground">
-                              {item.desc}
-                            </TableCell>
-                            <TableCell className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">
+                  <div className="hidden sm:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead className="px-4">推荐域名</TableHead>
+                          <TableHead className="px-4">站点说明</TableHead>
+                          <TableHead className="px-4">节点实测</TableHead>
+                          <TableHead className="px-4 text-right">操作</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {((sniCatalogQuery.data?.groups ?? []).find((g) => g.code === activeSniRegion)
+                          ?.items ?? []
+                        ).map((item) => {
+                          const scan = realityScanMap[item.domain.toLowerCase()];
+                          return (
+                            <TableRow key={item.domain}>
+                              <TableCell className="py-2.5 px-4 font-mono font-medium">
+                                {item.domain}
+                              </TableCell>
+                              <TableCell className="py-2.5 px-4 text-muted-foreground">
+                                {item.desc}
+                              </TableCell>
+                              <TableCell className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">
+                                {scan ? (
+                                  scan.ok ? (
+                                    <span
+                                      className={
+                                        scan.alpn === 'h2'
+                                          ? 'text-[var(--success)] font-medium'
+                                          : 'text-[var(--warning)]'
+                                      }
+                                    >
+                                      {scan.rtt_ms} ms · {scan.alpn || 'TLS1.3'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[var(--error)]" title={scan.error}>
+                                      不可用
+                                    </span>
+                                  )
+                                ) : (
+                                  <span className="text-muted-foreground">--</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-2.5 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <Button
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={realityProbeMutation.isPending || !draft.node_uuid}
+                                    onClick={() => void handleRealityProbe(item.domain)}
+                                  >
+                                    探测
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    onClick={() => {
+                                      applyRealityTarget(
+                                        item.domain,
+                                        item.domain,
+                                        scan?.ok
+                                          ? `✓ 已选用推荐目标 ${item.domain}:443（${scan.rtt_ms} ms · ${scan.alpn || 'h2'}）`
+                                          : `✓ 已选用 CatEacc 推荐目标 ${item.domain}:443（${item.desc}）`,
+                                      );
+                                      setRealityProbeModalOpen(false);
+                                    }}
+                                  >
+                                    选用
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  {/* Mobile CatEacc Scan Cards */}
+                  <div className="sm:hidden divide-y divide-border">
+                    {((sniCatalogQuery.data?.groups ?? []).find((g) => g.code === activeSniRegion)
+                      ?.items ?? []
+                    ).map((item) => {
+                      const scan = realityScanMap[item.domain.toLowerCase()];
+                      return (
+                        <div key={item.domain} className="p-3 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="font-mono font-medium text-foreground break-all">
+                                {item.domain}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground mt-0.5">
+                                {item.desc}
+                              </div>
+                            </div>
+                            <div className="shrink-0 font-mono text-[11px] tabular-nums">
                               {scan ? (
                                 scan.ok ? (
                                   <span
@@ -3315,47 +3648,45 @@ export function InboundsPage() {
                                     {scan.rtt_ms} ms · {scan.alpn || 'TLS1.3'}
                                   </span>
                                 ) : (
-                                  <span className="text-[var(--error)]" title={scan.error}>
-                                    不可用
-                                  </span>
+                                  <span className="text-[var(--error)]">不可用</span>
                                 )
                               ) : (
                                 <span className="text-muted-foreground">--</span>
                               )}
-                            </TableCell>
-                            <TableCell className="py-2.5 px-4 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                <Button
-                                  variant="outline"
-                                  size="xs"
-                                  disabled={realityProbeMutation.isPending || !draft.node_uuid}
-                                  onClick={() => void handleRealityProbe(item.domain)}
-                                >
-                                  探测
-                                </Button>
-                                <Button
-                                  variant="secondary"
-                                  size="xs"
-                                  onClick={() => {
-                                    applyRealityTarget(
-                                      item.domain,
-                                      item.domain,
-                                      scan?.ok
-                                        ? `✓ 已选用推荐目标 ${item.domain}:443（${scan.rtt_ms} ms · ${scan.alpn || 'h2'}）`
-                                        : `✓ 已选用 CatEacc 推荐目标 ${item.domain}:443（${item.desc}）`,
-                                    );
-                                    setRealityProbeModalOpen(false);
-                                  }}
-                                >
-                                  选用
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="w-full"
+                              disabled={realityProbeMutation.isPending || !draft.node_uuid}
+                              onClick={() => void handleRealityProbe(item.domain)}
+                            >
+                              探测
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="w-full"
+                              onClick={() => {
+                                applyRealityTarget(
+                                  item.domain,
+                                  item.domain,
+                                  scan?.ok
+                                    ? `✓ 已选用推荐目标 ${item.domain}:443（${scan.rtt_ms} ms · ${scan.alpn || 'h2'}）`
+                                    : `✓ 已选用 CatEacc 推荐目标 ${item.domain}:443（${item.desc}）`,
+                                );
+                                setRealityProbeModalOpen(false);
+                              }}
+                            >
+                              选用
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </Card>
               </>
             )}

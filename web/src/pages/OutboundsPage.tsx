@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Loader2, Pencil, Plus, RefreshCw, Trash2, Zap } from 'lucide-react';
+import { Loader2, Pencil, Plus, RefreshCw, Search, Trash2, Zap } from 'lucide-react';
 import {
   useDeleteOutboundMutation,
   useInbounds,
@@ -79,6 +79,8 @@ export function OutboundsPage() {
   const parseUriMutation = useParseOutboundUriMutation();
   const fromInboundMutation = useOutboundFromInboundMutation();
 
+  const [search, setSearch] = useState('');
+  const [nodeFilter, setNodeFilter] = useState('all');
   const [editOpen, setEditOpen] = useState(false);
   const [modalTab, setModalTab] = useState<OutboundModalTab>('basic');
   const [draft, setDraft] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
@@ -90,6 +92,9 @@ export function OutboundsPage() {
   const [probeUrl, setProbeUrl] = useState('https://www.gstatic.com/generate_204');
   const [probeResults, setProbeResults] = useState<OutboundProbeNodeResult[]>([]);
   const [probeAt, setProbeAt] = useState<string | null>(null);
+  const [latestProbeMap, setLatestProbeMap] = useState<
+    Record<string, { okCount: number; totalCount: number; avgMs: number | null; egressIp: string }>
+  >({});
   const [lastProbePayload, setLastProbePayload] = useState<{
     outbound_id?: string;
     spec?: Partial<OutboundItem>;
@@ -102,6 +107,20 @@ export function OutboundsPage() {
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const inbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
   const serverNameMap = useMemo(() => new Map(servers.map((s) => [s.uuid, s.name])), [servers]);
+
+  const filteredOutbounds = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return outbounds.filter((o) => {
+      if (nodeFilter !== 'all' && !o.node_uuids.includes(nodeFilter)) return false;
+      if (!q) return true;
+      return (
+        o.tag.toLowerCase().includes(q) ||
+        o.protocol.toLowerCase().includes(q) ||
+        o.address.toLowerCase().includes(q) ||
+        String(o.port).includes(q)
+      );
+    });
+  }, [outbounds, search, nodeFilter]);
 
   const importServerInbounds = useMemo(
     () => (importServerUuid ? inbounds.filter((i) => i.node_uuid === importServerUuid) : []),
@@ -223,8 +242,30 @@ export function OutboundsPage() {
     setErrorState(null);
     try {
       const res = await probeMutation.mutateAsync({ ...payload, probe_url: probeUrl });
-      setProbeResults(res.results ?? []);
+      const rows = res.results ?? [];
+      setProbeResults(rows);
       setProbeAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+      if (payload.outbound_id && rows.length > 0) {
+        const okRows = rows.filter((r) => r.ok);
+        const validRtts = okRows
+          .map((r) => r.http_rtt_ms)
+          .filter((v): v is number => typeof v === 'number' && v >= 0);
+        const avgMs =
+          validRtts.length > 0
+            ? validRtts.reduce((sum, v) => sum + v, 0) / validRtts.length
+            : null;
+        const firstEgress = okRows.find((r) => r.egress_ip)?.egress_ip ?? '';
+        const outId = payload.outbound_id;
+        setLatestProbeMap((prev) => ({
+          ...prev,
+          [outId]: {
+            okCount: okRows.length,
+            totalCount: rows.length,
+            avgMs,
+            egressIp: firstEgress,
+          },
+        }));
+      }
     } catch (err) {
       setErrorState(err);
     }
@@ -295,17 +336,40 @@ export function OutboundsPage() {
 
   return (
     <section className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold tracking-tight">出站管理</h2>
           <p className="text-xs text-muted-foreground mt-0.5">
             简洁出站配置（支持多节点部署、从入站/分享链接一键导入），配合「虚拟入站 + 路由规则」灵活指定不同落地；所有测速统一弹框展示
           </p>
         </div>
-        <Button onClick={openNew}>
-          <Plus className="h-3.5 w-3.5" />
-          新建出站
-        </Button>
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 text-xs w-full lg:w-auto">
+          <div className="relative w-full sm:w-48">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索 Tag / 地址 / 协议..."
+              className="bg-card pl-8"
+            />
+          </div>
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
+            <AppSelect
+              value={nodeFilter}
+              onValueChange={setNodeFilter}
+              ariaLabel="按节点筛选出站"
+              className="w-full sm:w-36"
+              options={[
+                { value: 'all', label: '全部节点' },
+                ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+              ]}
+            />
+            <Button onClick={openNew} className="w-full sm:w-auto">
+              <Plus className="h-3.5 w-3.5" />
+              新建出站
+            </Button>
+          </div>
+        </div>
       </div>
 
       <FeedbackBanner
@@ -319,9 +383,9 @@ export function OutboundsPage() {
 
       {outboundsQuery.isLoading ? (
         <LoadingBar text="正在加载出站列表..." />
-      ) : outbounds.length === 0 ? (
+      ) : filteredOutbounds.length === 0 ? (
         <EmptyState
-          title="暂无自定义出站"
+          title={outbounds.length === 0 ? '暂无自定义出站' : '没有匹配的出站配置'}
           description="系统默认内置 direct 与 block；可点击「新建出站」添加单跳落地出站并多节点统一下发"
           action={
             <Button onClick={openNew}>
@@ -331,11 +395,12 @@ export function OutboundsPage() {
           }
         />
       ) : (
-        <Card className="overflow-hidden">
+        <>
+        <Card className="hidden md:block overflow-hidden">
           <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
             <div className="text-sm font-semibold tracking-tight">出站列表（支持多节点统一部署）</div>
             <span className="text-xs text-muted-foreground">
-              共 {outbounds.length} 条自定义出站 · 内置保留 direct / block
+              共 {filteredOutbounds.length} 条自定义出站 · 内置保留 direct / block
             </span>
           </div>
           <Table className="min-w-[740px]">
@@ -350,7 +415,7 @@ export function OutboundsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {outbounds.map((o) => {
+              {filteredOutbounds.map((o) => {
                 const meta = formatProtocolCore(o);
                 return (
                   <TableRow key={o.id}>
@@ -438,6 +503,147 @@ export function OutboundsPage() {
             </TableBody>
           </Table>
         </Card>
+
+        {/* Mobile Outbound Card List */}
+        <div className="md:hidden space-y-2.5">
+          {filteredOutbounds.map((o) => {
+            const meta = formatProtocolCore(o);
+            const probeInfo = latestProbeMap[o.id];
+            const domainStrategy = String(o.settings['domain_strategy'] ?? '');
+            const egressIp = probeInfo?.egressIp || '';
+            const probeVariant: 'success' | 'error' | 'muted' = probeInfo
+              ? probeInfo.okCount > 0
+                ? 'success'
+                : 'error'
+              : 'muted';
+            const probeLabel = probeInfo
+              ? probeInfo.avgMs !== null
+                ? `${probeInfo.avgMs.toFixed(0)} ms`
+                : probeInfo.okCount > 0
+                  ? `${probeInfo.okCount}/${probeInfo.totalCount} 通过`
+                  : '测速失败'
+              : '未测速';
+
+            return (
+              <Card key={o.id} className={`p-3.5 space-y-3 ${o.enabled ? '' : 'opacity-65'}`}>
+                {/* Header */}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="font-mono font-semibold text-sm text-foreground truncate">
+                      {o.tag}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Pill variant="primary">
+                        {meta.proto} · {meta.core}
+                      </Pill>
+                      <Pill variant={o.enabled ? 'success' : 'muted'}>
+                        {o.enabled
+                          ? `${o.node_uuids.length}/${o.node_uuids.length} 已生效`
+                          : '已禁用'}
+                      </Pill>
+                    </div>
+                  </div>
+                  <Pill variant={probeVariant} className="shrink-0 font-mono tabular-nums">
+                    {probeLabel}
+                  </Pill>
+                </div>
+
+                {/* Body */}
+                <div className="space-y-2 pt-2.5 border-t border-border text-[11px]">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-muted-foreground shrink-0">目标地址</span>
+                    <span className="font-mono tabular-nums text-foreground break-all text-right">
+                      {o.protocol === 'freedom' ? '直连出口' : `${o.address}:${o.port}`}
+                    </span>
+                  </div>
+                  {(domainStrategy || egressIp) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {domainStrategy && (
+                        <span className="text-muted-foreground">
+                          策略：<code className="font-mono text-foreground">{domainStrategy}</code>
+                        </span>
+                      )}
+                      {egressIp && (
+                        <span className="text-muted-foreground">
+                          出口 IP：<code className="font-mono text-foreground">{egressIp}</code>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="space-y-1">
+                    <div className="text-muted-foreground">部署节点</div>
+                    <div className="flex flex-wrap gap-1">
+                      {o.node_uuids.length > 0 ? (
+                        o.node_uuids.map((uid) => (
+                          <Pill key={uid} variant="muted">
+                            {serverNameMap.get(uid) || uid}
+                          </Pill>
+                        ))
+                      ) : (
+                        <span className="text-muted-foreground">未绑定节点</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer Action Bar */}
+                <div
+                  className={`pt-2.5 border-t border-border grid gap-2 ${
+                    o.protocol !== 'freedom' ? 'grid-cols-3' : 'grid-cols-2'
+                  }`}
+                >
+                  {o.protocol !== 'freedom' && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="w-full"
+                      onClick={() =>
+                        void runProbe(`${o.tag} (${o.address}:${o.port} · ${meta.proto})`, {
+                          outbound_id: o.id,
+                          node_uuids: o.node_uuids,
+                        })
+                      }
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                      测速
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full"
+                    onClick={() => openEdit(o)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    编辑
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full text-destructive border-destructive/30 hover:text-destructive hover:bg-destructive/10"
+                    onClick={() => {
+                      void confirmAction({
+                        title: '删除出站',
+                        description: `确认删除出站「${o.tag}」？`,
+                        confirmText: '删除',
+                      }).then((ok) => {
+                        if (!ok) return;
+                        deleteMutation.mutate(o.id, {
+                          onSuccess: () => setNotice(`出站「${o.tag}」已删除`),
+                          onError: (err) => setErrorState(err),
+                        });
+                      });
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    删除
+                  </Button>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+        </>
       )}
 
       {/* Outbound Edit Modal (.modal-lg, 2 Tabs) */}
@@ -524,7 +730,7 @@ export function OutboundsPage() {
               ]}
             />
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex flex-col sm:flex-row gap-1.5">
             <Input
               value={shareUri}
               onChange={(e) => setShareUri(e.target.value)}
@@ -532,7 +738,7 @@ export function OutboundsPage() {
               className="flex-1 bg-card font-mono"
             />
             <Button
-              className="shrink-0"
+              className="w-full sm:w-auto shrink-0"
               disabled={parseUriMutation.isPending || !shareUri.trim()}
               onClick={() => void handleParseUri()}
             >
@@ -1014,7 +1220,7 @@ export function OutboundsPage() {
         }
       >
         <div className="space-y-4">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <span className="text-muted-foreground shrink-0">测速目标 URL</span>
             <Input
               value={probeUrl}
@@ -1023,7 +1229,7 @@ export function OutboundsPage() {
             />
             {lastProbePayload && (
               <Button
-                className="shrink-0"
+                className="w-full sm:w-auto shrink-0"
                 disabled={probeMutation.isPending}
                 onClick={() => void runProbe(probeTitle, lastProbePayload)}
               >
@@ -1038,9 +1244,9 @@ export function OutboundsPage() {
           </div>
 
           {/* 3-Card Summary Strip (probeModalSummary) */}
-          <div className="grid grid-cols-3 gap-2.5 text-center">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-center">
             {probeMutation.isPending ? (
-              <div className="col-span-3 p-3 rounded-xl bg-muted/40 border border-border text-muted-foreground">
+              <div className="sm:col-span-3 p-3 rounded-xl bg-muted/40 border border-border text-muted-foreground">
                 正在并行下发探测任务至各节点 Agent...
               </div>
             ) : (
@@ -1076,59 +1282,116 @@ export function OutboundsPage() {
             />
           ) : (
             <Card className="overflow-hidden">
-              <Table className="min-w-[520px]">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="px-3.5">探测源 / 检查项</TableHead>
-                    <TableHead className="px-3.5">TCP 握手 RTT</TableHead>
-                    <TableHead className="px-3.5">协议 204 / TLS 延迟</TableHead>
-                    <TableHead className="px-3.5">出口 IP / 证书</TableHead>
-                    <TableHead className="px-3.5">诊断结论</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {probeResults.map((r) => {
-                    const tcpDisplay = formatProbeTcpRtt(r);
-                    const httpDisplay = formatProbeHttpRtt(r);
-                    return (
-                      <TableRow key={r.node_uuid}>
-                        <TableCell className="py-2.5 px-3.5 font-medium">{r.node_name}</TableCell>
-                        <TableCell className="py-2.5 px-3.5 font-mono tabular-nums">
-                          {tcpDisplay.isError ? (
-                            <span className="text-[var(--error)]">{tcpDisplay.text}</span>
-                          ) : (
-                            tcpDisplay.text
-                          )}
-                        </TableCell>
-                        <TableCell
-                          className={`py-2.5 px-3.5 font-mono tabular-nums font-semibold ${
-                            r.ok ? 'text-[var(--success)]' : 'text-[var(--error)]'
-                          }`}
-                        >
-                          {httpDisplay}
-                        </TableCell>
-                        <TableCell className="py-2.5 px-3.5 font-mono text-muted-foreground">
+              <div className="hidden sm:block">
+                <Table className="min-w-[520px]">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="px-3.5">探测源 / 检查项</TableHead>
+                      <TableHead className="px-3.5">TCP 握手 RTT</TableHead>
+                      <TableHead className="px-3.5">协议 204 / TLS 延迟</TableHead>
+                      <TableHead className="px-3.5">出口 IP / 证书</TableHead>
+                      <TableHead className="px-3.5">诊断结论</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {probeResults.map((r) => {
+                      const tcpDisplay = formatProbeTcpRtt(r);
+                      const httpDisplay = formatProbeHttpRtt(r);
+                      return (
+                        <TableRow key={r.node_uuid}>
+                          <TableCell className="py-2.5 px-3.5 font-medium">{r.node_name}</TableCell>
+                          <TableCell className="py-2.5 px-3.5 font-mono tabular-nums">
+                            {tcpDisplay.isError ? (
+                              <span className="text-[var(--error)]">{tcpDisplay.text}</span>
+                            ) : (
+                              tcpDisplay.text
+                            )}
+                          </TableCell>
+                          <TableCell
+                            className={`py-2.5 px-3.5 font-mono tabular-nums font-semibold ${
+                              r.ok ? 'text-[var(--success)]' : 'text-[var(--error)]'
+                            }`}
+                          >
+                            {httpDisplay}
+                          </TableCell>
+                          <TableCell className="py-2.5 px-3.5 font-mono text-muted-foreground">
+                            {r.egress_ip || '--'}
+                          </TableCell>
+                          <TableCell className="py-2.5 px-3.5">
+                            {r.ok ? (
+                              <Pill variant="success">204 OK · 协议握手通过</Pill>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <Pill variant="error">{r.error_category || 'failed'}</Pill>
+                                {r.error_detail && (
+                                  <div className="text-[10px] text-muted-foreground">
+                                    {r.error_detail}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {/* Mobile Probe Result List */}
+              <div className="sm:hidden divide-y divide-border">
+                {probeResults.map((r) => {
+                  const tcpDisplay = formatProbeTcpRtt(r);
+                  const httpDisplay = formatProbeHttpRtt(r);
+                  return (
+                    <div key={r.node_uuid} className="p-3 space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-xs text-foreground truncate">
+                          {r.node_name}
+                        </span>
+                        {r.ok ? (
+                          <Pill variant="success">204 OK</Pill>
+                        ) : (
+                          <Pill variant="error">{r.error_category || 'failed'}</Pill>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <div className="text-muted-foreground">TCP 握手 RTT</div>
+                          <div
+                            className={`font-mono tabular-nums mt-0.5 ${
+                              tcpDisplay.isError ? 'text-[var(--error)]' : 'text-foreground'
+                            }`}
+                          >
+                            {tcpDisplay.text}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-muted-foreground">协议 204 延迟</div>
+                          <div
+                            className={`font-mono tabular-nums font-semibold mt-0.5 ${
+                              r.ok ? 'text-[var(--success)]' : 'text-[var(--error)]'
+                            }`}
+                          >
+                            {httpDisplay}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                        <span>出口 IP</span>
+                        <span className="font-mono text-foreground break-all">
                           {r.egress_ip || '--'}
-                        </TableCell>
-                        <TableCell className="py-2.5 px-3.5">
-                          {r.ok ? (
-                            <Pill variant="success">204 OK · 协议握手通过</Pill>
-                          ) : (
-                            <div className="space-y-0.5">
-                              <Pill variant="error">{r.error_category || 'failed'}</Pill>
-                              {r.error_detail && (
-                                <div className="text-[10px] text-muted-foreground">
-                                  {r.error_detail}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+                        </span>
+                      </div>
+                      {!r.ok && r.error_detail && (
+                        <div className="text-[11px] text-[var(--error)] break-words rounded bg-[color-mix(in_srgb,var(--error)_8%,var(--card))] px-2 py-1">
+                          {r.error_detail}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </Card>
           )}
         </div>

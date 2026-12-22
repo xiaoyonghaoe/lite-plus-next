@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -233,6 +235,13 @@ export function RoutesPage() {
       onSuccess: () => setNotice('路由优先级已调整并下发关联节点生效 ✓'),
       onError: (err) => setErrorState(err),
     });
+  };
+
+  const handleStepReorderRoute = (idx: number, direction: -1 | 1) => {
+    const current = filteredRoutes[idx];
+    const target = filteredRoutes[idx + direction];
+    if (!current || !target) return;
+    handleDropReorderRoute(current.id, target.id);
   };
 
   const outboundLookup = useMemo(() => {
@@ -688,7 +697,7 @@ export function RoutesPage() {
       {/* TAB 1: Route Rules */}
       {tab === 'rules' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold tracking-tight">
                 路由规则列表（按 Priority 升序匹配 · 支持虚拟入站指定落地）
@@ -697,8 +706,8 @@ export function RoutesPage() {
                 按住行首手柄拖拽调整匹配优先级（越小越先）；同规则内非空条件为 AND 关系，保存自动校验跨内核兼容性
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="relative w-48">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 text-xs w-full lg:w-auto">
+              <div className="relative w-full sm:w-48">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                 <Input
                   value={search}
@@ -707,20 +716,22 @@ export function RoutesPage() {
                   className="bg-card pl-8"
                 />
               </div>
-              <AppSelect
-                value={nodeFilter}
-                onValueChange={setNodeFilter}
-                ariaLabel="按节点筛选路由"
-                className="w-36"
-                options={[
-                  { value: 'all', label: '全部节点' },
-                  ...servers.map((s) => ({ value: s.uuid, label: s.name })),
-                ]}
-              />
-              <Button onClick={() => openNewModal()}>
-                <Plus className="h-3.5 w-3.5" />
-                新建路由规则
-              </Button>
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
+                <AppSelect
+                  value={nodeFilter}
+                  onValueChange={setNodeFilter}
+                  ariaLabel="按节点筛选路由"
+                  className="w-full sm:w-36"
+                  options={[
+                    { value: 'all', label: '全部节点' },
+                    ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+                  ]}
+                />
+                <Button onClick={() => openNewModal()} className="w-full sm:w-auto">
+                  <Plus className="h-3.5 w-3.5" />
+                  新建路由规则
+                </Button>
+              </div>
             </div>
           </div>
 
@@ -738,7 +749,8 @@ export function RoutesPage() {
               }
             />
           ) : (
-            <Card className="overflow-hidden">
+            <>
+            <Card className="hidden md:block overflow-hidden">
               <Table className="min-w-[1040px]">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
@@ -953,6 +965,204 @@ export function RoutesPage() {
                 </TableBody>
               </Table>
             </Card>
+
+            {/* Mobile Route Card List */}
+            <div className="md:hidden space-y-2.5">
+              {filteredRoutes.map((r, idx) => {
+                const nodeNames = r.node_uuids
+                  .map((uid) => serverNameMap.get(uid) || uid)
+                  .filter(Boolean);
+                const hasMatchCond =
+                  r.domains.length > 0 ||
+                  r.ips.length > 0 ||
+                  Boolean(r.ports) ||
+                  Boolean(r.network) ||
+                  r.protocols.length > 0;
+
+                return (
+                  <Card
+                    key={r.id}
+                    className={`p-3.5 space-y-3 ${r.enabled ? '' : 'opacity-60'}`}
+                  >
+                    {/* Header */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-muted border border-border font-mono text-[11px] tabular-nums text-muted-foreground">
+                            #{r.priority}
+                          </span>
+                          <span className="font-semibold text-sm text-foreground truncate">
+                            {r.name}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Pill
+                            variant={
+                              r.target_outbound_tag === 'block'
+                                ? 'error'
+                                : r.target_outbound_tag === 'direct'
+                                  ? 'success'
+                                  : 'primary'
+                            }
+                          >
+                            → {r.target_outbound_tag}
+                          </Pill>
+                          {r.failover_policy === 'failover' && r.backup_outbound_tag && (
+                            <Pill variant="muted">备: {r.backup_outbound_tag}</Pill>
+                          )}
+                        </div>
+                      </div>
+                      <div className="shrink-0 pt-0.5">
+                        <Switch
+                          checked={r.enabled}
+                          onChange={(next) =>
+                            upsertRouteMutation.mutate(
+                              { ...r, enabled: next },
+                              { onError: (err) => setErrorState(err) },
+                            )
+                          }
+                          ariaLabel={`切换路由 ${r.name}`}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Body */}
+                    <div className="space-y-2 pt-2.5 border-t border-border text-[11px]">
+                      <div className="space-y-1">
+                        <div className="text-muted-foreground">适用节点</div>
+                        {nodeNames.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {nodeNames.map((n) => (
+                              <Pill key={n} variant="muted">
+                                {n}
+                              </Pill>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">全部节点</span>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-muted-foreground">源入站 / 虚拟入站</div>
+                        {r.sources.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {r.sources.map((src, i) => {
+                              const resolved = resolveSourceLabels(src);
+                              return (
+                                <Pill
+                                  key={`${src.inbound_id}-${src.virtual_inbound_id ?? 'p'}-${i}`}
+                                  variant="primary"
+                                >
+                                  {resolved.inboundName}
+                                  {resolved.virtualName ? ` [${resolved.virtualName}]` : ''}
+                                </Pill>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">全部入站</span>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-muted-foreground">匹配条件（AND）</div>
+                        <div className="flex flex-wrap gap-1">
+                          {r.domains.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono break-all">
+                              domain: {r.domains.join(', ')}
+                            </span>
+                          )}
+                          {r.ips.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono break-all">
+                              ip: {r.ips.join(', ')}
+                            </span>
+                          )}
+                          {r.ports && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono break-all">
+                              port: {r.ports}
+                            </span>
+                          )}
+                          {r.network && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono">
+                              net: {r.network}
+                            </span>
+                          )}
+                          {r.protocols.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono">
+                              proto: {r.protocols.join(', ')}
+                            </span>
+                          )}
+                          {!hasMatchCond && (
+                            <span className="text-muted-foreground">全部流量</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Footer Action Bar */}
+                    <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          className="h-8 w-8"
+                          disabled={idx === 0 || reorderRoutesMutation.isPending}
+                          onClick={() => handleStepReorderRoute(idx, -1)}
+                          aria-label={`提高优先级 ${r.name}`}
+                          title="提高优先级"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          className="h-8 w-8"
+                          disabled={idx === filteredRoutes.length - 1 || reorderRoutesMutation.isPending}
+                          onClick={() => handleStepReorderRoute(idx, 1)}
+                          aria-label={`降低优先级 ${r.name}`}
+                          title="降低优先级"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openEditModal(r)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          编辑
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            void confirmAction({
+                              title: '删除路由规则',
+                              description: `确认删除路由规则「${r.name}」？`,
+                              confirmText: '删除',
+                            }).then((ok) => {
+                              if (!ok) return;
+                              deleteRouteMutation.mutate(r.id, {
+                                onSuccess: () => setNotice(`路由规则「${r.name}」已删除`),
+                                onError: (err) => setErrorState(err),
+                              });
+                            });
+                          }}
+                          className="text-destructive border-destructive/30 hover:text-destructive hover:bg-destructive/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          删除
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+            </>
           )}
 
           {/* Bottom 3-Item Guardrail Strip (1:1 Prototype L740-744) */}
@@ -978,7 +1188,7 @@ export function RoutesPage() {
       {tab === 'geodata' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <Card className="lg:col-span-7 p-5 space-y-4">
+            <Card className="lg:col-span-7 p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold tracking-tight">
@@ -1119,7 +1329,7 @@ export function RoutesPage() {
               </div>
             </Card>
 
-            <Card className="lg:col-span-5 p-5 space-y-3.5">
+            <Card className="lg:col-span-5 p-4 sm:p-5 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold tracking-tight">当前规则快照 &amp; 四端产物</h3>
                 <div className="flex items-center gap-1.5">
@@ -1161,7 +1371,7 @@ export function RoutesPage() {
                   </div>
                   <Pill variant="success">Mihomo / 订阅共用</Pill>
                 </div>
-                <div className="p-3 rounded-lg bg-muted/40 border border-border flex items-center justify-between gap-2">
+                <div className="p-3 rounded-lg bg-muted/40 border border-border flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-medium">Shadowrocket 规则清单</div>
                     <div className="font-mono text-[11px] text-muted-foreground">
@@ -1182,7 +1392,7 @@ export function RoutesPage() {
             </Card>
           </div>
 
-          <Card className="p-5 space-y-4">
+          <Card className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold tracking-tight">规则集内容浏览器</h3>
@@ -1224,8 +1434,8 @@ export function RoutesPage() {
                       </>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative w-52">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                    <div className="relative w-full sm:w-52">
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                       <Input
                         value={ruleContentSearch}
@@ -1240,6 +1450,7 @@ export function RoutesPage() {
                     <Button
                       variant="outline"
                       size="sm"
+                      className="w-full sm:w-auto shrink-0"
                       disabled={!ruleContentQuery.data?.items.length}
                       onClick={() => void handleCopyRulePage()}
                     >
@@ -1284,39 +1495,70 @@ export function RoutesPage() {
                 ) : (
                   <>
                     <div className="max-h-[360px] overflow-y-auto scrollbar-thin bg-card">
-                      <Table className="min-w-[480px]">
-                        <TableHeader>
-                          <TableRow className="hover:bg-transparent">
-                            <TableHead className="w-16 px-4">#</TableHead>
-                            <TableHead className="w-36 px-4">匹配类型</TableHead>
-                            <TableHead className="px-4">规则内容</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {ruleContentQuery.data.items.map((entry, idx) => {
-                            const meta = RULE_ITEM_TYPE_META[entry.type] ?? {
-                              label: entry.type.toUpperCase(),
-                              tone: 'muted' as const,
-                            };
-                            const rowNum = ruleContentQuery.data.offset + idx + 1;
-                            return (
-                              <TableRow key={`${entry.type}:${entry.value}:${rowNum}`}>
-                                <TableCell className="py-1.5 px-4 font-mono text-[11px] text-muted-foreground tabular-nums">
-                                  {rowNum}
-                                </TableCell>
-                                <TableCell className="py-1.5 px-4 whitespace-nowrap">
-                                  <Pill variant={meta.tone} className="font-mono text-[10px]">
-                                    {meta.label}
-                                  </Pill>
-                                </TableCell>
-                                <TableCell className="py-1.5 px-4 font-mono text-foreground break-all select-all">
-                                  {entry.value}
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
+                      <div className="hidden md:block">
+                        <Table className="min-w-[480px]">
+                          <TableHeader>
+                            <TableRow className="hover:bg-transparent">
+                              <TableHead className="w-16 px-4">#</TableHead>
+                              <TableHead className="w-36 px-4">匹配类型</TableHead>
+                              <TableHead className="px-4">规则内容</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {ruleContentQuery.data.items.map((entry, idx) => {
+                              const meta = RULE_ITEM_TYPE_META[entry.type] ?? {
+                                label: entry.type.toUpperCase(),
+                                tone: 'muted' as const,
+                              };
+                              const rowNum = ruleContentQuery.data.offset + idx + 1;
+                              return (
+                                <TableRow key={`${entry.type}:${entry.value}:${rowNum}`}>
+                                  <TableCell className="py-1.5 px-4 font-mono text-[11px] text-muted-foreground tabular-nums">
+                                    {rowNum}
+                                  </TableCell>
+                                  <TableCell className="py-1.5 px-4 whitespace-nowrap">
+                                    <Pill variant={meta.tone} className="font-mono text-[10px]">
+                                      {meta.label}
+                                    </Pill>
+                                  </TableCell>
+                                  <TableCell className="py-1.5 px-4 font-mono text-foreground break-all select-all">
+                                    {entry.value}
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </div>
+
+                      {/* Mobile Compact GeoRule Row List */}
+                      <div className="md:hidden divide-y divide-border">
+                        {ruleContentQuery.data.items.map((entry, idx) => {
+                          const meta = RULE_ITEM_TYPE_META[entry.type] ?? {
+                            label: entry.type.toUpperCase(),
+                            tone: 'muted' as const,
+                          };
+                          const rowNum = ruleContentQuery.data.offset + idx + 1;
+                          return (
+                            <div
+                              key={`${entry.type}:${entry.value}:${rowNum}`}
+                              className="px-3.5 py-2 space-y-1"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                                  #{rowNum}
+                                </span>
+                                <Pill variant={meta.tone} className="font-mono text-[10px]">
+                                  {meta.label}
+                                </Pill>
+                              </div>
+                              <div className="font-mono text-xs text-foreground break-all select-all">
+                                {entry.value}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     {(() => {
@@ -1367,7 +1609,7 @@ export function RoutesPage() {
 
       {/* TAB 3: .srs Route Hit Tester */}
       {tab === 'tester' && (
-        <Card className="p-5 space-y-4">
+        <Card className="p-4 sm:p-5 space-y-4">
           <div>
             <h2 className="text-sm font-semibold tracking-tight">
               路由命中测试器（内置 .srs 二进制求值器 + 目标节点模拟）
@@ -1537,45 +1779,78 @@ export function RoutesPage() {
               ))}
 
               <div className="rounded-lg border border-border bg-card overflow-hidden">
-                <Table className="min-w-[560px]">
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="w-16">优先级</TableHead>
-                      <TableHead className="w-40">规则名称</TableHead>
-                      <TableHead>匹配详情</TableHead>
-                      <TableHead className="w-20 text-right">结果</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {testResult.trace.length === 0 ? (
+                <div className="hidden md:block">
+                  <Table className="min-w-[560px]">
+                    <TableHeader>
                       <TableRow className="hover:bg-transparent">
-                        <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
-                          该节点暂无启用中的自定义路由规则，流量将直接走默认兜底出站{' '}
-                          <code className="font-mono text-foreground">{testResult.final_outbound}</code>
-                        </TableCell>
+                        <TableHead className="w-16">优先级</TableHead>
+                        <TableHead className="w-40">规则名称</TableHead>
+                        <TableHead>匹配详情</TableHead>
+                        <TableHead className="w-20 text-right">结果</TableHead>
                       </TableRow>
-                    ) : (
-                      testResult.trace.map((step) => (
-                        <TableRow key={step.rule_id}>
-                          <TableCell className="font-mono text-muted-foreground whitespace-nowrap">
-                            P{step.priority}
-                          </TableCell>
-                          <TableCell className="font-medium text-foreground break-words">
-                            {step.rule_name}
-                          </TableCell>
-                          <TableCell className="text-muted-foreground whitespace-normal break-words leading-relaxed">
-                            {step.reason || '—'}
-                          </TableCell>
-                          <TableCell className="text-right whitespace-nowrap">
-                            <Pill variant={step.matched ? 'success' : 'muted'}>
-                              {step.matched ? 'HIT' : 'SKIP'}
-                            </Pill>
+                    </TableHeader>
+                    <TableBody>
+                      {testResult.trace.length === 0 ? (
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
+                            该节点暂无启用中的自定义路由规则，流量将直接走默认兜底出站{' '}
+                            <code className="font-mono text-foreground">{testResult.final_outbound}</code>
                           </TableCell>
                         </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
+                      ) : (
+                        testResult.trace.map((step) => (
+                          <TableRow key={step.rule_id}>
+                            <TableCell className="font-mono text-muted-foreground whitespace-nowrap">
+                              P{step.priority}
+                            </TableCell>
+                            <TableCell className="font-medium text-foreground break-words">
+                              {step.rule_name}
+                            </TableCell>
+                            <TableCell className="text-muted-foreground whitespace-normal break-words leading-relaxed">
+                              {step.reason || '—'}
+                            </TableCell>
+                            <TableCell className="text-right whitespace-nowrap">
+                              <Pill variant={step.matched ? 'success' : 'muted'}>
+                                {step.matched ? 'HIT' : 'SKIP'}
+                              </Pill>
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                {/* Mobile Trace Cards */}
+                <div className="md:hidden divide-y divide-border">
+                  {testResult.trace.length === 0 ? (
+                    <div className="py-6 px-4 text-center text-muted-foreground">
+                      该节点暂无启用中的自定义路由规则，流量将直接走默认兜底出站{' '}
+                      <code className="font-mono text-foreground">{testResult.final_outbound}</code>
+                    </div>
+                  ) : (
+                    testResult.trace.map((step) => (
+                      <div key={step.rule_id} className="p-3 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                              P{step.priority}
+                            </span>
+                            <span className="font-medium text-foreground break-words">
+                              {step.rule_name}
+                            </span>
+                          </div>
+                          <Pill variant={step.matched ? 'success' : 'muted'} className="shrink-0">
+                            {step.matched ? 'HIT' : 'SKIP'}
+                          </Pill>
+                        </div>
+                        <div className="text-[11px] text-muted-foreground break-words leading-relaxed">
+                          {step.reason || '—'}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
           )}

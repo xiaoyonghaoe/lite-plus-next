@@ -10,11 +10,18 @@
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
   }
   body {
     background-color: var(--background);
     color: var(--foreground);
     font-feature-settings: "rlig" 1, "calt" 1;
+    overflow-x: clip;
+    overscroll-behavior-y: none;
+  }
+  button,
+  a {
+    touch-action: manipulation;
   }
   button {
     cursor: pointer;
@@ -145,6 +152,27 @@
   animation: modal-content-out 150ms ease-in forwards;
 }
 
+@keyframes modal-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes modal-sheet-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
 .cf-hero-card {
   background: linear-gradient(
     135deg,
@@ -187,6 +215,48 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+/* Native Bottom Sheet Transformation on Mobile (< 640px) */
+@media (max-width: 639px) {
+  .modal-lg,
+  .modal-md,
+  .modal-sm {
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: 92dvh !important;
+    border-radius: 1rem 1rem 0 0 !important;
+    border-bottom: 0 !important;
+    border-left: 0 !important;
+    border-right: 0 !important;
+  }
+  .modal-lg {
+    height: min(92dvh, 760px) !important;
+  }
+  .modal-content-anim.modal-lg[data-state='open'],
+  .modal-content-anim.modal-md[data-state='open'],
+  .modal-content-anim.modal-sm[data-state='open'] {
+    animation: modal-sheet-in 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+  .modal-content-anim.modal-lg[data-state='closed'],
+  .modal-content-anim.modal-md[data-state='closed'],
+  .modal-content-anim.modal-sm[data-state='closed'] {
+    animation: modal-sheet-out 170ms ease-in forwards;
+  }
+}
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
 
 /* Global Table & Form Polish */

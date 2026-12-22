@@ -153,21 +153,23 @@ export function KomariThemeManager() {
       />
 
       {/* Install / Upload Komari Theme Bar */}
-      <Card className="p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-sm font-semibold text-foreground flex items-center gap-2">
-              <Palette className="h-4 w-4 text-primary" />
+      <Card className="p-3.5 sm:p-4 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-foreground flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Palette className="h-4 w-4 text-primary shrink-0" />
               <span>Komari 主题库兼容中心</span>
-              <Pill variant="primary">支持 komari-theme.json + /api/rpc2</Pill>
+              <Pill variant="primary" className="max-w-full truncate">
+                支持 komari-theme.json + /api/rpc2
+              </Pill>
             </div>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
+            <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
               支持直接从 GitHub 仓库（自动拉取最新 Release 主题包）或上传标准 Komari{' '}
               <code className="font-mono">.zip</code> 主题包，启用后可通过{' '}
-              <code className="font-mono">{probeUrl}</code> 实时访问，并自动同步配置到 CF Pages。
+              <code className="font-mono break-all">{probeUrl}</code> 实时访问，并自动同步配置到 CF Pages。
             </p>
           </div>
-          <Button variant="outline" size="sm" asChild>
+          <Button variant="outline" size="sm" asChild className="w-full sm:w-auto shrink-0">
             <a href={probeUrl} target="_blank" rel="noreferrer">
               <ExternalLink className="h-3.5 w-3.5" />
               <span>新窗口打开公开探针 ({probeUrl})</span>
@@ -181,12 +183,13 @@ export function KomariThemeManager() {
             value={repoUrl}
             onChange={(e) => setRepoUrl(e.target.value)}
             placeholder="输入 GitHub 仓库地址（如 https://github.com/JettHayes/komari-aperture）或 .zip 直链"
-            className="flex-1 font-mono"
+            className="flex-1 font-mono min-w-0"
           />
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
             <Button
               disabled={installUrlMutation.isPending || !repoUrl.trim()}
               onClick={() => void handleInstallUrl()}
+              className="w-full sm:w-auto"
             >
               {installUrlMutation.isPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -207,6 +210,7 @@ export function KomariThemeManager() {
               variant="outline"
               disabled={uploadMutation.isPending}
               onClick={() => fileInputRef.current?.click()}
+              className="w-full sm:w-auto"
             >
               {uploadMutation.isPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -230,7 +234,7 @@ export function KomariThemeManager() {
                 setRepoUrl(preset.url);
                 void handleInstallUrl(preset.url);
               }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-foreground hover:border-primary/50 hover:bg-accent transition-colors"
+              className="inline-flex flex-wrap items-center gap-1.5 max-w-full rounded-md border border-border bg-muted/40 px-2.5 py-1 text-foreground hover:border-primary/50 hover:bg-accent transition-colors"
             >
               <span className="font-medium">{preset.name}</span>
               <span className="text-muted-foreground">by {preset.author}</span>
@@ -243,7 +247,7 @@ export function KomariThemeManager() {
       {themesQuery.isLoading ? (
         <LoadingBar text="正在读取已安装的探针主题..." />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
           {themes.map((theme) => {
             const hasConfig = Boolean(
               theme.configuration?.type === 'managed' &&
@@ -358,14 +362,14 @@ export function KomariThemeManager() {
       {/* Live iframe preview when a custom Komari theme is active */}
       {activeTheme !== 'default' && (
         <Card className="overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-border bg-muted/20 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-foreground">实时运行预览</span>
-              <Pill variant="primary" className="font-mono">
+          <div className="px-3.5 sm:px-4 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-semibold text-foreground shrink-0">实时运行预览</span>
+              <Pill variant="primary" className="font-mono max-w-full truncate">
                 {activeTheme} · {probeUrl}
               </Pill>
             </div>
-            <Button variant="ghost" size="xs" asChild>
+            <Button variant="ghost" size="xs" asChild className="shrink-0">
               <a href={probeUrl} target="_blank" rel="noreferrer">
                 <ExternalLink className="h-3 w-3" />
                 <span>全屏打开</span>
@@ -376,7 +380,7 @@ export function KomariThemeManager() {
             key={activeTheme}
             src={probeUrl}
             title={`Komari Theme Preview: ${activeTheme}`}
-            className="w-full h-[640px] border-0 bg-background"
+            className="w-full h-[480px] sm:h-[620px] border-0 bg-background"
           />
         </Card>
       )}

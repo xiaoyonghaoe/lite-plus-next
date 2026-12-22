@@ -274,6 +274,7 @@ func (i *Instance) Start(ctx context.Context) {
 		i.Sub.StartKVSyncLoop(bgCtx)
 		i.Billing.StartSchedulers(bgCtx, i.leadDays)
 		i.Billing.StartFXRefreshLoop(bgCtx)
+		i.Ops.SeedOfflineStates(bgCtx)
 		i.Ops.StartSSHQueuePoller(bgCtx)
 		i.Ops.StartMonitorProbeLoop(bgCtx)
 		i.Ops.StartTrafficReportScheduler(bgCtx)

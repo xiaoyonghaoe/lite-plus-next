@@ -5,6 +5,7 @@ import { formatStatsBucketLabel } from '../lib/statsFormat';
 import type { components } from './generated/schema';
 import type {
   AiToolDefinition,
+  AlertEventItem,
   BillingRecordItem,
   CertItem,
   CfCredentialItem,
@@ -1674,6 +1675,19 @@ export function useTelegramPreview(
         method: 'POST',
         body: { event_type: eventType },
       }),
+    retry: false,
+  });
+}
+
+export function useAlertEvents(limit = 20) {
+  return useQuery({
+    queryKey: ['notify', 'alert-events', limit],
+    queryFn: async () =>
+      unwrapList(
+        await apiRequest<AlertEventItem[] | ListWrap<AlertEventItem>>(
+          `/api/v1/monitor/alerts/events?limit=${encodeURIComponent(String(limit))}`,
+        ),
+      ),
     retry: false,
   });
 }

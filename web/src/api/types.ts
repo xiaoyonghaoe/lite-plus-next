@@ -505,6 +505,16 @@ export interface NotifyTelegramConfig {
   silence_until: string | null;
 }
 
+export interface AlertEventItem {
+  id: number;
+  kind: string;
+  node_uuid?: string | null;
+  severity: string;
+  title: string;
+  body: string;
+  created_at: string;
+}
+
 export interface BillingRecordItem {
   id: string;
   server_uuid: string | null;

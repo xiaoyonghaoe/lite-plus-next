@@ -391,6 +391,59 @@ func (s *Service) HandleOfflineOnlineTransition(ctx context.Context, nodeUUID st
 	s.mu.Unlock()
 }
 
+// SeedOfflineStates restores offline/online tracking from SQLite on panel startup so:
+// - Nodes already offline before restart still emit a 🟢 recovery alert with accurate duration upon reconnect.
+// - Nodes marked online in DB that fail to reconnect after panel restart transition to offline and emit 🔴 after grace.
+func (s *Service) SeedOfflineStates(ctx context.Context) {
+	rows, err := s.db.QueryContext(ctx, `SELECT uuid, online, last_seen_at FROM servers`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	connected := make(map[string]struct{})
+	if s.hub != nil {
+		for _, id := range s.hub.OnlineNodes() {
+			connected[id] = struct{}{}
+		}
+	}
+
+	now := s.now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for rows.Next() {
+		var uuid string
+		var online int
+		var lastSeen sql.NullString
+		if err := rows.Scan(&uuid, &online, &lastSeen); err != nil || uuid == "" {
+			continue
+		}
+		if _, exists := s.offlineAlerts[uuid]; exists {
+			continue
+		}
+		if _, isConn := connected[uuid]; isConn {
+			s.offlineAlerts[uuid] = &offlineNodeState{seenInitialOnline: true}
+			continue
+		}
+		if online == 0 && lastSeen.Valid && strings.TrimSpace(lastSeen.String) != "" {
+			since := now
+			if parsed, perr := db.ParseUTC(lastSeen.String); perr == nil {
+				since = parsed
+			}
+			s.offlineAlerts[uuid] = &offlineNodeState{
+				seenInitialOnline: true,
+				confirmedOffline:  true,
+				offlineSince:      since,
+			}
+		} else if online == 1 {
+			s.offlineAlerts[uuid] = &offlineNodeState{
+				seenInitialOnline: true,
+				disconnectedAt:    now,
+			}
+		}
+	}
+}
+
 // CheckOfflineGrace checks disconnected nodes against gracePeriod (default 180s) and fires 🔴 offline alerts.
 func (s *Service) CheckOfflineGrace(ctx context.Context, now time.Time, gracePeriod time.Duration) []string {
 	if gracePeriod <= 0 {
@@ -414,7 +467,9 @@ func (s *Service) CheckOfflineGrace(ctx context.Context, now time.Time, gracePer
 	}
 	s.mu.Unlock()
 
+	nowStr := db.FormatUTC(now.UTC())
 	for _, uuid := range fired {
+		_, _ = s.db.ExecContext(ctx, `UPDATE servers SET online = 0, updated_at = ? WHERE uuid = ? AND online = 1`, nowStr, uuid)
 		srvName := s.lookupServerName(ctx, uuid)
 		if s.notifier != nil {
 			_ = s.notifier.Send(ctx, notify.Event{

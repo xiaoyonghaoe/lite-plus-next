@@ -7,6 +7,14 @@ import type {
   SsNetwork,
 } from '../lib/inboundRules';
 
+export interface AgentCapabilities {
+  remote_protocol?: number;
+  firewall?: boolean;
+  firewall_version?: number;
+  protection?: boolean;
+  dual_stack_listen?: boolean;
+}
+
 export interface ServerLatencySample {
   target_id: string;
   target_name: string;
@@ -70,6 +78,7 @@ export interface ServerItem {
   latencies?: ServerLatencySample[];
   token_grace_expires_at?: string | null;
   previous_token_expires_at?: string | null;
+  capabilities?: AgentCapabilities;
 }
 
 export interface ServerInstallCommandResponse {
@@ -129,6 +138,13 @@ export interface InboundSettings {
   udp_fragment?: boolean;
   anytls_keepalive?: string;
   padding_scheme?: string;
+  up_mbps?: number;
+  down_mbps?: number;
+  obfs_type?: '' | 'salamander';
+  obfs_password?: string;
+  congestion_control?: 'bbr' | 'cubic' | 'new_reno';
+  zero_rtt_handshake?: boolean;
+  heartbeat?: string;
   allow_transparent?: boolean;
   accounts_user?: string;
 }
@@ -157,9 +173,22 @@ export interface InboundItem {
   max_conns_per_ip: number;
   settings: InboundSettings;
   accounts?: InboundStaticAccount[];
+  accounts_count?: number;
+  has_ss_server_key?: boolean;
+  reality_public_key?: string;
   virtual_inbounds: VirtualInboundItem[];
   created_at: string;
   updated_at: string;
+}
+
+export type InboundUpsertPayload = Partial<InboundItem> & {
+  id?: string;
+  ss_server_key?: string;
+};
+
+export interface RealityScanTargetResult extends RealityProbeResult {
+  target: string;
+  host: string;
 }
 
 export interface RealityProbeResult {

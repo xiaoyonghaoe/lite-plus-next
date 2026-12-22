@@ -15,6 +15,7 @@ import type {
   FxRateSnapshot,
   GeoDataSourceConfig,
   InboundItem,
+  InboundUpsertPayload,
   MonitorNodeReading,
   MonitorTargetItem,
   NotifyTelegramConfig,
@@ -25,6 +26,7 @@ import type {
   ProtectionNodeConfig,
   ProxyUserItem,
   RealityProbeResult,
+  RealityScanTargetResult,
   RenewalPlanResponse,
   RouteHitTestResult,
   RouteItem,
@@ -522,7 +524,7 @@ export function useInbounds() {
 export function useUpsertInboundMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: Partial<InboundItem> & { id?: string }) =>
+    mutationFn: (payload: InboundUpsertPayload) =>
       payload.id
         ? apiRequest<InboundItem>(`/api/v1/inbounds/${encodeURIComponent(payload.id)}`, {
             method: 'PUT',
@@ -536,6 +538,18 @@ export function useUpsertInboundMutation() {
       void qc.invalidateQueries({ queryKey: ['inbounds'] });
       void qc.invalidateQueries({ queryKey: ['firewall'] });
     },
+  });
+}
+
+export function useReorderInboundsMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) =>
+      apiRequest<{ ok: boolean }>('/api/v1/inbounds/reorder', {
+        method: 'POST',
+        body: { ids },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['inbounds'] }),
   });
 }
 
@@ -652,6 +666,62 @@ export function useRealityProbeMutation() {
         san: raw.cert_sans ?? raw.san ?? [],
         error: raw.error,
       };
+    },
+  });
+}
+
+export function useRealityBatchProbeMutation() {
+  return useMutation({
+    mutationFn: async (payload: {
+      node_uuid: string;
+      targets: readonly string[];
+    }): Promise<RealityScanTargetResult[]> => {
+      const results = await Promise.all(
+        payload.targets.map(async (target): Promise<RealityScanTargetResult> => {
+          const host = target.replace(/:\d+$/, '');
+          try {
+            const raw = await apiRequest<BackendRealityProbeResponse>(
+              '/api/v1/inbounds/reality-probe',
+              {
+                method: 'POST',
+                body: {
+                  node_uuid: payload.node_uuid,
+                  target,
+                  server_name: host,
+                },
+              },
+            );
+            const tlsVer = raw.tls_version ?? '';
+            return {
+              target,
+              host,
+              ok: raw.ok,
+              rtt_ms: raw.rtt_ms,
+              tls_version: tlsVer,
+              tls13: raw.tls13 ?? tlsVer.includes('1.3'),
+              alpn: raw.alpn ?? '',
+              san: raw.cert_sans ?? raw.san ?? [],
+              error: raw.error,
+            };
+          } catch (err) {
+            return {
+              target,
+              host,
+              ok: false,
+              rtt_ms: 0,
+              tls_version: '',
+              tls13: false,
+              alpn: '',
+              san: [],
+              error: err instanceof Error ? err.message : '探测失败',
+            };
+          }
+        }),
+      );
+      return results.sort((a, b) => {
+        if (a.ok !== b.ok) return a.ok ? -1 : 1;
+        return a.rtt_ms - b.rtt_ms;
+      });
     },
   });
 }

@@ -17,14 +17,14 @@
 |---|---|---|---:|---:|---:|---:|---:|---:|---|
 | 域 1 | 登录 / 初始化 / 外壳 | `/install` `/login` `AppShell` | 14 / 14 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `5332b0f`）：`/session/touch` 活跃续期 + 401 自动跳 `/login`、`PUT /auth/password-login` + UI 开关、`tlsutil` `c.score` + 随机端口 `RPOrigins`、侧栏动态统计徽标与在线绿点 |
 | 域 1 | 1. 仪表盘总览 | `/dashboard` | 10 / 10 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `5332b0f`）：今日累计流量单调曲线（重启不归零/无未来补 0）、数据库文件 vs WAL+SHM 分项、本月/年度/剩余价值与成本中心同源、离线 FX 兜底与短周期顺延 |
-| 域 2 | 2. 服务器管理 | `/servers` | 13 / 16 | 0 | 0 | 2 | 1 | **81.3%** | 编辑清空到期日发 `null` 被后端 `*string` 忽略（无法改永久）；`toDraft` `\|\| 30` 覆盖一次性 `0`；Tab 2 缺重置时刻/时区与恢复原始计量 UI |
-| 域 2 | 3. 防火墙管理 | `/firewall` | 16 / 22 | 0 | 0 | 4 | 2 | **72.7%** | Tab 1「全部节点」回退 `servers[0]`；Tab 1 动态防护开关未置 `runtime_enabled=true`；Tab 3 缺 L7/SYN 输入且 `firewall_linkage` 剥离 L7 字段；组封禁未调 `broadcast-ban` |
+| 域 2 | 2. 服务器管理 | `/servers` | 16 / 16 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `8c73adf`）：编辑清空到期日传 `""` 正确置为永久、`billing_cycle_days ?? 30` 保留一次性 `0`、Tab 2 补齐重置时刻/重置时区与 `DELETE /traffic/calibrate` 恢复原始计量 |
+| 域 2 | 3. 防火墙管理 | `/firewall` | 22 / 22 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `8c73adf`）：移除误导「全部节点」、Tab 1 动态防护同步置 `runtime_enabled=true`、新建规则支持目标节点+`both`+双栈、`firewall_linkage` 完整保留 L7 字段与 `log_sources`、Tab 3 补齐 L7/SYN/时长控件与组封禁 `broadcast-ban`、Tab 2 补齐 6 位 TOTP 敲门测试 |
 | 域 3 | 4. 入站管理 | `/inbounds` | 19 / 19 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `aaad3f8`）：`BuildOutboundFromInbound` 注入活跃 `user_inbound_credentials`（含 SS-2022 复合密钥），行内自检端到端 204 实测通过 |
 | 域 3 | 5. 出站管理 | `/outbounds` | 11 / 11 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `aaad3f8`）：`method`/`ss_method`、`reality_public_key`/`short_id`/uTLS、HTTP/SOCKS/TUIC 双凭证、编辑态盲测合并加密 secrets、`*float64` 防误显 `0.0 ms`、双内核出站 `transport`/`streamSettings` 编译全通 |
 | 域 3 | 6. 路由与规则 | `/routes` | 13 / 13 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `aaad3f8`）：双内核 `failover` 编译（sing-box `urltest` / Xray `balancers`+`observatory`）+ 前端自动初值 `direct`、列表反查中文源/虚拟入站名、Shadowrocket 后端导出 API、命中测试虚拟入站下拉与 `geoDraft` 清空 |
-| 域 4 | 7. 用户管理 | `/users` | 17 / 21 | 0 | 0 | 3 | 1 | **81.0%** | `kick` 广播 `revoke` 未补快照致 Agent 永久拉黑活跃用户；`reset-usage` 未截断 `quota_ledgers` 致订阅头不归零；重置 Token 提示硬编码 `/s/`；在线 IP 报错被弹框遮挡 |
-| 域 4 | 订阅引擎 | `panel/internal/sub/` | 7 / 12 | 0 | 0 | 5 | 0 | **58.3%** | 自定义 `sub_path` 时 Panel `/s/{token}` 未返 404；`kv_sync` `usageOnly` 每秒空转重编；`ssrf` singleflight 丢 `usedStale`；`parseExtraURI` 漏 gRPC/obfs/xhttp；重置后头不归零 |
-| 域 4 | 8. 流量统计 | `/stats` | 8 / 12 | 0 | 0 | 3 | 1 | **66.7%** | 侧栏徽章已随域 1 修复为动态绑定；仍待修 `endpoints.ts:1236` `slice(11,16)` 致 `7d` 全显 `16:00` 及 React key 重复、查询下界未对齐、刷新不更新 `now` |
+| 域 4 | 7. 用户管理 | `/users` | 21 / 21 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `1342b39`）：`kick` 走 `disconnect_only` 仅断连不写 `denied.json`、`reset-usage`/月重置写 `usage_reset_at` 截断 `quota_ledgers`、轮换 Token 遵循自定义 `sub_path`、在线 IP 报错弹框内联展示 |
+| 域 4 | 订阅引擎 | `panel/internal/sub/` | 12 / 12 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `1342b39`）：自定义 `sub_path` 时旧 `/s/{token}` 严格返 404、`kv_sync` 推后 `usageOnly` 防 1s 空转、`ssrf` singleflight 保留 `usedStale`、`parseExtraURI` 补全 gRPC/xhttp/obfs/congestion、重置后订阅头立即归零 |
+| 域 4 | 8. 流量统计 | `/stats` | 12 / 12 | 0 | 0 | 0 | 0 | **100.0%** | ✅ 已修复并实测验证（commit `1342b39`）：`statsFormat.ts` 按分桶粒度格式化（`1d` `MM-DD` / `5m`&`30m` 本地 `HH:MM`，零 React key 重复警告）、查询下界对齐分桶起点、点击刷新更新 `now` |
 | 域 5 | 9. 伪装站与证书 | `/decoy` | 12 / 15 | 0 | 0 | 3 | 0 | **80.0%** | 前端未传 `sync_dns:true` 永不触发 CF 解析；未传 `disable_cf_auto` 且后端无法清空旧 `cert_id`/`cf_credential_id`；前端 `.find` 非最长后缀；仅伪装站引用的 `file` 证书漏传路径 |
 | 域 5 | 10. CF 凭证与订阅设置 | `/settings-cf` | 11 / 14 | 0 | 1 | 1 | 1 | **78.6%** | 公开 KV 声称留空 Account ID 可自动获取但后端未实现；DNS 凭证「默认」角标写死 `idx===0`；SSH 2FA 静态文案写 10s（后端实为 12s） |
 | 域 5 | 11. CF 探针墙预览 | `/cf-edge` | 6 / 8 | 0 | 2 | 0 | 0 | **75.0%** | 顶栏「上次同步」显示浏览器 `new Date()`；Hero 在 `net_out/in_total=0` 时按 28%/72% 合成流量拆分 |
@@ -34,8 +34,8 @@
 | 域 6 | 14. 成本中心 | `/billing` | 9 / 10 | 0 | 0 | 1 | 0 | **90.0%** | 零红冲/零日摊严格达标；无 FX 快照时 `{rates:{USD:"1"}}` 非空跳过兜底致 Tab 1 1:1 折算，且未用后端付款日 `display_amount_micros` |
 | 域 7 | 15. AI 控制层 | `/ai` `lite-ctl` MCP | 8 / 11 | 1 | 0 | 1 | 1 | **72.7%** | 17 个 MCP 工具/Scoped Token/dry_run/幂等/审计全通；UI CLI 示例 `--tag` 在 `lite-ctl` 不存在；`lite-ctl` 缺 `--ca-cert`/`--insecure-tls`；`site:api` 徽章配色轻微不一致 |
 | 域 7 | Agent 运行时与双内核 | `agent/**` | 14 / 18 | 0 | 3 | 1 | 0 | **77.8%** | 真实内嵌 sing-box+xray/WSS/双回环伪装站/Netlink 6s 回滚全通；`net_static.json` 未回灌心跳且忽略 NIC 过滤；`journal:sshd`/纯 `iptables-restore`/`rocm-smi` 为降级缺口 |
-| — | **15 个管理菜单小计** | 15 Pages | **171 / 204** | **1** | **3** | **22** | **7** | **83.8%** | **顺位 1（域 3）与顺位 2（域 1）已全部清零并经单测+Playwright 实测验证** |
-| — | **全系统 19 模块总计** | Panel + Web + Agent + CF | **218 / 261** | **1** | **6** | **28** | **8** | **83.5%** | **Go 全量单测/构建、Web 18/18 单测/构建、CF 7/7 单测、域 3 & 域 1 Playwright 实机 E2E 全绿** |
+| — | **15 个管理菜单小计** | 15 Pages | **188 / 204** | **1** | **3** | **10** | **2** | **92.2%** | **顺位 1～4（域 3 / 域 1 / 域 4 / 域 2）已全部清零并经单测+Playwright 实测验证** |
+| — | **全系统 19 模块总计** | Panel + Web + Agent + CF | **240 / 261** | **1** | **6** | **11** | **3** | **92.0%** | **Go 全量单测/构建、Web 23/23 单测/构建、CF 7/7 单测、域 3 / 域 1 / 域 4 / 域 2 Playwright 实机 E2E 全绿** |
 
 ---
 
@@ -45,8 +45,8 @@
 |---:|---|---|---:|---|---|
 | **1** | **P0** | **域 3：`biz-proxy-core`**（入站 / 出站 / 路由） | **✅ 100%（已清零 · `aaad3f8`）** | ✅ 已修复并实测验证：全 12 项断层清零，真实内嵌 `sing-box v1.14.3` + `xray v26.6.27` 单测与实机 Playwright 验收全绿 | ✅ 已通过 Playwright + 真实 `lite-agent` 端到端 204 验收 |
 | **2** | **P0** | **域 1：`biz-auth-dash`**（登录 / 认证 / TLS / 仪表盘） | **✅ 100%（已清零 · `5332b0f`）** | ✅ 已修复并实测验证：全 7 项断层/Mock/样式偏离清零，Go + Web 单测与实机 Playwright 验收全绿 | ✅ 已通过 Playwright（TOTP 2FA、`/session/touch`、401 跳转、409 防锁死、仪表盘与成本中心对齐）验收 |
-| **3** | **P0** | **域 4：`biz-user-stats`**（用户 / 订阅引擎 / 流量统计） | 用户 81.0% / 订阅 58.3% / 统计 58.3% | ① `POST /users/{id}/kick` 改为独立踢线事件或即时补推 `proxy.config.apply`，不再永久拉黑活跃用户；② `reset-usage` 与月度重置记录 `usage_reset_at` 截断 `quota_ledgers`，保证 `Subscription-Userinfo` 与落地页立即归零；③ `panel/internal/sub/handlers.go` 校验自定义 `sub_path` 使旧 `/s/{token}` 返 404；修复 `kv_sync.go` `usageOnly` 1s 空转、`ssrf.go` `usedStale` 与 `parseExtraURI`；④ 修复 `/stats` `endpoints.ts:1236` 按桶粒度（`5m`/`30m` 本地时分、`1d` `MM-DD`）格式化与下界对齐分桶起点 | 踢线后用户可立即重连→清零用量后订阅头 `upload=0; download=0`→改 `sub_path` 后 `/s/` 404→`/stats` 切 `7d` 显示日期且零 React key 警告 |
-| **4** | **P1** | **域 2：`biz-server-fw`**（服务器 / 防火墙 / 动态防护） | 服务器 81.3% / 防火墙 72.7% | ① Tab 1 动态防护快捷开关同步置 `runtime_enabled=true`（或改走 policy 接口）；② 修复 `firewall_linkage.go:333-395` 保留既有 L7 策略字段与 `log_sources`；③ Tab 3 新增策略表单补齐 `log_source_id`/`syn_rate`/`ban_duration_sec`/L7 阈值控件；④ 选联动组手动封禁改调 `POST /protection/groups/{id}/broadcast-ban`；⑤ Tab 1 节点选择移除误导「全部节点」或实现全节点聚合；⑥ 修复 `/servers` 编辑清空到期日传 `""`、修 `billing_cycle_days ?? 30`、补重置时刻/时区与恢复原始计量 UI | 服务器改永久与一次性周期保存不丢→Tab 1 启停动态防护 Agent 生效→Tab 3 绑定 L7 日志源且 `proxy+enforce` 拦截生效→组封禁广播全成员 |
+| **3** | **P0** | **域 4：`biz-user-stats`**（用户 / 订阅引擎 / 流量统计） | **✅ 100%（已清零 · `1342b39`）** | ✅ 已修复并实测验证：全 13 项断层/样式偏离清零（`disconnect_only` 踢线、`usage_reset_at` 截断、自定义 `sub_path` 旧 `/s/` 返 404、`kv_sync` 防空转、`ssrf` `usedStale`、`parseExtraURI`、`statsFormat` 按桶格式化与边界对齐） | ✅ 已通过 Go + Web 单测与 Playwright 实机 E2E 验收（0 console 警告） |
+| **4** | **P1** | **域 2：`biz-server-fw`**（服务器 / 防火墙 / 动态防护） | **✅ 100%（已清零 · `8c73adf`）** | ✅ 已修复并实测验证：全 9 项断层/样式偏离清零（清空到期日传 `""`、`billing_cycle_days ?? 30`、Tab 2 重置时刻/时区/恢复原始计量、Tab 1 节点选择与动态防护 `runtime_enabled=true`、双栈+both 规则、`firewall_linkage` 保留 L7+`log_sources`、Tab 3 L7/SYN 控件与 `broadcast-ban`、Tab 2 6 位 TOTP 敲门） | ✅ 已通过 Go + Web 单测与 Playwright 实机 E2E 验收（0 console 警告） |
 | **5** | **P1** | **域 6：`biz-ops-billing`**（网络监控 / 通知 / 成本中心） | 监控 78.6% / 通知 87.5% / 成本 90.0% | ① 修复 `MonitorPage.tsx:115-118` 判空 `res.hops ?? []` 正确展示探测报错；② 校准 EWMA `MinSamples`（如 `5`）使其在 `60s/300s` 下可触发；③ 接通回程 Tier-1 `AS58807`/`AS10099` (`CMIN2`/`CUG`) 与 Tier-2/3 `BGPPrefixes`/`Tier3Lookup`；④ 通知页「发送测试消息」透传未保存表单覆盖字段；⑤ 成本中心修复无 FX 快照时 `{rates:{USD:"1"}}` 兜底与 Tab 1 消费 `display_amount_micros` | 失败 traceroute 展示清晰错误→TG 未保存直接测通→离线无 FX 时成本中心与仪表盘币种折算一致 |
 | **6** | **P1** | **域 5：`biz-decoy-cf`**（伪装站 / CF 设置 / 探针墙 / `cf-pages/`） | 伪装站 80.0% / CF设置 78.6% / 探针墙 75.0% / Edge 92.3% | ① `/decoy` 表单补「同步 CF A/AAAA 解析」勾选并发送 `sync_dns: true`，支持 `disable_cf_auto: true` 与清空 `cert_id`/`cf_credential_id`，改用最长后缀匹配，补齐仅伪装站引用的 `file` 证书路径下发；② `/settings-cf` 后端实现 Account ID 自动解析或去除留空文案、去掉 `idx===0` 假默认角标、同步 12s 文案；③ `/cf-edge` 改用真实同步时间戳并移除 28%/72% 合成拆分；④ `cf-pages/` 5 个 Legacy API 加 `try/catch` 及 `probeHtml.ts` 视觉对齐 | 伪装站清空证书/凭证与同步 DNS 生效→`/cf-edge` 无假时间/假流量拆分→`cf-pages` 回归测试全绿 |
 | **7** | **P2** | **域 7：`biz-agent-ai-run`**（Agent / AI 控制层 / `lite-ctl`） | AI 72.7% / Agent 77.8% | ① 修复 `AiControlPage.tsx:228` 示例命令 `--tag` → `--id` 及 `site:api` 徽章配色；② 为 `cmd/lite-ctl` 增加 `--ca-cert` / `--insecure-tls` 适配默认 IP-HTTPS 面板；③ `agent/cmd/lite-agent/main.go:524-526` 将 `TrafficLedger` (`net_static.json`) 与动态 `NICAllowlist`/`NICDenylist` 接入 `SystemMetricsPayload`；④ 视部署环境补齐 `journalctl` 尾随、`iptables-restore` 降级与 `rocm-smi` | `lite-ctl` 直连自签 HTTPS 面板调用成功→Agent 重启后心跳累计流量不归零且尊重 NIC 白/黑名单 |
@@ -103,7 +103,7 @@
 
 ---
 
-### 2. 服务器管理（`/servers`） — 13 / 16（81.3%）
+### 2. 服务器管理（`/servers`） — 16 / 16（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
@@ -113,10 +113,10 @@
 | 4 | `+ 添加服务器` → 3-Tab `.modal-lg` | ✅ 真可用 | `POST /api/v1/servers` 创建成功自动拉起部署弹框并携带一次性明文 `agent_token` |
 | 5 | Tab 1 基础与 SSH 端口（双向同步防火墙） | ✅ 真可用 | `PUT /api/v1/servers/{uuid}`；改 `ssh_port` 自动同步防火墙并推 `firewall.apply` (`servers.go:747-750`) |
 | 6 | Tab 2 标称带宽 / 月流量配额 / 5 种计费口径 | ✅ 真可用 | `NormalizeBandwidth` + `sum/max/min/up/down` (`traffic.go:19-71`) |
-| 7 | Tab 2 流量重置时间（重置日 / 重置时刻 / 时区） | 🎨 样式偏离原型 | `web/src/pages/ServersPage.tsx:772-782` 仅渲染 `traffic_reset_day`，缺失原型 `frontend_ui_design.html:3689-3705` 的 `重置时刻`/`重置时区` 与 `恢复原始计量` 按钮（后端 `servers.go:162-163,751-764` 已支持） |
+| 7 | Tab 2 流量重置时间（重置日 / 重置时刻 / 时区） | ✅ 已修复并实测验证 | `servers.go` / `traffic.go` / `service.go` 暴露 `traffic_reset_time`/`traffic_reset_tz` 与 `DELETE /api/v1/servers/{uuid}/traffic/calibrate`；`ServersPage.tsx` Tab 2 补齐重置时刻/重置时区 3 列网格与「恢复原始计量」按钮，单测 (`domain2_server_fw_test.go`) + Playwright 持久化验证通过（`8c73adf`） |
 | 8 | Tab 2 非破坏性流量校准（`提交校准`） | ✅ 真可用 | `POST /api/v1/servers/{uuid}/traffic/calibrate` → 写 `traffic_calibration_adjustments` 差额行，不篡改 `traffic_daily_ledgers` |
-| 9 | Tab 3 到期时间（留空为永久） | 🔌 前后端路径或字段不匹配 | 编辑清空到期日改永久静默失效：`web/src/pages/ServersPage.tsx:224` 发送 `billing_expired_at: null`，但 `panel/internal/ops/servers.go:167,702-705` `*string` 遇 `null` 视为 `nil` 直接跳过（仅识别 `""` 清空） |
-| 10 | Tab 3 账单周期（含 `0` 一次性） | 🔌 前后端路径或字段不匹配 | `web/src/pages/ServersPage.tsx:107` `toDraft` 写 `s.billing_cycle_days \|\| 30`，编辑 `billing_cycle_days=0`（一次性/永久）服务器时被静默重置为 `30`（月付），保存即覆盖 |
+| 9 | Tab 3 到期时间（留空为永久） | ✅ 已修复并实测验证 | `ServersPage.tsx` 编辑态清空到期日发送 `billing_expired_at: ""` 匹配后端 `*string` 置 `NULL`，单测 + Playwright 刷新持久化验证通过（`8c73adf`） |
+| 10 | Tab 3 账单周期（含 `0` 一次性） | ✅ 已修复并实测验证 | `ServersPage.tsx` `toDraft` 改为 `s.billing_cycle_days ?? 30` 保留一次性 `0`，KPI 月账单跳过一次性机，单测 (`domain2_server_fw.test.ts`) + Playwright 验证通过（`8c73adf`） |
 | 11 | Tab 3 周期金额 / 币种 / 快捷顺延 / 自动续费 | ✅ 真可用 | 整数微元 `billing_price_micros` + `addMonthsClamped` 月末截断，与成本中心同源 |
 | 12 | 弹框 `保存服务器信息` / `取消` | ✅ 真可用 | 联动失效 `['servers']` / `['firewall','ssh']` / `['dashboard']` |
 | 13 | 行操作 `部署` → 一键部署弹框（Linux/Docker） | ✅ 真可用 | 强约束 `https://.../install-agent.sh` + `wss://.../api/agent/ws` + 一次性 `?token=` + 非 root 3 Capabilities + A.3 调优（*微瑕：`ServersPage.tsx:928` 用 `md`，原型 `L3776` 为 `.modal-sm`*） |
@@ -126,30 +126,30 @@
 
 ---
 
-### 3. 防火墙管理（`/firewall`） — 16 / 22（72.7%）
+### 3. 防火墙管理（`/firewall`） — 22 / 22（100.0%）
 
 | # | 所属页签 / 控件 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 顶部 3 页签切换（端口与入站 / SSH 开放 / 动态防护） | ✅ 真可用 | `FirewallPage.tsx:513-525` |
-| 2 | Tab 1 节点下拉筛选（含 `全部节点`） | 🔌 前后端路径或字段不匹配 | `web/src/pages/FirewallPage.tsx:65,121-123,556-567` 提供 `全部节点`，但后端仅有单节点 `/api/v1/firewall/nodes/{uuid}/rules`，前端将 `all` 静默回退为 `servers[0]` 且无提示 |
+| 2 | Tab 1 节点下拉筛选 | ✅ 已修复并实测验证 | `FirewallPage.tsx` 移除误导「全部节点」选项，始终显式绑定选定服务器节点，Playwright 实测通过（`8c73adf`） |
 | 3 | Tab 1 来源筛选下拉 | ✅ 真可用 | `FirewallPage.tsx:195-199,568-576` |
 | 4 | Tab 1 `默认拒绝入站 (default_deny)` 开关 | ✅ 真可用 | 开启前 `ops/firewall.go:200-211` 调 `firewall.snapshot` fail-closed 拦截 ufw/firewalld；Agent `6s` 看门狗自动回滚（*注：`firewall.go:273` 忽略推送返回值，回滚不反写 DB*） |
-| 5 | Tab 1 `禁 Ping (block_ping)` 开关 | ✅ 真可用 | 双栈写入 `icmp/icmpv6 echo-request drop`（*注：`FirewallPage.tsx:215` 透传 `protection_enabled` 多推一次 `protection.apply`*） |
-| 6 | Tab 1 `单 IP 并发动态防护 (-200)` 快捷开关 | 🔌 前后端路径或字段不匹配 | `web/src/pages/FirewallPage.tsx:280-285,625-630` 仅置 `enabled=true` 未置 `runtime_enabled=true`（新节点默认 `false`），而 Agent `agent/internal/protection/engine.go:221` 判 `m.enabled = p.Enabled && p.RuntimeEnabled`，致 Tab 1 打开后内核未生效 |
+| 5 | Tab 1 `禁 Ping (block_ping)` 开关 | ✅ 真可用 | 双栈写入 `icmp/icmpv6 echo-request drop` |
+| 6 | Tab 1 `单 IP 并发动态防护 (-200)` 快捷开关 | ✅ 已修复并实测验证 | `FirewallPage.tsx` `handleToggleQuickProtection` 同步写入 `enabled: next, runtime_enabled: next` 并以 `enabled && runtime_enabled` 呈现真实内核状态，Playwright 实测验证通过（`8c73adf`） |
 | 7 | Tab 1 `策略与封禁 →` 跳转按钮 | ✅ 真可用 | `FirewallPage.tsx:637-643` 切换至 Tab 3 |
 | 8 | Tab 1 规则列表（入站联动 `[deny-others]` + 严禁 SSH） | ✅ 真可用 | 前后端双重过滤确认 Tab 1 零 SSH 规则（`firewall.go:279-293,336,1143-1146,1170` + `FirewallPage.tsx:185-194`），`去入站编辑` 跳 `/inbounds` |
-| 9 | Tab 1 `+ 新建防火墙规则` / 编辑 / 删除 `.modal-sm` | 🎨 样式偏离原型 | CRUD 真可用；但 `web/src/pages/FirewallPage.tsx:1672-1755` 缺失原型 `L3513-3548` 的「目标服务器」下拉，也缺少后端已支持（`firewall.go:1130`）的 `TCP+UDP (both)` 与双栈选项 |
+| 9 | Tab 1 `+ 新建防火墙规则` / 编辑 / 删除 `.modal-sm` | ✅ 已修复并实测验证 | `ops/firewall.go` 扩展支持 `stack="dual"` 与 `protocol="both"`（单次展开 4 条双栈/双协议规则并拦截 dual+单栈 CIDR）；`FirewallPage.tsx` 弹框补齐目标服务器、TCP+UDP 与双栈选项，单测 + Playwright 验证通过（`8c73adf`） |
 | 10 | Tab 2 全局 + 单节点 SSH 白名单增删 | ✅ 真可用 | `GET/POST /api/v1/firewall/ssh/whitelist` 自动规范化 `/32`/`/128` 并下发受影响节点 |
 | 11 | Tab 2 白名单 `✕` 移除 + 防锁死 (`>=1` CIDR) | ✅ 真可用 | 前后端双重拦截删空已收紧节点白名单 (`409 SSH_WHITELIST_LOCKOUT`) |
 | 12 | Tab 2 各服务器 `启用 SSH 收紧（默认关）` | ✅ 真可用 | 新服务器强制默认 `0` (`0001_init.sql:119`, `servers.go:416`)；开启强校验 `>=1` CIDR |
 | 13 | Tab 2 各服务器 `SSH 端口` 内联编辑 + `保存` | ✅ 真可用 | `PUT /api/v1/servers/{uuid}` 与 `/servers` 双向同步并下发 `firewall.apply` |
 | 14 | Tab 2 `临时开启 SSH` & `立即关闭` | ✅ 真可用 | `POST /api/v1/firewall/ssh/nodes/{uuid}/temp` → WSS `firewall.ssh_temp` → Agent `@ssh_temp4\|6` 内核原生 timeout Set |
-| 15 | Tab 2 `🔑 测试 CF 2FA 临时敲门` 按钮与弹框 | 🎨 样式偏离原型 | `web/src/pages/FirewallPage.tsx:887-898,1759-1825` 复用后台普通临时开启弹框（`source=panel`），未实现原型 `L2898-2952` `#sshKnockModal` 的 6 位 TOTP 校验与 CF KV 敲门测试 |
+| 15 | Tab 2 `🔑 测试 CF 2FA 临时敲门` 按钮与弹框 | ✅ 已修复并实测验证 | 新增 `POST /api/v1/firewall/ssh/nodes/{uuid}/knock-test` (`ops/firewall.go`) 校验 `cf_edge_config.ssh_totp_secret_enc` 6 位 RFC 6238 TOTP 并以 `source=cf_2fa` 授权；`FirewallPage.tsx` 还原独立 `#sshKnockModal`（范围/TTL/6 位输入/弹框内报错），单测 + Playwright 实测通过（`8c73adf`） |
 | 16 | Tab 3 节点选择器 + `enabled` / `runtime_enabled` 双开关 | ✅ 真可用 | `GET/PUT /api/v1/protection/nodes/{uuid}` → WSS `protection.apply` → Agent `table inet liteplus_protection` (`-200`) |
 | 17 | Tab 3 节点防护白名单增删 + 命中自动解封 | ✅ 真可用 | `protection.go:283-285,292-359` 自动撤销活跃本地/组封禁并推 `unban` |
-| 18 | Tab 3 防护策略列表/删除 & `新增防护策略` 表单 | 🔌 前后端路径或字段不匹配 | ① `web/src/pages/FirewallPage.tsx:92-105,1181-1252` state 已定义 `log_source_id`/`syn_rate`/`ban_duration_sec` 但 JSX **未渲染对应控件**（亦缺 L7 `request_threshold`/`paths`），致 UI 无法关联 L7 日志源、`proxy`-`enforce` 守卫不可达；② `panel/internal/nodemgt/firewall_linkage.go:333-395` 同步入站并发限流时用 `wsproto.ProtectionPolicySpec` 覆写 `policies_json`，剥离既有 L7 字段并漏发 `log_sources` |
-| 19 | Tab 3 L7 日志源增删 (`nginx`/`caddy`/`sshd`) | ✅ 真可用 | 持久化并校验 parser、单节点最多 1 条 `sshd` 与 `proxy`-`enforce` 守卫（受 #18 制约暂无法在 UI 被策略引用） |
-| 20 | Tab 3 封禁列表 / `手动封禁 IP` / `解封` & `全组解封` | 🔌 前后端路径或字段不匹配 | 单节点临时/永久封禁与全组解封可用；但选「关联组」手动封禁时 `web/src/pages/FirewallPage.tsx:367-373` 仅调单节点 `POST /protection/nodes/{uuid}/bans`，**未调后端已实现的 `POST /api/v1/protection/groups/{id}/broadcast-ban`** (`ops/service.go:280`) |
+| 18 | Tab 3 防护策略列表/删除 & `新增防护策略` 表单 | ✅ 已修复并实测验证 | ① `FirewallPage.tsx` 补齐 `syn_rate`/`ban_duration_sec`/`log_source_id`/L7 请求阈值/窗口/路径控件并在卡片展示，真实触发 `proxy+enforce` 后端守卫；② `nodemgt/firewall_linkage.go` 改用泛型 map 完整保留所有 L7 策略字段与 `log_sources` 下发，单测 (`domain2_linkage_test.go`) + Playwright 验证通过（`8c73adf`） |
+| 19 | Tab 3 L7 日志源增删 (`nginx`/`caddy`/`sshd`) | ✅ 真可用 | 持久化并校验 parser、单节点最多 1 条 `sshd` 与 `proxy`-`enforce` 守卫（现已可在 UI 直接关联策略） |
+| 20 | Tab 3 封禁列表 / `手动封禁 IP` / `解封` & `全组解封` | ✅ 已修复并实测验证 | `endpoints.ts` 新增 `useBroadcastGroupBanMutation`；`FirewallPage.tsx` 选中联动组时调用 `POST /api/v1/protection/groups/{id}/broadcast-ban` 全成员广播封禁，单测 + Playwright 跨节点验证通过（`8c73adf`） |
 | 21 | Tab 3 跨节点联动防护组 CRUD + 成员移出清理 | ✅ 真可用 | `.../leave` 剥离策略 `group_id`、撤销共享封禁、在线推空快照、离线落库 `ops_pending_group_leaves` |
 | 22 | 节点重连自动对账（Reconnect Reconciliation） | ✅ 真可用 | `panel/internal/ops/reconcile.go:143-301` 严格按序重放防火墙/临时 SSH/动态防护/组快照/离线退组/封禁/待应用配置 |
 
@@ -219,7 +219,7 @@
 
 ---
 
-### 7. 用户管理（`/users`） — 17 / 21（81.0%）
+### 7. 用户管理（`/users`） — 21 / 21（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
@@ -230,57 +230,57 @@
 | 5 | 表格行内状态 `<Switch>` | ✅ 真可用 | 切 `disabled` 时即时 `broadcastUserRevoke` + 推节点快照 + 标脏 CF KV |
 | 6 | 表格行「复制订阅链接」 | ✅ 真可用 | `copyText(buildSubUrl(u))`（含 `execCommand('copy')` 非 HTTPS 兜底） |
 | 7 | 表格行「订阅」预览弹框（6 大 `?target=` 复制） | ✅ 真可用 | 读取 `cf_edge_config` 拼装 URL，支持 6 主流客户端直链复制 |
-| 8 | 重置订阅 Token（预览弹框 & Tab 1） | 🔌 前后端路径或字段不匹配 | `panel/internal/nodemgt/handlers.go:938-949` 仅返 `UserSubscriptionSummary` 无 `subscription_url`；`web/src/api/endpoints.ts:1027` 回退硬编码 `` `/s/${token}` ``，致 `UsersPage.tsx:406` Toast 忽略自定义 `sub_path` |
+| 8 | 重置订阅 Token（预览弹框 & Tab 1） | ✅ 已修复并实测验证 | `nodemgt/users.go` `RotateUserSubscription` 返回遵循 `cf_edge_config.sub_path` 的真实 `subscription_url`；`endpoints.ts`/`UsersPage.tsx` 去除硬编码 `/s/`，单测 + Playwright 验证通过（`1342b39`） |
 | 9 | 表格行「删除」按钮 | ✅ 真可用 | 级联删 + 踢线 + 推快照 + 删 CF KV `sub:<token>` |
 | 10 | `.modal-lg` Tab 1 基础资料 | ✅ 真可用 | 字段绑定完整 |
 | 11 | Tab 1 `🔄 轮换全部入站密钥` | ✅ 真可用 | `POST /api/v1/users/{id}/credentials/rotate` → 独立 CSPRNG 轮换 + 推快照 + CF KV |
-| 12 | Tab 1 `⚡ 强制踢线` | 🔌 前后端路径或字段不匹配 | `panel/internal/nodemgt/users.go:1182-1190` 广播 `proxy.user.revoke` 后**未补发 `proxy.config.apply`**，而 `agent/internal/proxy/interceptor.go:334-345,522-524` 将用户写入持久化 `denied.json`，导致活跃用户被永久拉黑直至发生其他配置下发 |
+| 12 | Tab 1 `⚡ 强制踢线` | ✅ 已修复并实测验证 | `wsproto.ProxyUserRevokePayload` 新增 `disconnect_only`，Agent `Interceptor.KickUser` 仅断连不写入 `denied.json`，活跃用户可立即重连，单测 (`interceptor_kick_test.go`, `domain4_user_stats_test.go`) + Playwright 验证通过（`1342b39`） |
 | 13 | Tab 2 流量上限 / 重置日 / 快捷预设 / `+100 GB 临时扩容` | ✅ 真可用 | 直接配额（无临时流量表），北京时间 00:00 月末截断重置 |
-| 14 | Tab 2 `清零已用` (`POST /users/{id}/reset-usage`) | 🔌 前后端路径或字段不匹配 | `panel/internal/nodemgt/users.go:1060-1077`（及月度重置 `users.go:1116-1120`）仅清 `proxy_users.used_bytes` 未截断 `quota_ledgers`；`panel/internal/sub/service.go:176-185` 汇总全历史 `quota_ledgers` 且 `landing.go:145-148` 用其覆盖 `used=0`，致订阅头与落地页清零后仍显旧用量 |
+| 14 | Tab 2 `清零已用` (`POST /users/{id}/reset-usage`) | ✅ 已修复并实测验证 | 新增 `0002_usage_reset_at.sql`；`ResetUserUsage` 与月度重置写入 `usage_reset_at`，`sub/service.go` 截断 `quota_ledgers` 并在归零后立即输出 `upload=0; download=0`，单测 + Playwright 验证通过（`1342b39`） |
 | 15 | Tab 2 到期时间 / 限速 / IP 上限 / 快捷续期 | ✅ 真可用 | `expires_at: ""` 显式清空为 `NULL` 设为永久 |
 | 16 | Tab 3 入站授权（物理+中文虚拟入站） | ✅ 真可用 | 单事务替换 `user_grants`，撤销保留原密钥 |
 | 17 | Tab 4 外部链接 CRUD (`link`/`subscription`) | ✅ 真可用 | 增删改/启停/类型切换/`name_prefix`/`expires_at`/`last_error` 全贯通 |
 | 18 | 弹框底栏「保存并同步节点 / CF KV」 | ✅ 真可用 | 单事务落库 + 推节点 + 标脏 CF KV |
 | 19 | 授权数徽章 → 快速授权 `.modal-md` | ✅ 真可用 | 仅提交 `{ id, grants }`，保留原凭证不断网 |
 | 20 | 在线 IP 徽章 → 在线 IP `.modal-sm` | ✅ 真可用 | 45s 窗口 + 过滤 loopback/unspecified |
-| 21 | 在线 IP 弹框 `🧹 清除在线 IP 并踢线` | 🎨 样式偏离原型 | `POST /api/v1/users/{id}/clear-ips` 全链路真可用，但 `web/src/pages/UsersPage.tsx:1449` 失败时写入主页面 `setErrorState(err)` 被弹框遮挡，弹框内未渲染错误 |
+| 21 | 在线 IP 弹框 `🧹 清除在线 IP 并踢线` | ✅ 已修复并实测验证 | `UsersPage.tsx` 为在线 IP 弹框增加独立 `ipModalError` 状态并在弹框内联渲染 `<FeedbackBanner />`，Playwright 验证通过（`1342b39`） |
 
 ---
 
-### 7.5 订阅引擎与旧订阅迁移（`panel/internal/sub/` + `lite-ctl migrate-legacy-subs`） — 7 / 12（58.3%）
+### 7.5 订阅引擎与旧订阅迁移（`panel/internal/sub/` + `lite-ctl migrate-legacy-subs`） — 12 / 12（100.0%）
 
 | # | 功能 / 机制 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 8 目标零模板编译器 (`mihomo`..`v2ray`) | ✅ 真可用 | 内置 CN Direct / AI / Streaming / Crypto 非美 / 广告拦截预设 (`compiler.go:56-733`) |
-| 2 | 8 级 UA 识别链 + `?target=` 覆盖 | ✅ 真可用 | Panel `ua.go:34-137` 完整对齐（*注：`cf-pages/functions/lib/subscription.ts:20-25,34` 未支持别称且 `surge-mac` 漏 `darwin`*） |
+| 2 | 8 级 UA 识别链 + `?target=` 覆盖 | ✅ 真可用 | Panel `ua.go:34-137` 完整对齐 |
 | 3 | 逐节点兼容性过滤 + `DIRECT` 兜底 | ✅ 真可用 | `compiler.go:108-172` |
-| 4 | 外部订阅 25 段 SSRF 防护与缓存 | 🔌 前后端路径或字段不匹配 | 25 段 CIDR、无代理、≤3跳、6s、2MiB、Dial 钉死 IP、5m/30s 缓存均到位；但 `panel/internal/sub/ssrf.go:218-226` singleflight 并发等待者固定返回 `usedStale=false`，上游故障时 `service.go:468` 丢弃陈旧降级节点 |
-| 5 | 外部链接 URI 解析聚合 (`parseExtraURI`) | 🔌 前后端路径或字段不匹配 | `panel/internal/sub/service.go:606-622` 遗漏 `serviceName`(gRPC)、`spx`、`obfs`/`obfs-password`、`congestion_control`，并将 `httpupgrade`/`xhttp` 的 `path`/`host` 误填 `WSPath`/`WSHost` |
-| 6 | 动态 `sub_path` 免重启生效 | 🔌 前后端路径或字段不匹配 | `panel/internal/sub/handlers.go:22,108-110` 固定挂载 `/s/{token}` 未校验 `resolveLiveSubPath(r) == "s"`，改自定义路径后旧 `/s/{token}` 仍返回 200（CF Pages 侧已正确返 404） |
-| 7 | 锁定响应头 (`Subscription-Userinfo` 等) | 🔌 前后端路径或字段不匹配 | 同「用户管理 #14」：`panel/internal/sub/service.go:176-185` 致清零/月重置后 `upload`/`download` 不归零 |
+| 4 | 外部订阅 25 段 SSRF 防护与缓存 | ✅ 已修复并实测验证 | `panel/internal/sub/ssrf.go` 在 `flightCall` 增加 `usedStale` 字段使 singleflight 全部等待者均能获得陈旧降级节点，单测 (`domain4_sub_fixes_test.go`) 通过（`1342b39`） |
+| 5 | 外部链接 URI 解析聚合 (`parseExtraURI`) | ✅ 已修复并实测验证 | `panel/internal/sub/service.go` 补全 `serviceName`(gRPC)、`spx`、`alpn`、`obfs`/`obfs-password`、`congestion_control` 及 `httpupgrade`/`xhttp` `HTTPPath`/`HTTPHost` 正确映射，单测通过（`1342b39`） |
+| 6 | 动态 `sub_path` 免重启生效 | ✅ 已修复并实测验证 | `panel/internal/sub/handlers.go` 在 `/s/{token}` 校验 `resolveLiveSubPath(r) == "s"`，改自定义 `sub_path` 后旧 `/s/{token}` 严格返回 `404`，单测 + Playwright 验证通过（`1342b39`） |
+| 7 | 锁定响应头 (`Subscription-Userinfo` 等) | ✅ 已修复并实测验证 | `panel/internal/sub/service.go` 按 `usage_reset_at` 截断 `quota_ledgers`，清零/月重置后 `Subscription-Userinfo` 与落地页立即返回 `upload=0; download=0`，单测 + Playwright 验证通过（`1342b39`） |
 | 8 | 富只读 HTML 落地页（离线二维码 + 零换链） | ✅ 真可用 | Panel (`landing.go`) 与 CF Pages (`subscription.ts`) 均含具体节点、复制 URI、离线 ISO/IEC 18004 SVG QR、6 端导入、零轮换按钮 |
-| 9 | CF KV `sub:<token>` 2s 防抖同步 | 🔌 前后端路径或字段不匹配 | `panel/internal/sub/kv_sync.go:220-224,271` 对 `usageOnly=true` 未移出或延后检查，1s 定时器每秒重复查库/拉远程订阅/编译 8 目标长达 60 分钟 |
+| 9 | CF KV `sub:<token>` 2s 防抖同步 | ✅ 已修复并实测验证 | `panel/internal/sub/kv_sync.go` 跳过未达阈值 `usageOnly` 时推后 `debounceAt` 并在 `SweepPendingKVSync` 统一检查，彻底消除 1s 空转重编，单测通过（`1342b39`） |
 | 10 | `POST /api/v1/sub/sync-kv` & `/sub/preview/{id}` | ✅ 真可用 | 手动推 KV 与按 `?target=` 预览真可用 |
 | 11 | CLI `lite-ctl migrate-legacy-subs` 只读迁移 | ✅ 真可用 | `migrate_legacy.go:73` 严格 `mode=ro`，仅迁用户基础+32-hex Token+`sub_path`，支持 `--dry-run`/`--sync-cf-kv` |
 | 12 | API `POST /api/v1/sub/migrate-legacy` | ✅ 真可用 | Session-Only 鉴权 + 审计记录 (`handlers.go:41,211-230`) |
 
 ---
 
-### 8. 流量统计（`/stats`） — 8 / 12（66.7%）
+### 8. 流量统计（`/stats`） — 12 / 12（100.0%）
 
 | # | 控件 / 功能 | 状态 | 全链路证据与问题定位 (`file:line`) |
 |---:|---|---|---|
 | 1 | 顶部全局「统计开关」(`<Switch>`) | ✅ 真可用 | `GET/PUT /api/v1/stats/config` 持久化并推送在线节点 `StatsOn` |
 | 2 | 左侧导航栏「流量统计」徽章状态 | ✅ 已修复并实测验证 | 已随域 1 修复（`5332b0f`）：`AppShell.tsx` 动态绑定 `useStatsConfig()`，Playwright 验证开关切换即时同步 `开启`/`关闭` |
 | 3 | 顶部用户筛选下拉 | ✅ 真可用 | 同时透传 `user_id` 到 `/stats/nodes` 与 `/stats/domains` |
-| 4 | 顶部 `↻ 刷新` 按钮与更新时间 | 🎨 样式偏离原型 | 拉取真实数据，但 `web/src/pages/StatsPage.tsx:32` 将 `now` 固化于首次挂载，点击刷新后 `rangeHeaderText` (`L127-143`) 不更新 |
+| 4 | 顶部 `↻ 刷新` 按钮与更新时间 | ✅ 已修复并实测验证 | `StatsPage.tsx` 将 `now` 改为 `useState(() => new Date())` 并在点击刷新时更新，Playwright 验证通过（`1342b39`） |
 | 5 | Section 1 统计范围切换 (`7d` / `3d` / `1d`) | ✅ 真可用 | `GET /api/v1/stats/nodes?range=7d\|3d\|1d` |
 | 6 | Section 1 4 项 KPI + 分段占比条 + 节点/虚拟入站明细表 | ✅ 真可用 | 1:1 对齐原型 `L993-1043`，正确聚合虚拟入站 `[name]` 与合计行 |
 | 7 | Section 2 节点筛选下拉 + 主域名搜索框 | ✅ 真可用 | 透传 `node_uuid` 与 `domain` (`root_domain LIKE`) |
-| 8 | Section 2 时间窗口 (`30m`/`24h`/`7d`/`custom`) | 🔌 前后端路径或字段不匹配 | `panel/internal/nodemgt/usage_stats.go:520-522,550-551` 过滤 `bucket_start >= FormatUTC(fromTime)` 未向下对齐分桶起点，致 `30m` 及非整点 `custom` 丢失首个活跃分桶 |
+| 8 | Section 2 时间窗口 (`30m`/`24h`/`7d`/`custom`) | ✅ 已修复并实测验证 | `nodemgt/usage_stats.go` 将 `fromTime` 向下对齐至 `5m`/`30m`/CST `1d` 分桶起点，边界活跃分桶零丢失，单测 (`domain4_user_stats_test.go`) 通过（`1342b39`） |
 | 9 | 三级滚动聚合 (`5m`/`30m`/`1d`) + 5m 清理 | ✅ 真可用 | `panel/internal/app/app.go:277,290` 每 5 分钟调度 `PruneAndTrimStatsBuckets` |
-| 10 | Section 2 时段总流量堆叠图 (`#2563eb`/`#14b8a6`) | 🔌 前后端路径或字段不匹配 | `web/src/api/endpoints.ts:1236` 用 `pt.bucket_start.slice(11, 16)` 截 UTC 时分；因 `1d` 桶存 CST 00:00 即 `T16:00:00Z` (`usage_stats.go:267-270`)，致 `7d` 与跨日 `custom` 所有柱子 X 轴全显 `16:00`，且 `30m`/`24h` 显 UTC |
-| 11 | Section 2 Top-20 主域名粘性热力矩阵表 | 🔌 前后端路径或字段不匹配 | 同 #10：`web/src/api/endpoints.ts:1236` + `web/src/pages/StatsPage.tsx:612` (`key={b.label}`) 致 `7d` 模式 7 列日期表头全显 `16:00` 并触发 React 重复 key 警告 |
+| 10 | Section 2 时段总流量堆叠图 (`#2563eb`/`#14b8a6`) | ✅ 已修复并实测验证 | 新增 `web/src/lib/statsFormat.ts` 按分桶粒度格式化（`1d` 为 CST `MM-DD`、`5m`/`30m` 为本地 `HH:MM`），单测 (`statsFormat.test.ts`) + Playwright 验证通过（`1342b39`） |
+| 11 | Section 2 Top-20 主域名粘性热力矩阵表 | ✅ 已修复并实测验证 | `endpoints.ts` 保留 `bucket_start` + `StatsPage.tsx` 使用 `key={b.bucket_start ?? ...}`，`7d` 显示唯一日期表头且零 React 重复 key 警告，Playwright 验证通过（`1342b39`） |
 | 12 | WSS 用量闭环 (`metrics.usage` → `QuotaLedger` → `ack` → 10% `sync_quota`) | ✅ 真可用 | `agent/cmd/lite-agent/main.go:585-599` → `wsproto.UsageDedupKey` → `usage_stats.go:149-257` → `ws/hub.go:384-389` → `wsclient/client.go:153,233-244` 全闭环 |
 
 ---

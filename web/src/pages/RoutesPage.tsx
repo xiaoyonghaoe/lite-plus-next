@@ -85,7 +85,7 @@ const EMPTY_ROUTE: RouteDraft = {
 };
 
 const DEFAULT_GEO: GeoDataSourceConfig = {
-  repo: 'xiaoyong/geo-rules',
+  repo: 'xiaoyonghaoe/geo-rules',
   branch: 'release',
   path_prefix: '',
   mirror_base_url: 'https://cdn.jsdelivr.net/gh/{repo}@{branch}/{path}',

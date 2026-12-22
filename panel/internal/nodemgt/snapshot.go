@@ -274,9 +274,15 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		}
 		payload.Routes = append(payload.Routes, spec)
 
-		// Collect referenced geo assets from manifest.
+		// Collect referenced geo assets from manifest (both sing-box .srs and xray .dat).
 		for _, d := range rt.Domains {
 			if dr, err := georule.ParseDomainRule(d); err == nil && dr.Kind == georule.DomainKindGeosite {
+				if _, seenDat := geoRefsSeen["geosite_dat"]; !seenDat {
+					geoRefsSeen["geosite_dat"] = struct{}{}
+					if a, ok := s.findManifestAsset(ctx, "geosite_dat", "geosite"); ok {
+						payload.GeoAssets = append(payload.GeoAssets, a)
+					}
+				}
 				key := "geosite_srs:" + dr.Value
 				if _, seen := geoRefsSeen[key]; !seen {
 					geoRefsSeen[key] = struct{}{}
@@ -288,6 +294,12 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		}
 		for _, ip := range rt.IPs {
 			if ir, err := georule.ParseIPRule(ip); err == nil && (ir.Kind == georule.IPKindGeoIP || ir.Kind == georule.IPKindGeoIPPrivate) {
+				if _, seenDat := geoRefsSeen["geoip_dat"]; !seenDat {
+					geoRefsSeen["geoip_dat"] = struct{}{}
+					if a, ok := s.findManifestAsset(ctx, "geoip_dat", "geoip"); ok {
+						payload.GeoAssets = append(payload.GeoAssets, a)
+					}
+				}
 				key := "geoip_srs:" + ir.Value
 				if _, seen := geoRefsSeen[key]; !seen {
 					geoRefsSeen[key] = struct{}{}

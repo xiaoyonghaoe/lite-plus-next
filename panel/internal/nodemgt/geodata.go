@@ -33,11 +33,49 @@ type GeoDataConfig struct {
 
 // GeoManifest represents the compiled geo-rules manifest.json with strict_parity validation.
 type GeoManifest struct {
+	SchemaVersion int                    `json:"schema_version,omitempty"`
+	Version       string                 `json:"version"`
+	Ref           string                 `json:"ref,omitempty"`
+	ContentSHA256 string                 `json:"content_sha256"`
+	StrictParity  bool                   `json:"strict_parity"`
+	BuiltAt       string                 `json:"built_at"`
+	GeneratedAt   string                 `json:"generated_at,omitempty"`
+	Assets        []wsproto.GeoAssetRef  `json:"assets"`
+	Geosites      []georule.CatalogEntry `json:"geosites,omitempty"`
+	GeoIPs        []georule.CatalogEntry `json:"geoips,omitempty"`
+}
+
+type rawGeoFileEntry struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+type rawGeoRuleEntry struct {
+	Code  string           `json:"code"`
+	Label string           `json:"label"`
+	Group string           `json:"group"`
+	Count int              `json:"count"`
+	SRS   *rawGeoFileEntry `json:"srs"`
+}
+
+type rawGeoManifestV1 struct {
+	SchemaVersion int                   `json:"schema_version"`
 	Version       string                `json:"version"`
+	Ref           string                `json:"ref"`
 	ContentSHA256 string                `json:"content_sha256"`
 	StrictParity  bool                  `json:"strict_parity"`
 	BuiltAt       string                `json:"built_at"`
+	GeneratedAt   string                `json:"generated_at"`
 	Assets        []wsproto.GeoAssetRef `json:"assets"`
+	Dat           struct {
+		Geosite *rawGeoFileEntry `json:"geosite"`
+		GeoIP   *rawGeoFileEntry `json:"geoip"`
+	} `json:"dat"`
+	Rules struct {
+		Geosite []rawGeoRuleEntry `json:"geosite"`
+		GeoIP   []rawGeoRuleEntry `json:"geoip"`
+	} `json:"rules"`
 }
 
 // GeoCatalogResponse combines built-in catalog entries with the synced manifest status.
@@ -50,7 +88,7 @@ type GeoCatalogResponse struct {
 
 func defaultGeoDataConfig() GeoDataConfig {
 	return GeoDataConfig{
-		OwnerRepo:            "lite-plus/geo-rules",
+		OwnerRepo:            "xiaoyonghaoe/geo-rules",
 		Branch:               "release",
 		PathPrefix:           "",
 		MirrorBaseURL:        "https://cdn.jsdelivr.net/gh/{repo}@{branch}/{path}",
@@ -76,11 +114,28 @@ func (s *Service) GetGeoDataConfig(ctx context.Context) (GeoDataConfig, error) {
 	return cfg, nil
 }
 
+func normalizeGeoOwnerRepo(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, pref := range []string{"https://github.com/", "http://github.com/", "github.com/"} {
+		if strings.HasPrefix(strings.ToLower(s), pref) {
+			s = s[len(pref):]
+			break
+		}
+	}
+	s = strings.Trim(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	parts := strings.Split(s, "/")
+	if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
+		return parts[0] + "/" + parts[1]
+	}
+	return s
+}
+
 // UpdateGeoDataConfig validates and saves geo-rules repository settings.
 func (s *Service) UpdateGeoDataConfig(ctx context.Context, in GeoDataConfig) (GeoDataConfig, error) {
-	in.OwnerRepo = strings.TrimSpace(in.OwnerRepo)
+	in.OwnerRepo = normalizeGeoOwnerRepo(in.OwnerRepo)
 	if in.OwnerRepo == "" || !strings.Contains(in.OwnerRepo, "/") {
-		return GeoDataConfig{}, apierr.BadRequest(apierr.CodeValidationFailed, "owner_repo must be in 'owner/repo' format").
+		return GeoDataConfig{}, apierr.BadRequest(apierr.CodeValidationFailed, "owner_repo must be in 'owner/repo' format (e.g. xiaoyonghaoe/geo-rules)").
 			WithField("owner_repo")
 	}
 	in.Branch = strings.TrimSpace(in.Branch)
@@ -163,11 +218,84 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 		return nil, false, err
 	}
 
-	var manifest GeoManifest
-	if err := json.Unmarshal(body, &manifest); err != nil {
+	var rawManifest rawGeoManifestV1
+	if err := json.Unmarshal(body, &rawManifest); err != nil {
 		return nil, false, fmt.Errorf("decode geo manifest: %w", err)
 	}
-	// Resolve relative URLs in manifest assets against MirrorBaseURL.
+	builtAt := rawManifest.BuiltAt
+	if builtAt == "" {
+		builtAt = rawManifest.GeneratedAt
+	}
+	manifest := GeoManifest{
+		SchemaVersion: rawManifest.SchemaVersion,
+		Version:       rawManifest.Version,
+		Ref:           rawManifest.Ref,
+		ContentSHA256: rawManifest.ContentSHA256,
+		StrictParity:  rawManifest.StrictParity,
+		BuiltAt:       builtAt,
+		GeneratedAt:   rawManifest.GeneratedAt,
+		Assets:        rawManifest.Assets,
+	}
+
+	// Normalize schema_version 1 structured dat + rules.{geosite,geoip} into unified Assets & Catalog.
+	if len(manifest.Assets) == 0 {
+		if rawManifest.Dat.Geosite != nil && rawManifest.Dat.Geosite.Path != "" {
+			manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
+				Kind:   "geosite_dat",
+				Code:   "geosite",
+				URL:    cfg.BuildGeoAssetURL(rawManifest.Dat.Geosite.Path),
+				SHA256: rawManifest.Dat.Geosite.SHA256,
+			})
+		}
+		if rawManifest.Dat.GeoIP != nil && rawManifest.Dat.GeoIP.Path != "" {
+			manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
+				Kind:   "geoip_dat",
+				Code:   "geoip",
+				URL:    cfg.BuildGeoAssetURL(rawManifest.Dat.GeoIP.Path),
+				SHA256: rawManifest.Dat.GeoIP.SHA256,
+			})
+		}
+		for _, r := range rawManifest.Rules.Geosite {
+			if r.Code == "" {
+				continue
+			}
+			manifest.Geosites = append(manifest.Geosites, georule.CatalogEntry{
+				Type:        "geosite",
+				Code:        r.Code,
+				Category:    mapGeoGroupToCategory(r.Group),
+				Description: r.Label,
+			})
+			if r.SRS != nil && r.SRS.Path != "" {
+				manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
+					Kind:   "geosite_srs",
+					Code:   r.Code,
+					URL:    cfg.BuildGeoAssetURL(r.SRS.Path),
+					SHA256: r.SRS.SHA256,
+				})
+			}
+		}
+		for _, r := range rawManifest.Rules.GeoIP {
+			if r.Code == "" {
+				continue
+			}
+			manifest.GeoIPs = append(manifest.GeoIPs, georule.CatalogEntry{
+				Type:        "geoip",
+				Code:        r.Code,
+				Category:    mapGeoGroupToCategory(r.Group),
+				Description: r.Label,
+			})
+			if r.SRS != nil && r.SRS.Path != "" {
+				manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
+					Kind:   "geoip_srs",
+					Code:   r.Code,
+					URL:    cfg.BuildGeoAssetURL(r.SRS.Path),
+					SHA256: r.SRS.SHA256,
+				})
+			}
+		}
+	}
+
+	// Resolve any remaining relative URLs in manifest assets against MirrorBaseURL.
 	for i := range manifest.Assets {
 		if !strings.HasPrefix(manifest.Assets[i].URL, "http://") && !strings.HasPrefix(manifest.Assets[i].URL, "https://") {
 			manifest.Assets[i].URL = cfg.BuildGeoAssetURL(manifest.Assets[i].URL)
@@ -243,16 +371,47 @@ func (s *Service) StartGeoManifestScheduler(ctx context.Context) {
 	}()
 }
 
-// GetGeoCatalog returns the authoritative built-in geosite/geoip catalog + current config/manifest.
+func mapGeoGroupToCategory(group string) string {
+	g := strings.TrimSpace(group)
+	switch {
+	case strings.Contains(g, "直连") || strings.Contains(strings.ToLower(g), "local"):
+		return "local"
+	case strings.Contains(g, "国内") || strings.EqualFold(g, "cn"):
+		return "cn"
+	case strings.Contains(g, "拦截") || strings.Contains(g, "广告") || strings.EqualFold(g, "block"):
+		return "block"
+	case strings.Contains(strings.ToUpper(g), "AI"):
+		return "ai"
+	case strings.Contains(g, "媒体") || strings.Contains(g, "流媒体"):
+		return "media"
+	case strings.Contains(g, "金融") || strings.Contains(g, "加密"):
+		return "crypto"
+	default:
+		if g == "" {
+			return "proxy"
+		}
+		return g
+	}
+}
+
+// GetGeoCatalog returns the synced manifest catalog (falling back to built-in geosite/geoip catalog) + current config/manifest.
 func (s *Service) GetGeoCatalog(ctx context.Context) (GeoCatalogResponse, error) {
 	cfg, err := s.GetGeoDataConfig(ctx)
 	if err != nil {
 		return GeoCatalogResponse{}, err
 	}
 	manifest, _ := s.GetGeoManifest(ctx)
+	geosites := georule.BuiltinGeosites
+	geoips := georule.BuiltinGeoIPs
+	if manifest != nil && len(manifest.Geosites) > 0 {
+		geosites = manifest.Geosites
+	}
+	if manifest != nil && len(manifest.GeoIPs) > 0 {
+		geoips = manifest.GeoIPs
+	}
 	return GeoCatalogResponse{
-		Geosites: georule.BuiltinGeosites,
-		GeoIPs:   georule.BuiltinGeoIPs,
+		Geosites: geosites,
+		GeoIPs:   geoips,
 		Config:   cfg,
 		Manifest: manifest,
 	}, nil

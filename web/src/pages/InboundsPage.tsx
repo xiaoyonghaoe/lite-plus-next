@@ -1345,10 +1345,10 @@ export function InboundsPage() {
                                 key={v.id}
                                 type="button"
                                 onClick={() => openEdit(inb, v.id)}
-                                title={`点击就地改名虚拟入站 v${v.id}（不断网）`}
+                                title={`虚拟入站固定编号 #${v.id}（点击就地改名不断网）`}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md pill-primary text-[11px] hover:opacity-85 transition"
                               >
-                                <span className="font-mono opacity-75">v{v.id}</span>
+                                <span className="font-mono opacity-75">#{v.id}</span>
                                 <span>{v.name}</span>
                                 <span className="opacity-65 text-[10px]">✏️</span>
                               </button>
@@ -1478,8 +1478,8 @@ export function InboundsPage() {
       {/* Bottom 3-Item Guardrail Strip (1:1 Prototype L606-610) */}
       <div className="px-4 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
         <span>
-          🛡️ <strong>权密分离</strong>：虚拟入站绑定不可变 ID（
-          <code className="font-mono">v1/v2…</code>），改名不断网、不丢授权与路由
+          🛡️ <strong>权密分离</strong>：虚拟入站使用固定内部编号（
+          <code className="font-mono">#1/#2…</code>），改名不断网、不丢授权与路由
         </span>
         <span>
           🔥 <strong>落地防误伤</strong>：白名单中转自动追加{' '}
@@ -1953,17 +1953,17 @@ export function InboundsPage() {
                   </select>
                 </label>
               </div>
-              {draft.share_strategy !== 'none' && (
+              {draft.share_strategy === 'other' ? (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <label className="sm:col-span-2 space-y-1">
                     <span className="text-[var(--muted-foreground)]">
-                      公开地址（写进订阅给客户端连接）
+                      公开地址（写进订阅给客户端连接） <span className="text-[var(--error)]">*</span>
                     </span>
                     <input
                       type="text"
                       value={draft.public_host}
                       onChange={(e) => setDraft({ ...draft, public_host: e.target.value })}
-                      placeholder="例如 cdn.example.com（留空跟随节点策略）"
+                      placeholder="例如 cdn.example.com 或中转入口 IP"
                       className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
                     />
                   </label>
@@ -1980,7 +1980,15 @@ export function InboundsPage() {
                     />
                   </label>
                 </div>
-              )}
+              ) : draft.share_strategy !== 'none' ? (
+                <div className="text-[11px] text-[var(--muted-foreground)]">
+                  订阅将自动使用
+                  {draft.share_strategy === 'listen'
+                    ? `监听地址（${draft.listen && draft.listen !== '0.0.0.0' && draft.listen !== '::' ? draft.listen : selectedServer?.ipv4 || selectedServer?.ipv6 || '节点 IP'}:${draft.port}）`
+                    : `节点默认地址（${draft.tls_domain || selectedServer?.ipv4 || selectedServer?.ipv6 || '节点域名/IP'}:${draft.port}）`}
+                  ，无需填写公开地址；如需填中转入口或 CDN 域名，请切换为「其他」。
+                </div>
+              ) : null}
             </div>
 
             {/* Section 3: Virtual Inbounds (List ABOVE Add Input + Solid Primary Button) */}
@@ -1989,8 +1997,9 @@ export function InboundsPage() {
                 <div>
                   <span className="font-semibold">虚拟入站（支持中文 · 就地改名不断网）</span>
                   <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-                    每条虚拟入站拥有不可变 ID（如 <code className="font-mono">v1</code>），点{' '}
-                    <strong>✏️ 改名</strong> 仅改展示名不断网；删除才会回收授权与独立密钥
+                    同一物理端口可拆出多个分流入口（如「日本流媒体」「AI 专线」）；编号（如{' '}
+                    <code className="font-mono">#1</code>）是内部固定标识而非版本号，点{' '}
+                    <strong>✏️ 改名</strong> 仅改展示名不断网
                   </div>
                 </div>
                 <span className="px-2 py-0.5 rounded-full pill-primary shrink-0">权密分离</span>
@@ -2002,7 +2011,7 @@ export function InboundsPage() {
                     <div key={v.id} className="px-3 py-2 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <Pill variant="primary" className="font-mono">
-                          v{v.id}
+                          #{v.id}
                         </Pill>
                         {editingVirtId === v.id ? (
                           <div className="flex items-center gap-1.5 flex-1">

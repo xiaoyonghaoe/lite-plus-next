@@ -41,6 +41,8 @@ import type {
   ProtectionPolicy,
 } from '@/api/types';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   Card,
   CardContent,
@@ -1672,11 +1674,9 @@ export function FirewallPage() {
                     </div>
                   </div>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={showRevokedBans}
-                      onChange={(e) => setShowRevokedBans(e.target.checked)}
-                      className="accent-[var(--primary)]"
+                      onCheckedChange={(next) => setShowRevokedBans(next === true)}
                     />
                     <span>显示已解封历史</span>
                   </label>
@@ -2115,30 +2115,16 @@ export function FirewallPage() {
 
           <div className="space-y-1.5">
             <Label>放行范围</Label>
-            <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 border border-border/60">
-              <button
-                type="button"
-                onClick={() => setKnockScope('my_ip')}
-                className={`py-1.5 px-2.5 rounded-md font-medium transition-all ${
-                  knockScope === 'my_ip'
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                仅放行当前 IP (推荐)
-              </button>
-              <button
-                type="button"
-                onClick={() => setKnockScope('all')}
-                className={`py-1.5 px-2.5 rounded-md font-medium transition-all ${
-                  knockScope === 'all'
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                临时放行全部公网
-              </button>
-            </div>
+            <SegmentedTabs
+              value={knockScope}
+              onValueChange={setKnockScope}
+              listClassName="grid w-full grid-cols-2"
+              triggerClassName="py-1.5"
+              tabs={[
+                { key: 'my_ip', label: '仅放行当前 IP (推荐)' },
+                { key: 'all', label: '临时放行全部公网' },
+              ]}
+            />
             <div className="text-[11px] text-muted-foreground">
               边缘端采用 Cloudflare 不可伪造头 <code className="font-mono">CF-Connecting-IP</code>
             </div>
@@ -2146,29 +2132,18 @@ export function FirewallPage() {
 
           <div className="space-y-1.5">
             <Label>自动关闭时长（nftables 原生 timeout）</Label>
-            <div className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1 border border-border/60">
-              {(
-                [
-                  [900, '15 分钟'],
-                  [1800, '30 分钟'],
-                  [7200, '2 小时'],
-                  [21600, '6 小时'],
-                ] as const
-              ).map(([ttl, label]) => (
-                <button
-                  key={ttl}
-                  type="button"
-                  onClick={() => setKnockTtlSec(ttl)}
-                  className={`py-1.5 rounded-md font-medium transition-all ${
-                    knockTtlSec === ttl
-                      ? 'bg-card text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              value={String(knockTtlSec)}
+              onValueChange={(v) => setKnockTtlSec(Number(v))}
+              listClassName="grid w-full grid-cols-4"
+              triggerClassName="py-1.5"
+              tabs={[
+                { key: '900', label: '15 分钟' },
+                { key: '1800', label: '30 分钟' },
+                { key: '7200', label: '2 小时' },
+                { key: '21600', label: '6 小时' },
+              ]}
+            />
           </div>
 
           <div className="space-y-1.5">

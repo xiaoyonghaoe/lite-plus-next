@@ -13,8 +13,10 @@ import {
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input, Label } from '@/components/ui/input';
 import { AppSelect, type SelectOption } from '@/components/ui/select';
+import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   useDeleteMonitorTargetMutation,
   useMonitorTargets,
@@ -414,32 +416,14 @@ export function MonitorPage() {
         onChange={setKind}
         right={
           <>
-            <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
-              <button
-                type="button"
-                onClick={() => setViewMode('server')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all ${
-                  viewMode === 'server'
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <Server className="h-3.5 w-3.5" />
-                <span>服务器视图</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('target')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all ${
-                  viewMode === 'target'
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <Globe className="h-3.5 w-3.5" />
-                <span>监控节点视图</span>
-              </button>
-            </div>
+            <SegmentedTabs
+              value={viewMode}
+              onValueChange={setViewMode}
+              tabs={[
+                { key: 'server', label: '服务器视图', icon: <Server className="h-3.5 w-3.5" /> },
+                { key: 'target', label: '监控节点视图', icon: <Globe className="h-3.5 w-3.5" /> },
+              ]}
+            />
             <Button onClick={openNew}>
               <Plus className="h-3.5 w-3.5" />
               <span>新增监控目标</span>
@@ -489,47 +473,36 @@ export function MonitorPage() {
           }
         />
       ) : viewMode === 'server' ? (
-        /* Server View: Clean Structured Cards with Target Rows */
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        /* Server View: Compact 3-4 Column Cards */
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3.5">
           {servers.map((srv) => {
             const flag = regionFlag(srv.region_override || srv.region);
             const boundCount = targets.filter((t) => t.bound_node_uuids.includes(srv.uuid)).length;
             return (
-              <Card key={srv.uuid} className="overflow-hidden">
-                <div className="px-4 py-3 border-b border-border bg-muted/20 flex items-center justify-between gap-3">
+              <Card key={srv.uuid} className="overflow-hidden flex flex-col">
+                <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm text-foreground truncate">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-[13px] text-foreground truncate">
                         {flag} {srv.name}
                       </span>
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                          srv.online
-                            ? 'bg-emerald-500/10 text-[var(--success)]'
-                            : 'bg-destructive/10 text-[var(--error)]'
+                        className={`h-2 w-2 rounded-full shrink-0 ${
+                          srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
                         }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
-                          }`}
-                        />
-                        {srv.online ? '在线' : '离线'}
-                      </span>
+                        title={srv.online ? '在线' : '离线'}
+                      />
                     </div>
-                    <div className="text-[11px] font-mono text-muted-foreground mt-0.5 tabular-nums">
-                      {srv.ipv4 || srv.uuid.slice(0, 8)}
+                    <div className="text-[11px] font-mono text-muted-foreground mt-0.5 truncate tabular-nums">
+                      {srv.ipv4 || srv.uuid.slice(0, 8)} · {boundCount}/{targets.length}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[11px] tabular-nums text-muted-foreground mr-1">
-                      {boundCount}/{targets.length} 已绑定
-                    </span>
+                  <div className="flex items-center gap-1 shrink-0">
                     <Button
                       variant="outline"
                       size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, true)}
-                      className="bg-card"
+                      className="bg-card px-2"
                     >
                       全选
                     </Button>
@@ -537,7 +510,7 @@ export function MonitorPage() {
                       variant="ghost"
                       size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, false)}
-                      className="text-muted-foreground hover:text-foreground"
+                      className="px-2 text-muted-foreground hover:text-foreground"
                     >
                       清空
                     </Button>
@@ -555,26 +528,21 @@ export function MonitorPage() {
                     return (
                       <div
                         key={t.id}
-                        className={`px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                        className={`px-3.5 py-2 flex items-center justify-between gap-2 transition-colors ${
                           bound ? 'hover:bg-muted/25' : 'bg-muted/10 opacity-75 hover:opacity-100'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleBinding(t, srv.uuid)}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left group"
-                        >
-                          <span
-                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
-                              bound
-                                ? 'border-primary bg-primary text-primary-foreground shadow-sm'
-                                : 'border-input bg-card text-transparent group-hover:border-foreground/40'
-                            }`}
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <Checkbox
+                            checked={bound}
+                            onCheckedChange={() => void handleToggleBinding(t, srv.uuid)}
+                            aria-label={`切换 ${srv.name} 监听 ${t.name}`}
+                          />
+                          <div
+                            className="min-w-0 flex-1 cursor-pointer"
+                            onClick={() => void handleToggleBinding(t, srv.uuid)}
                           >
-                            <Check className="h-3 w-3" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1">
                               <span
                                 className={`text-xs font-medium truncate ${
                                   bound ? 'text-foreground' : 'text-muted-foreground'
@@ -583,21 +551,24 @@ export function MonitorPage() {
                                 {t.name}
                               </span>
                               {kind === 'return_route' && t.expected_route && (
-                                <span className="rounded bg-muted px-1.5 py-0 text-[10px] text-muted-foreground shrink-0">
-                                  期望 {t.expected_route}
+                                <span className="rounded bg-muted px-1 py-0 text-[10px] text-muted-foreground shrink-0">
+                                  {t.expected_route}
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] font-mono text-muted-foreground/80 truncate mt-0.5">
+                            <div
+                              className="text-[10px] font-mono text-muted-foreground/80 truncate"
+                              title={t.target}
+                            >
                               {t.target}
                             </div>
                           </div>
-                        </button>
+                        </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-1 shrink-0">
                           {bound && (
                             <span
-                              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
+                              className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
                             >
                               {metric.text}
                             </span>
@@ -607,13 +578,13 @@ export function MonitorPage() {
                               type="button"
                               onClick={() => void handleToggleCnReachability(t, srv.uuid)}
                               title="切换大陆可达性联合判定"
-                              className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                              className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                                 cnEnabled
                                   ? 'border-emerald-500/30 bg-emerald-500/10 text-[var(--success)]'
                                   : 'border-border bg-card text-muted-foreground hover:text-foreground'
                               }`}
                             >
-                              <span>大陆可达</span>
+                              <span>大陆</span>
                               {cnEnabled && <Check className="h-2.5 w-2.5" />}
                             </button>
                           )}
@@ -624,12 +595,12 @@ export function MonitorPage() {
                               disabled={probingKey === probeKey}
                               onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
                               title="立即执行一次探测"
-                              className="h-7 w-7 text-muted-foreground hover:text-primary"
+                              className="h-6 w-6 text-muted-foreground hover:text-primary"
                             >
                               {probingKey === probeKey ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                <Loader2 className="h-3 w-3 animate-spin" />
                               ) : (
-                                <Play className="h-3.5 w-3.5" />
+                                <Play className="h-3 w-3" />
                               )}
                             </Button>
                           )}
@@ -638,9 +609,9 @@ export function MonitorPage() {
                             size="icon"
                             onClick={() => openEdit(t)}
                             title={`编辑目标 ${t.name}`}
-                            className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                            className="h-6 w-6 text-muted-foreground hover:text-foreground"
                           >
-                            <Pencil className="h-3.5 w-3.5" />
+                            <Pencil className="h-3 w-3" />
                           </Button>
                         </div>
                       </div>
@@ -652,33 +623,38 @@ export function MonitorPage() {
           })}
         </div>
       ) : (
-        /* Target Node View: Clean Structured Cards with Server Rows */
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        /* Target Node View: Compact 3-4 Column Cards */
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3.5">
           {targets.map((t) => (
-            <Card key={t.id} className="overflow-hidden">
-              <div className="px-4 py-3 border-b border-border bg-muted/20 flex items-start justify-between gap-3">
+            <Card key={t.id} className="overflow-hidden flex flex-col">
+              <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-semibold text-sm text-foreground">{t.name}</span>
+                    <span className="font-semibold text-[13px] text-foreground truncate">
+                      {t.name}
+                    </span>
                     <Pill variant="muted" className="text-[10px] font-mono px-1.5 py-0">
-                      {t.interval_sec}s · IPv{t.ip_version}
+                      {t.interval_sec}s · v{t.ip_version}
                     </Pill>
                     {t.expected_route && (
                       <Pill variant="success" className="text-[10px] px-1.5 py-0">
-                        期望 {t.expected_route}
+                        {t.expected_route}
                       </Pill>
                     )}
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground mt-0.5 truncate">
+                  <div
+                    className="font-mono text-[10px] text-muted-foreground mt-0.5 truncate"
+                    title={t.target}
+                  >
                     {t.target}
                   </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
                   <Button
                     variant="outline"
                     size="xs"
                     onClick={() => void handleBatchTarget(t, true)}
-                    className="bg-card"
+                    className="bg-card px-2"
                   >
                     全选
                   </Button>
@@ -687,9 +663,9 @@ export function MonitorPage() {
                     size="icon"
                     onClick={() => openEdit(t)}
                     title={`编辑目标 ${t.name}`}
-                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                    className="h-6 w-6 text-muted-foreground hover:text-foreground"
                   >
-                    <Pencil className="h-3.5 w-3.5" />
+                    <Pencil className="h-3 w-3" />
                   </Button>
                   <Button
                     variant="ghost"
@@ -703,9 +679,9 @@ export function MonitorPage() {
                       }
                     }}
                     title={`删除目标 ${t.name}`}
-                    className="h-7 w-7 text-muted-foreground hover:text-[var(--error)] hover:bg-destructive/10"
+                    className="h-6 w-6 text-muted-foreground hover:text-[var(--error)] hover:bg-destructive/10"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3 w-3" />
                   </Button>
                 </div>
               </div>
@@ -722,47 +698,44 @@ export function MonitorPage() {
                   return (
                     <div
                       key={srv.uuid}
-                      className={`px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                      className={`px-3.5 py-2 flex items-center justify-between gap-2 transition-colors ${
                         bound ? 'hover:bg-muted/25' : 'bg-muted/10 opacity-75 hover:opacity-100'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleBinding(t, srv.uuid)}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left group"
-                      >
-                        <span
-                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
-                            bound
-                              ? 'border-primary bg-primary text-primary-foreground shadow-sm'
-                              : 'border-input bg-card text-transparent group-hover:border-foreground/40'
-                          }`}
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <Checkbox
+                          checked={bound}
+                          onCheckedChange={() => void handleToggleBinding(t, srv.uuid)}
+                          aria-label={`切换 ${srv.name} 绑定 ${t.name}`}
+                        />
+                        <div
+                          className="min-w-0 flex-1 cursor-pointer"
+                          onClick={() => void handleToggleBinding(t, srv.uuid)}
                         >
-                          <Check className="h-3 w-3" />
-                        </span>
-                        <div className="min-w-0 flex-1 flex items-center gap-2">
-                          <span
-                            className={`text-xs font-medium truncate ${
-                              bound ? 'text-foreground' : 'text-muted-foreground'
-                            }`}
-                          >
-                            {flag} {srv.name}
-                          </span>
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                              srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
-                            }`}
-                          />
-                          <span className="text-[11px] font-mono text-muted-foreground/80 truncate hidden sm:inline">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-xs font-medium truncate ${
+                                bound ? 'text-foreground' : 'text-muted-foreground'
+                              }`}
+                            >
+                              {flag} {srv.name}
+                            </span>
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
+                              }`}
+                            />
+                          </div>
+                          <div className="text-[10px] font-mono text-muted-foreground/80 truncate">
                             {srv.ipv4 || srv.uuid.slice(0, 8)}
-                          </span>
+                          </div>
                         </div>
-                      </button>
+                      </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
                         {bound && (
                           <span
-                            className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
+                            className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
                           >
                             {metric.text}
                           </span>
@@ -772,13 +745,13 @@ export function MonitorPage() {
                             type="button"
                             onClick={() => void handleToggleCnReachability(t, srv.uuid)}
                             title="切换大陆可达性联合判定"
-                            className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                            className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                               cnEnabled
                                 ? 'border-emerald-500/30 bg-emerald-500/10 text-[var(--success)]'
                                 : 'border-border bg-card text-muted-foreground hover:text-foreground'
                             }`}
                           >
-                            <span>大陆可达</span>
+                            <span>大陆</span>
                             {cnEnabled && <Check className="h-2.5 w-2.5" />}
                           </button>
                         )}
@@ -789,12 +762,12 @@ export function MonitorPage() {
                             disabled={probingKey === probeKey}
                             onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
                             title="立即执行一次探测"
-                            className="h-7 w-7 text-muted-foreground hover:text-primary"
+                            className="h-6 w-6 text-muted-foreground hover:text-primary"
                           >
                             {probingKey === probeKey ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <Loader2 className="h-3 w-3 animate-spin" />
                             ) : (
-                              <Play className="h-3.5 w-3.5" />
+                              <Play className="h-3 w-3" />
                             )}
                           </Button>
                         )}

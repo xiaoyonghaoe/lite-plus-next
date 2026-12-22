@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { formatApiError } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { Pill, type PillVariant } from './Pill';
+import { UnderlineTabs } from './tabs';
 
 /**
  * Declarative Sonner Toast bridge: whenever `error` or `success` changes to a non-empty value,
@@ -146,33 +147,9 @@ export function PageTabs<T extends string>({
   right?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-      <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 overflow-x-auto whitespace-nowrap border border-border/60">
-        {tabs.map((tab) => {
-          const isActive = tab.key === active;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => onChange(tab.key)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
-                isActive
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <span>{tab.label}</span>
-              {tab.badge && (
-                <Pill variant={isActive ? 'primary' : 'muted'} className="text-[10px] px-1.5 py-0">
-                  {tab.badge}
-                </Pill>
-              )}
-            </button>
-          );
-        })}
-      </div>
-      {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
+    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border text-xs">
+      <UnderlineTabs tabs={tabs} value={active} onValueChange={onChange} />
+      {right && <div className="flex flex-wrap items-center gap-2 pb-2">{right}</div>}
     </div>
   );
 }

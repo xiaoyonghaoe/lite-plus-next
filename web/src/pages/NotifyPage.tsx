@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input, Label } from '@/components/ui/input';
+import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   useNotifyConfig,
   useSaveNotifyConfigMutation,
@@ -300,24 +301,19 @@ export function NotifyPage() {
                 永不拦截恢复与登录通知
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
-              {SILENCE_TIERS.map((tier) => (
-                <button
-                  key={tier.mode}
-                  type="button"
-                  onClick={() =>
-                    void applyAndPersistRulePatch({ silence_mode: tier.mode }, `静默模式（${tier.label}）`)
-                  }
-                  className={`flex-1 px-2 py-1 rounded-md text-xs transition ${
-                    cfg.silence_mode === tier.mode
-                      ? 'bg-card text-foreground shadow-sm font-medium'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {tier.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              value={cfg.silence_mode}
+              onValueChange={(nextMode) => {
+                const found = SILENCE_TIERS.find((t) => t.mode === nextMode);
+                void applyAndPersistRulePatch(
+                  { silence_mode: nextMode },
+                  `静默模式（${found?.label ?? nextMode}）`,
+                );
+              }}
+              listClassName="flex w-full flex-wrap"
+              triggerClassName="flex-1"
+              tabs={SILENCE_TIERS.map((tier) => ({ key: tier.mode, label: tier.label }))}
+            />
           </Card>
         </div>
 

@@ -14,6 +14,7 @@ import { DateTimePicker } from '@/components/ui/date-picker';
 import { Input } from '@/components/ui/input';
 import { Pill } from '@/components/ui/Pill';
 import { AppSelect, type SelectOption } from '@/components/ui/select';
+import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   useProxyUsers,
   useServers,
@@ -483,29 +484,16 @@ export function StatsPage() {
         {/* Time Window Selector + Date Range + Granularity Pill */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
-              {(
-                [
-                  ['30m', '最近30分钟'],
-                  ['24h', '最近24小时'],
-                  ['7d', '最近7天'],
-                  ['custom', '自定义'],
-                ] as const
-              ).map(([w, label]) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => setDomainWindow(w)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all ${
-                    domainWindow === w
-                      ? 'bg-card text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              value={domainWindow}
+              onValueChange={setDomainWindow}
+              tabs={[
+                { key: '30m', label: '最近30分钟' },
+                { key: '24h', label: '最近24小时' },
+                { key: '7d', label: '最近7天' },
+                { key: 'custom', label: '自定义' },
+              ]}
+            />
             <span className="text-muted-foreground tabular-nums">{rangeHeaderText}</span>
           </div>
           <Pill variant="primary" className="text-[11px]">

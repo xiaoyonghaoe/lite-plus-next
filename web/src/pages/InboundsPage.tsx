@@ -42,6 +42,8 @@ import type {
   VirtualInboundItem,
 } from '../api/types';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { UnderlineTabs } from '@/components/ui/tabs';
 import {
   Card,
   Table,
@@ -1568,25 +1570,11 @@ export function InboundsPage() {
           if (!realityProbeModalOpen) setModalOpen(false);
         }}
         tabs={
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60 overflow-x-auto whitespace-nowrap text-xs">
-            {visibleTabs.map((t) => {
-              const active = activeTab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setActiveTab(t.key)}
-                  className={`rounded-md px-3 py-1.5 font-medium transition-all whitespace-nowrap ${
-                    active
-                      ? 'bg-card text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
+          <UnderlineTabs
+            tabs={visibleTabs}
+            value={activeTab}
+            onValueChange={setActiveTab}
+          />
         }
         footerLeft={
           <span
@@ -1955,15 +1943,13 @@ export function InboundsPage() {
                   )}
                   {cap.showAllowTransparent && (
                     <label className="flex items-center gap-2 text-muted-foreground cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.allow_transparent}
-                        onChange={(e) =>
-                          setDraft({ ...draft, allow_transparent: e.target.checked })
+                        onCheckedChange={(next) =>
+                          setDraft({ ...draft, allow_transparent: next === true })
                         }
-                        className="accent-primary"
                       />
-                      允许透明代理 (allow_transparent，仅 HTTP + Xray)
+                      <span>允许透明代理 (allow_transparent，仅 HTTP + Xray)</span>
                     </label>
                   )}
                 </div>
@@ -2580,13 +2566,11 @@ export function InboundsPage() {
                   />
                 </label>
                 <label className="flex items-center gap-2 pt-5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={draft.grpc_multi}
-                    onChange={(e) => setDraft({ ...draft, grpc_multi: e.target.checked })}
-                    className="accent-primary"
+                    onCheckedChange={(next) => setDraft({ ...draft, grpc_multi: next === true })}
                   />
-                  启用 MultiMode (grpc_multi)
+                  <span>启用 MultiMode (grpc_multi)</span>
                 </label>
               </div>
             )}
@@ -2935,11 +2919,9 @@ export function InboundsPage() {
                     key={proto}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border bg-card cursor-pointer font-mono hover:bg-accent transition"
                   >
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={destOverrideSet.has(proto)}
-                      onChange={() => toggleDestOverride(proto)}
-                      className="accent-primary"
+                      onCheckedChange={() => toggleDestOverride(proto)}
                     />
                     {proto}
                   </label>

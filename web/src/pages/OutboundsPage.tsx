@@ -28,6 +28,7 @@ import { NumberInput } from '@/components/ui/NumberInput';
 import { Pill } from '@/components/ui/Pill';
 import { AppSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/Switch';
+import { UnderlineTabs } from '@/components/ui/tabs';
 import { ALL_PROTOCOLS } from '../lib/inboundRules';
 import {
   applyParsedOutboundToDraft,
@@ -445,27 +446,14 @@ export function OutboundsPage() {
         subtitle="支持粘贴分享链接或从已有入站一键导入 · 禁用保留名 direct / block"
         onClose={() => setEditOpen(false)}
         tabs={
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60 text-xs">
-            {(
-              [
-                ['basic', '1. 基础与多节点部署'],
-                ['stream', '2. 传输 · 安全'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setModalTab(k)}
-                className={`rounded-md px-3 py-1.5 font-medium transition-all ${
-                  modalTab === k
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <UnderlineTabs
+            value={modalTab}
+            onValueChange={setModalTab}
+            tabs={[
+              { key: 'basic', label: '1. 基础与多节点部署' },
+              { key: 'stream', label: '2. 传输 · 安全' },
+            ]}
+          />
         }
         footerLeft={
           <Button

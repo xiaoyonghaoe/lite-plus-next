@@ -80,7 +80,7 @@ export function Modal({
 
           {/* Optional Fixed Tab Bar */}
           {tabs && (
-            <div className="px-5 pt-2.5 pb-2 border-b border-border shrink-0 overflow-x-auto bg-muted/35">
+            <div className="px-5 pt-2 border-b border-border shrink-0 overflow-x-auto bg-card">
               {tabs}
             </div>
           )}

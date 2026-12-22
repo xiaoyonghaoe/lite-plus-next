@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Card,
   Table,
@@ -1268,16 +1269,15 @@ export function BillingPage() {
                     return (
                       <TableRow key={item.server_uuid} className={checked ? '' : 'opacity-60'}>
                         <TableCell className="px-4">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={checked}
                             disabled={updateSelectionsMutation.isPending}
-                            onChange={() =>
+                            onCheckedChange={() =>
                               void handlePersistSelections([
                                 { server_uuid: item.server_uuid, selected: !checked },
                               ])
                             }
-                            className="accent-[var(--primary)]"
+                            aria-label={`选择续费 ${item.server_name}`}
                           />
                         </TableCell>
                         <TableCell className="px-4 font-semibold whitespace-nowrap">

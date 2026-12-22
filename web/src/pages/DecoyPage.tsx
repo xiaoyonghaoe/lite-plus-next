@@ -26,6 +26,7 @@ import {
 } from '@/api/endpoints';
 import type { CertItem, DecoySiteItem } from '@/api/types';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Card,
   CardContent,
@@ -849,12 +850,10 @@ export function DecoyPage() {
                 由主控面板调用 Cloudflare DNS API 自动写入该节点的 A/AAAA 解析（Agent 永不接触 CF Token）
               </div>
             </div>
-            <input
-              type="checkbox"
+            <Checkbox
               disabled={!decoyDraft.cf_credential_id}
               checked={Boolean(decoyDraft.sync_dns && decoyDraft.cf_credential_id)}
-              onChange={(e) => setDecoyDraft({ ...decoyDraft, sync_dns: e.target.checked })}
-              className="w-4 h-4 accent-[var(--primary)] disabled:opacity-40"
+              onCheckedChange={(next) => setDecoyDraft({ ...decoyDraft, sync_dns: next === true })}
             />
           </label>
         </div>

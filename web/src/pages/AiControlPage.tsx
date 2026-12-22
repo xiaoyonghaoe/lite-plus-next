@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/card';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { AppSelect } from '@/components/ui/select';
+import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   useAiTools,
   useApiTokens,
@@ -601,22 +602,14 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
       {tab === 'audit' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
-              {(['all', 'admin', 'ai', 'system', 'cf_edge'] as const).map((a) => (
-                <button
-                  key={a}
-                  type="button"
-                  onClick={() => setActorFilter(a)}
-                  className={`px-2.5 py-1 rounded-md text-xs transition ${
-                    actorFilter === a
-                      ? 'bg-card text-foreground shadow-sm font-medium'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {a === 'all' ? '全部主体' : a}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              value={actorFilter}
+              onValueChange={setActorFilter}
+              tabs={(['all', 'admin', 'ai', 'system', 'cf_edge'] as const).map((a) => ({
+                key: a,
+                label: a === 'all' ? '全部主体' : a,
+              }))}
+            />
             <Button
               variant="outline"
               size="sm"

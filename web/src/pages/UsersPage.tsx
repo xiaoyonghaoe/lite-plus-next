@@ -40,6 +40,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { DatePicker } from '@/components/ui/date-picker';
 import { EmptyState, FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
 import { Input, Label } from '@/components/ui/input';
@@ -48,6 +49,7 @@ import { NumberInput } from '@/components/ui/NumberInput';
 import { Pill } from '@/components/ui/Pill';
 import { AppSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/Switch';
+import { UnderlineTabs } from '@/components/ui/tabs';
 import { copyText, formatBytes, formatDateShort, formatDateTime } from '@/lib/format';
 
 const NUMBER_INPUT_CLASS =
@@ -827,25 +829,11 @@ export function UsersPage() {
         subtitle="直接配置流量上限与限速 · 权密分离独立密钥 · 保留原订阅 Token"
         onClose={() => setEditOpen(false)}
         tabs={
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60 whitespace-nowrap">
-            {modalTabs.map((t) => {
-              const active = activeTab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setActiveTab(t.key)}
-                  className={`inline-flex items-center rounded-md px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
-                    active
-                      ? 'bg-card text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
+          <UnderlineTabs
+            tabs={modalTabs}
+            value={activeTab}
+            onValueChange={setActiveTab}
+          />
         }
         footerLeft={
           modalError ? (
@@ -1176,10 +1164,9 @@ export function UsersPage() {
                           : 'border-border bg-muted/40 hover:border-foreground/30'
                       }`}
                     >
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={checked}
-                        onChange={() =>
+                        onCheckedChange={() =>
                           setDraft((prev) => ({
                             ...prev,
                             grants: toggleGrantInList(
@@ -1189,7 +1176,6 @@ export function UsersPage() {
                             ),
                           }))
                         }
-                        className="w-4 h-4 accent-[var(--primary)] shrink-0"
                       />
                       <div className="min-w-0">
                         <div className="font-medium truncate text-foreground">{opt.label}</div>
@@ -1266,13 +1252,11 @@ export function UsersPage() {
                         </div>
                         <div className="flex items-center gap-2.5">
                           <label className="inline-flex items-center gap-1.5 cursor-pointer text-foreground">
-                            <input
-                              type="checkbox"
+                            <Checkbox
                               checked={it.enabled}
-                              onChange={(e) =>
-                                updateExtraLink(it.id, { enabled: e.target.checked })
+                              onCheckedChange={(next) =>
+                                updateExtraLink(it.id, { enabled: next === true })
                               }
-                              className="accent-[var(--primary)]"
                             />
                             <span>启用</span>
                           </label>
@@ -1418,15 +1402,13 @@ export function UsersPage() {
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={checked}
-                      onChange={() =>
+                      onCheckedChange={() =>
                         setGrantDraft((prev) =>
                           toggleGrantInList(prev, opt.inbound_id, opt.virtual_inbound_id),
                         )
                       }
-                      className="w-4 h-4 accent-[var(--primary)] shrink-0"
                     />
                     <div className="min-w-0">
                       <div className="font-medium truncate text-foreground">{opt.label}</div>

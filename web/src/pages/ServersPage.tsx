@@ -13,6 +13,7 @@ import {
 import { DatePicker, TimePicker } from '@/components/ui/date-picker';
 import { Input, Label } from '@/components/ui/input';
 import { AppSelect, type SelectOption } from '@/components/ui/select';
+import { SegmentedTabs, UnderlineTabs } from '@/components/ui/tabs';
 import {
   useCalibrateTrafficMutation,
   useDeleteServerMutation,
@@ -657,28 +658,15 @@ export function ServersPage() {
         subtitle="SSH 端口自动同步至「防火墙管理 → SSH 开放规则」· 账单周期自动同步至「成本中心」"
         onClose={() => setEditOpen(false)}
         tabs={
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
-            {(
-              [
-                ['basic', '基础与 SSH 端口'],
-                ['traffic', '带宽与流量重置'],
-                ['billing', '到期时间与账单周期'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setEditTab(k)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
-                  editTab === k
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <UnderlineTabs
+            value={editTab}
+            onValueChange={setEditTab}
+            tabs={[
+              { key: 'basic', label: '基础与 SSH 端口' },
+              { key: 'traffic', label: '带宽与流量重置' },
+              { key: 'billing', label: '到期时间与账单周期' },
+            ]}
+          />
         }
         footer={
           <>
@@ -1050,30 +1038,14 @@ export function ServersPage() {
       >
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
-              <button
-                type="button"
-                onClick={() => setInstallPlatform('linux')}
-                className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
-                  installPlatform === 'linux'
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Linux (systemd)
-              </button>
-              <button
-                type="button"
-                onClick={() => setInstallPlatform('docker')}
-                className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
-                  installPlatform === 'docker'
-                    ? 'bg-card text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Docker
-              </button>
-            </div>
+            <SegmentedTabs
+              value={installPlatform}
+              onValueChange={setInstallPlatform}
+              tabs={[
+                { key: 'linux', label: 'Linux (systemd)' },
+                { key: 'docker', label: 'Docker' },
+              ]}
+            />
             {(installGraceUntil ||
               installQuery.data?.previous_token_expires_at ||
               activeInstallServer?.previous_token_expires_at) && (

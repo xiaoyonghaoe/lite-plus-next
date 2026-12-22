@@ -2,8 +2,10 @@ import { Cloud, KeyRound, LayoutGrid, List, Shield } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input, Label } from '@/components/ui/input';
 import { AppSelect } from '@/components/ui/select';
+import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   useCfEdgeConfig,
   useDashboardSummary,
@@ -244,32 +246,14 @@ export function CfEdgePreviewPage() {
               : '隐藏 UUID 路径经 CF Pages Functions 服务端比对 SSH_SECRET_KV，额外展示 SSH 2FA 临时开关；错路径一律 404'}
           </div>
         </div>
-        <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
-          <button
-            type="button"
-            onClick={() => setMode('public')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition ${
-              mode === 'public'
-                ? 'bg-card text-foreground shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <Cloud className="h-3.5 w-3.5" />
-            <span>公开探针 (/)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('admin')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition ${
-              mode === 'admin'
-                ? 'bg-[var(--warning)] text-white shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <Shield className="h-3.5 w-3.5" />
-            <span>管理探针 (/&lt;uuid&gt;)</span>
-          </button>
-        </div>
+        <SegmentedTabs
+          value={mode}
+          onValueChange={setMode}
+          tabs={[
+            { key: 'public', label: '公开探针 (/)', icon: <Cloud className="h-3.5 w-3.5" /> },
+            { key: 'admin', label: '管理探针 (/<uuid>)', icon: <Shield className="h-3.5 w-3.5" /> },
+          ]}
+        />
       </Card>
 
       <FeedbackBanner error={serversQuery.error || edgeQuery.error || summaryQuery.error} />
@@ -441,12 +425,10 @@ export function CfEdgePreviewPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <label className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-card text-muted-foreground shadow-sm cursor-pointer select-none">
-                <input
-                  type="checkbox"
+              <label className="inline-flex items-center gap-2 h-8 px-2.5 rounded-md border border-border bg-card text-muted-foreground shadow-sm cursor-pointer select-none">
+                <Checkbox
                   checked={showBilling}
-                  onChange={(e) => setShowBilling(e.target.checked)}
-                  className="accent-[var(--primary)]"
+                  onCheckedChange={(next) => setShowBilling(next === true)}
                 />
                 <span>显示月费估算</span>
               </label>

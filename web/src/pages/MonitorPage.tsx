@@ -90,6 +90,59 @@ function regionFlag(region?: string): string {
   return '🌐';
 }
 
+function rttToneClass(rttMs?: number, lossPct?: number): string {
+  if (lossPct !== undefined && lossPct >= 100) {
+    return 'bg-destructive/10 text-[var(--error)] border-destructive/25';
+  }
+  if (rttMs === undefined || rttMs <= 0) {
+    return 'bg-muted/60 text-muted-foreground border-border';
+  }
+  if (rttMs < 80) {
+    return 'bg-emerald-500/10 text-[var(--success)] border-emerald-500/25';
+  }
+  if (rttMs < 180) {
+    return 'bg-primary/10 text-primary border-primary/20';
+  }
+  return 'bg-amber-500/10 text-[var(--warning)] border-amber-500/25';
+}
+
+function formatMetricPill(
+  kind: MonitorKind,
+  reading?: { avg_rtt_ms?: number; loss_pct?: number; current_route?: string },
+  expectedRoute?: string,
+): { text: string; tone: string } {
+  if (kind === 'return_route') {
+    if (reading?.current_route) {
+      const matched =
+        !expectedRoute ||
+        reading.current_route.toLowerCase().includes(expectedRoute.toLowerCase());
+      return {
+        text: reading.current_route,
+        tone: matched
+          ? 'bg-emerald-500/10 text-[var(--success)] border-emerald-500/25'
+          : 'bg-amber-500/10 text-[var(--warning)] border-amber-500/25',
+      };
+    }
+    return {
+      text: '待探测',
+      tone: 'bg-muted/60 text-muted-foreground border-border',
+    };
+  }
+  if (reading?.loss_pct !== undefined && reading.loss_pct >= 100) {
+    return { text: '不可达', tone: rttToneClass(undefined, reading.loss_pct) };
+  }
+  if (reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0) {
+    return {
+      text: `${reading.avg_rtt_ms.toFixed(1)} ms`,
+      tone: rttToneClass(reading.avg_rtt_ms, reading.loss_pct),
+    };
+  }
+  return {
+    text: '待采集',
+    tone: 'bg-muted/60 text-muted-foreground border-border',
+  };
+}
+
 interface TargetDraft {
   id?: string;
   kind: MonitorKind;
@@ -354,7 +407,7 @@ export function MonitorPage() {
     <section className="space-y-4 text-xs">
       <PageTabs
         tabs={[
-          { key: 'latency', label: '延迟监控 (TCPing / Ping)' },
+          { key: 'latency', label: '延迟监控' },
           { key: 'return_route', label: '回程线路监控' },
         ]}
         active={kind}
@@ -404,31 +457,30 @@ export function MonitorPage() {
         }}
       />
 
-      {/* Top Summary Strip with plain primary counter */}
-      <Card className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-          <Activity className="h-3.5 w-3.5 shrink-0 text-foreground" />
-          {kind === 'latency' ? (
-            <span>
-              <strong className="text-foreground">监听绑定配置</strong>：点击标签即时切换哪些服务器监听哪些延迟目标（变更自动通过 WSS 下发探针）
-            </span>
-          ) : (
-            <span>
-              <strong className="text-foreground">回程任务配置</strong>：配置每台服务器需要追踪的回程目标与期望线路（切线仅通知 1 次、恢复通知 1 次）
-            </span>
-          )}
+      {/* Compact Meta Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <Activity className="h-3.5 w-3.5 shrink-0 text-primary" />
+          {kind === 'latency'
+            ? '勾选切换每台服务器的监控目标，变更后自动通过 WSS 下发探针'
+            : '追踪每台服务器的回程线路与期望基准，切线与恢复各仅通知 1 次'}
         </span>
-        <span className="text-[11px] font-medium text-foreground tabular-nums">
-          {targets.length} 个{kind === 'latency' ? '延迟' : '回程'}目标 · {servers.length} 台服务器
-        </span>
-      </Card>
+        <div className="inline-flex items-center gap-2 text-[11px] tabular-nums">
+          <span className="rounded-md border border-border bg-card px-2 py-0.5 font-medium text-foreground">
+            {targets.length} 个{kind === 'latency' ? '延迟' : '回程'}目标
+          </span>
+          <span className="rounded-md border border-border bg-card px-2 py-0.5 font-medium text-foreground">
+            {servers.length} 台服务器
+          </span>
+        </div>
+      </div>
 
       {targetsQuery.isLoading ? (
         <LoadingBar text="正在加载监控绑定配置..." />
       ) : targets.length === 0 ? (
         <EmptyState
           title="暂无监控目标"
-          description="点击右上角「新增监控目标」，支持中文检索 zstaticcdn.com（例如输入「北京电信」自动带出 bj-ct-v4.ip.zstaticcdn.com:80）"
+          description="点击右上角「新增监控目标」，支持中文检索 zstaticcdn.com 快速填入三网测试节点"
           action={
             <Button onClick={openNew}>
               <Plus className="h-3.5 w-3.5" />
@@ -437,36 +489,47 @@ export function MonitorPage() {
           }
         />
       ) : viewMode === 'server' ? (
-        /* Server View: Card Header + Unified Split-Chips (preserving live RTT/route & instant probe) */
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        /* Server View: Clean Structured Cards with Target Rows */
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {servers.map((srv) => {
             const flag = regionFlag(srv.region_override || srv.region);
             const boundCount = targets.filter((t) => t.bound_node_uuids.includes(srv.uuid)).length;
             return (
-              <Card key={srv.uuid} className="p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border">
+              <Card key={srv.uuid} className="overflow-hidden">
+                <div className="px-4 py-3 border-b border-border bg-muted/20 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="font-semibold text-sm truncate flex items-center gap-1.5">
-                      <span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-foreground truncate">
                         {flag} {srv.name}
                       </span>
                       <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
+                        className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                          srv.online
+                            ? 'bg-emerald-500/10 text-[var(--success)]'
+                            : 'bg-destructive/10 text-[var(--error)]'
                         }`}
-                        title={srv.online ? '在线' : '离线'}
-                      />
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
+                          }`}
+                        />
+                        {srv.online ? '在线' : '离线'}
+                      </span>
                     </div>
                     <div className="text-[11px] font-mono text-muted-foreground mt-0.5 tabular-nums">
-                      {srv.ipv4 || srv.uuid.slice(0, 8)} · 已监听 {boundCount}/{targets.length} 个目标
+                      {srv.ipv4 || srv.uuid.slice(0, 8)}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[11px] tabular-nums text-muted-foreground mr-1">
+                      {boundCount}/{targets.length} 已绑定
+                    </span>
                     <Button
-                      variant="ghost"
+                      variant="outline"
                       size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, true)}
-                      className="text-foreground"
+                      className="bg-card"
                     >
                       全选
                     </Button>
@@ -474,91 +537,112 @@ export function MonitorPage() {
                       variant="ghost"
                       size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, false)}
+                      className="text-muted-foreground hover:text-foreground"
                     >
                       清空
                     </Button>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
+
+                <div className="divide-y divide-border/60">
                   {targets.map((t) => {
                     const bound = t.bound_node_uuids.includes(srv.uuid);
                     const reading = t.node_metrics?.[srv.uuid];
                     const probeKey = `${srv.uuid}:${t.id}`;
-                    const metricBadge = reading?.current_route
-                      ? `· ${reading.current_route}`
-                      : reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0
-                        ? `· ${reading.avg_rtt_ms.toFixed(1)}ms`
-                        : reading?.loss_pct !== undefined && reading.loss_pct >= 100
-                          ? '· 不可达'
-                          : '';
+                    const metric = formatMetricPill(kind, reading, t.expected_route);
+                    const cnEnabled = (t.cn_reachability_nodes ?? []).includes(srv.uuid);
+
                     return (
                       <div
                         key={t.id}
-                        className={`inline-flex items-center rounded-lg border overflow-hidden transition-colors ${
-                          bound
-                            ? 'pill-primary font-medium'
-                            : 'border-border bg-muted/40 text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                        className={`px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                          bound ? 'hover:bg-muted/25' : 'bg-muted/10 opacity-75 hover:opacity-100'
                         }`}
                       >
                         <button
                           type="button"
                           onClick={() => void handleToggleBinding(t, srv.uuid)}
-                          title={t.target}
-                          className="px-2.5 py-1.5 flex items-center gap-1.5 tabular-nums"
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left group"
                         >
-                          {bound ? (
-                            <Check className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <Plus className="h-3 w-3 shrink-0" />
-                          )}
-                          <span>{t.name}</span>
-                          <span className="font-mono text-[10px] opacity-70 uppercase">
-                            {t.mode}
-                          </span>
-                          {metricBadge && (
-                            <span className="font-mono text-[10px] opacity-95">{metricBadge}</span>
-                          )}
-                        </button>
-                        {bound && kind === 'return_route' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleCnReachability(t, srv.uuid)}
-                            title="切换大陆可达性联合判定"
-                            className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] inline-flex items-center gap-0.5 ${
-                              (t.cn_reachability_nodes ?? []).includes(srv.uuid)
-                                ? 'font-semibold text-[var(--success)]'
-                                : 'opacity-65 hover:opacity-100'
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                              bound
+                                ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                                : 'border-input bg-card text-transparent group-hover:border-foreground/40'
                             }`}
                           >
-                            <span>大陆可达</span>
-                            {(t.cn_reachability_nodes ?? []).includes(srv.uuid) && (
-                              <Check className="h-2.5 w-2.5" />
-                            )}
-                          </button>
-                        )}
-                        {bound && srv.online && (
-                          <button
-                            type="button"
-                            disabled={probingKey === probeKey}
-                            onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
-                            title="立即执行一次探测"
-                            className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 disabled:opacity-40 inline-flex items-center"
-                          >
-                            {probingKey === probeKey ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <Play className="h-3 w-3" />
-                            )}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openEdit(t)}
-                          title={`编辑 / 改名目标 ${t.name}`}
-                          className="px-1.5 py-1.5 border-l border-current/15 opacity-70 hover:opacity-100 inline-flex items-center"
-                        >
-                          <Pencil className="h-3 w-3" />
+                            <Check className="h-3 w-3" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`text-xs font-medium truncate ${
+                                  bound ? 'text-foreground' : 'text-muted-foreground'
+                                }`}
+                              >
+                                {t.name}
+                              </span>
+                              {kind === 'return_route' && t.expected_route && (
+                                <span className="rounded bg-muted px-1.5 py-0 text-[10px] text-muted-foreground shrink-0">
+                                  期望 {t.expected_route}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono text-muted-foreground/80 truncate mt-0.5">
+                              {t.target}
+                            </div>
+                          </div>
                         </button>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {bound && (
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
+                            >
+                              {metric.text}
+                            </span>
+                          )}
+                          {bound && kind === 'return_route' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleCnReachability(t, srv.uuid)}
+                              title="切换大陆可达性联合判定"
+                              className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                                cnEnabled
+                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-[var(--success)]'
+                                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                              }`}
+                            >
+                              <span>大陆可达</span>
+                              {cnEnabled && <Check className="h-2.5 w-2.5" />}
+                            </button>
+                          )}
+                          {bound && srv.online && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              disabled={probingKey === probeKey}
+                              onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
+                              title="立即执行一次探测"
+                              className="h-7 w-7 text-muted-foreground hover:text-primary"
+                            >
+                              {probingKey === probeKey ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Play className="h-3.5 w-3.5" />
+                              )}
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => openEdit(t)}
+                            title={`编辑目标 ${t.name}`}
+                            className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
                       </div>
                     );
                   })}
@@ -568,23 +652,20 @@ export function MonitorPage() {
           })}
         </div>
       ) : (
-        /* Target Node View */
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        /* Target Node View: Clean Structured Cards with Server Rows */
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {targets.map((t) => (
-            <Card key={t.id} className="p-4 space-y-3">
-              <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-border">
+            <Card key={t.id} className="overflow-hidden">
+              <div className="px-4 py-3 border-b border-border bg-muted/20 flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-semibold text-sm">{t.name}</span>
-                    <Pill variant="primary" className="text-[10px] font-mono uppercase px-1.5 py-0">
-                      {t.mode} · {t.interval_sec}s
-                    </Pill>
+                    <span className="font-semibold text-sm text-foreground">{t.name}</span>
                     <Pill variant="muted" className="text-[10px] font-mono px-1.5 py-0">
-                      IPv{t.ip_version}
+                      {t.interval_sec}s · IPv{t.ip_version}
                     </Pill>
                     {t.expected_route && (
                       <Pill variant="success" className="text-[10px] px-1.5 py-0">
-                        期望: {t.expected_route}
+                        期望 {t.expected_route}
                       </Pill>
                     )}
                   </div>
@@ -594,20 +675,25 @@ export function MonitorPage() {
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     size="xs"
                     onClick={() => void handleBatchTarget(t, true)}
-                    className="text-foreground"
+                    className="bg-card"
                   >
                     全选
                   </Button>
-                  <Button variant="ghost" size="xs" onClick={() => openEdit(t)}>
-                    <Pencil className="h-3 w-3" />
-                    <span>编辑</span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => openEdit(t)}
+                    title={`编辑目标 ${t.name}`}
+                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
                   </Button>
                   <Button
                     variant="ghost"
-                    size="xs"
+                    size="icon"
                     onClick={() => {
                       if (window.confirm(`确认移除监控目标「${t.name}」？`)) {
                         deleteMutation.mutate(t.id, {
@@ -616,84 +702,103 @@ export function MonitorPage() {
                         });
                       }
                     }}
-                    className="text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
+                    title={`删除目标 ${t.name}`}
+                    className="h-7 w-7 text-muted-foreground hover:text-[var(--error)] hover:bg-destructive/10"
                   >
-                    <Trash2 className="h-3 w-3" />
-                    <span>删除</span>
+                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2">
+
+              <div className="divide-y divide-border/60">
                 {servers.map((srv) => {
                   const flag = regionFlag(srv.region_override || srv.region);
                   const bound = t.bound_node_uuids.includes(srv.uuid);
                   const reading = t.node_metrics?.[srv.uuid];
                   const probeKey = `${srv.uuid}:${t.id}`;
-                  const metricBadge = reading?.current_route
-                    ? `· ${reading.current_route}`
-                    : reading?.avg_rtt_ms !== undefined && reading.avg_rtt_ms > 0
-                      ? `· ${reading.avg_rtt_ms.toFixed(1)}ms`
-                      : reading?.loss_pct !== undefined && reading.loss_pct >= 100
-                        ? '· 不可达'
-                        : '';
+                  const metric = formatMetricPill(kind, reading, t.expected_route);
+                  const cnEnabled = (t.cn_reachability_nodes ?? []).includes(srv.uuid);
+
                   return (
                     <div
                       key={srv.uuid}
-                      className={`inline-flex items-center rounded-lg border overflow-hidden transition-colors ${
-                        bound
-                          ? 'pill-primary font-medium'
-                          : 'border-border bg-muted/40 text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                      className={`px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                        bound ? 'hover:bg-muted/25' : 'bg-muted/10 opacity-75 hover:opacity-100'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => void handleToggleBinding(t, srv.uuid)}
-                        className="px-2.5 py-1.5 flex items-center gap-1.5 tabular-nums"
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left group"
                       >
-                        {bound ? (
-                          <Check className="h-3 w-3 shrink-0" />
-                        ) : (
-                          <Plus className="h-3 w-3 shrink-0" />
-                        )}
-                        <span>
-                          {flag} {srv.name}
-                        </span>
-                        {metricBadge && (
-                          <span className="font-mono text-[10px] opacity-95">{metricBadge}</span>
-                        )}
-                      </button>
-                      {bound && kind === 'return_route' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleCnReachability(t, srv.uuid)}
-                          title="切换大陆可达性联合判定"
-                          className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] inline-flex items-center gap-0.5 ${
-                            (t.cn_reachability_nodes ?? []).includes(srv.uuid)
-                              ? 'font-semibold text-[var(--success)]'
-                              : 'opacity-65 hover:opacity-100'
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                            bound
+                              ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                              : 'border-input bg-card text-transparent group-hover:border-foreground/40'
                           }`}
                         >
-                          <span>大陆可达</span>
-                          {(t.cn_reachability_nodes ?? []).includes(srv.uuid) && (
-                            <Check className="h-2.5 w-2.5" />
-                          )}
-                        </button>
-                      )}
-                      {bound && srv.online && (
-                        <button
-                          type="button"
-                          disabled={probingKey === probeKey}
-                          onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
-                          title="立即执行一次探测"
-                          className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 disabled:opacity-40 inline-flex items-center"
-                        >
-                          {probingKey === probeKey ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Play className="h-3 w-3" />
-                          )}
-                        </button>
-                      )}
+                          <Check className="h-3 w-3" />
+                        </span>
+                        <div className="min-w-0 flex-1 flex items-center gap-2">
+                          <span
+                            className={`text-xs font-medium truncate ${
+                              bound ? 'text-foreground' : 'text-muted-foreground'
+                            }`}
+                          >
+                            {flag} {srv.name}
+                          </span>
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                              srv.online ? 'bg-[var(--success)]' : 'bg-[var(--error)]'
+                            }`}
+                          />
+                          <span className="text-[11px] font-mono text-muted-foreground/80 truncate hidden sm:inline">
+                            {srv.ipv4 || srv.uuid.slice(0, 8)}
+                          </span>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {bound && (
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
+                          >
+                            {metric.text}
+                          </span>
+                        )}
+                        {bound && kind === 'return_route' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleCnReachability(t, srv.uuid)}
+                            title="切换大陆可达性联合判定"
+                            className={`inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                              cnEnabled
+                                ? 'border-emerald-500/30 bg-emerald-500/10 text-[var(--success)]'
+                                : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            <span>大陆可达</span>
+                            {cnEnabled && <Check className="h-2.5 w-2.5" />}
+                          </button>
+                        )}
+                        {bound && srv.online && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            disabled={probingKey === probeKey}
+                            onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
+                            title="立即执行一次探测"
+                            className="h-7 w-7 text-muted-foreground hover:text-primary"
+                          >
+                            {probingKey === probeKey ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5" />
+                            )}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

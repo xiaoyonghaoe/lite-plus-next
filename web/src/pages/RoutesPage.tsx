@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
   useDeleteRouteMutation,
@@ -27,6 +26,7 @@ import {
 } from '../api/endpoints';
 import type { GeoDataSourceConfig, RouteHitTestResult, RouteItem, RouteSourceRef } from '../api/types';
 import { Button } from '@/components/ui/button';
+import { EditableCombobox, MultiCombobox, type ComboboxOption } from '@/components/ui/combobox';
 import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
@@ -94,27 +94,28 @@ const DEFAULT_GEO: GeoDataSourceConfig = {
   strict_parity: true,
 };
 
-const PORT_PRESET_OPTIONS = [
-  { value: '', label: '不限端口（全部端口）' },
-  { value: '80,443', label: '80,443（Web HTTP / HTTPS）' },
-  { value: '443', label: '443（仅 HTTPS / QUIC）' },
-  { value: '80', label: '80（仅 HTTP）' },
-  { value: '53', label: '53（DNS）' },
-  { value: '22', label: '22（SSH）' },
-  { value: '80,443,8080,8443', label: '80,443,8080,8443（常用 Web 端口）' },
-  { value: '__custom__', label: '自定义端口 / 区间...' },
-] as const;
+const PORT_PRESET_OPTIONS: readonly ComboboxOption[] = [
+  { value: '', label: '不限端口（全部端口）', description: '留空表示匹配所有目标端口' },
+  { value: '80,443', label: '80,443', description: 'Web HTTP / HTTPS' },
+  { value: '443', label: '443', description: '仅 HTTPS / QUIC' },
+  { value: '80', label: '80', description: '仅 HTTP' },
+  { value: '53', label: '53', description: 'DNS 查询' },
+  { value: '22', label: '22', description: 'SSH 远程登录' },
+  { value: '80,443,8080,8443', label: '80,443,8080,8443', description: '常用 Web 端口组合' },
+];
 
-const PORT_PRESET_VALUES = new Set<string>(
-  PORT_PRESET_OPTIONS.map((o) => o.value).filter((v) => v !== '__custom__'),
-);
+const COMMON_IP_PRESETS: readonly ComboboxOption[] = [
+  { value: '10.0.0.0/8', label: '10.0.0.0/8', description: '私有网段 A 类' },
+  { value: '172.16.0.0/12', label: '172.16.0.0/12', description: '私有网段 B 类' },
+  { value: '192.168.0.0/16', label: '192.168.0.0/16', description: '局域网 C 类' },
+  { value: '100.64.0.0/10', label: '100.64.0.0/10', description: 'CGNAT / Tailscale / NetBird' },
+];
 
-const COMMON_IP_PRESETS = [
-  { value: '10.0.0.0/8', label: '10.0.0.0/8（私有网段 A 类）' },
-  { value: '172.16.0.0/12', label: '172.16.0.0/12（私有网段 B 类）' },
-  { value: '192.168.0.0/16', label: '192.168.0.0/16（局域网 C 类）' },
-  { value: '100.64.0.0/10', label: '100.64.0.0/10（CGNAT / Tailscale / NetBird）' },
-] as const;
+function encodeSourceKey(inboundId: string, virtualInboundId: number | null | undefined): string {
+  return virtualInboundId !== null && virtualInboundId !== undefined
+    ? `${inboundId}::${virtualInboundId}`
+    : inboundId;
+}
 
 function parseRuleTokenList(raw: string): string[] {
   const seen = new Set<string>();
@@ -149,9 +150,6 @@ export function RoutesPage() {
   const [nodeFilter, setNodeFilter] = useState('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<RouteDraft>(EMPTY_ROUTE);
-  const [customDomainInput, setCustomDomainInput] = useState('');
-  const [customIpInput, setCustomIpInput] = useState('');
-  const [customPortMode, setCustomPortMode] = useState(false);
 
   const [geoDraft, setGeoDraft] = useState<GeoDataSourceConfig | null>(null);
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -277,9 +275,6 @@ export function RoutesPage() {
       ipsText: prefill?.ip ?? '',
       node_uuids: servers.map((s) => s.uuid),
     });
-    setCustomDomainInput('');
-    setCustomIpInput('');
-    setCustomPortMode(false);
     setModalOpen(true);
   };
 
@@ -320,9 +315,6 @@ export function RoutesPage() {
       failover_policy: r.failover_policy ?? 'none',
       backup_outbound_tag: r.backup_outbound_tag ?? '',
     });
-    setCustomDomainInput('');
-    setCustomIpInput('');
-    setCustomPortMode(Boolean(r.ports && !PORT_PRESET_VALUES.has(r.ports.trim())));
     setModalOpen(true);
   };
 
@@ -343,24 +335,24 @@ export function RoutesPage() {
     });
   };
 
-  const toggleSource = (ref: RouteSourceRef) => {
-    setDraft((prev) => {
-      const exists = prev.sources.some(
-        (s) => s.inbound_id === ref.inbound_id && s.virtual_inbound_id === ref.virtual_inbound_id,
-      );
-      return {
-        ...prev,
-        sources: exists
-          ? prev.sources.filter(
-              (s) =>
-                !(
-                  s.inbound_id === ref.inbound_id &&
-                  s.virtual_inbound_id === ref.virtual_inbound_id
-                ),
-            )
-          : [...prev.sources, ref],
-      };
-    });
+  const handleSourcesChange = (keys: string[]) => {
+    const nextSources: RouteSourceRef[] = [];
+    for (const key of keys) {
+      const [inbId, rawVid] = key.split('::');
+      if (!inbId) continue;
+      const inb = inboundLookup.get(inbId);
+      const vid = rawVid !== undefined ? Number(rawVid) : null;
+      const validVid = vid !== null && Number.isFinite(vid) ? vid : null;
+      const virt = validVid !== null ? inb?.virtual_inbounds.find((v) => v.id === validVid) : null;
+      nextSources.push({
+        inbound_id: inbId,
+        inbound_name: inb?.name,
+        virtual_inbound_id: validVid,
+        virtual_inbound_name: virt?.name,
+        core: inb?.core,
+      });
+    }
+    setDraft((prev) => ({ ...prev, sources: nextSources }));
   };
 
   const handleSaveRoute = async () => {
@@ -487,62 +479,92 @@ export function RoutesPage() {
     [effectiveGeo.catalog],
   );
 
-  const geositeSelectOptions = useMemo(
-    () => [
-      { value: '__pick__', label: '从 GeoSite 规则集下拉添加...' },
-      ...fullGeoCatalog
+  const geositeSelectOptions = useMemo<ComboboxOption[]>(
+    () =>
+      fullGeoCatalog
         .filter((g) => g.kind === 'geosite')
         .map((g) => ({
           value: `geosite:${g.code}`,
-          label: `geosite:${g.code} · ${g.label}`,
+          label: `geosite:${g.code}`,
+          description: g.label,
+          keywords: `${g.code} ${g.label} ${g.category}`,
         })),
-    ],
     [fullGeoCatalog],
   );
 
-  const geoipSelectOptions = useMemo(
+  const geoipSelectOptions = useMemo<ComboboxOption[]>(
     () => [
-      { value: '__pick__', label: '从 GeoIP / 常用网段下拉添加...' },
       ...fullGeoCatalog
         .filter((g) => g.kind === 'geoip')
         .map((g) => ({
           value: `geoip:${g.code}`,
-          label: `geoip:${g.code} · ${g.label}`,
+          label: `geoip:${g.code}`,
+          description: g.label,
+          keywords: `${g.code} ${g.label} ${g.category}`,
         })),
-      ...COMMON_IP_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+      ...COMMON_IP_PRESETS,
     ],
     [fullGeoCatalog],
   );
 
+  const sourceSelectOptions = useMemo<ComboboxOption[]>(() => {
+    const showNodePrefix = draft.node_uuids.length > 1;
+    return eligibleInbounds.flatMap((inb) => {
+      const srvName = serverNameMap.get(inb.node_uuid) ?? '';
+      const prefix = showNodePrefix && srvName ? `${srvName} · ` : '';
+      const baseOpt: ComboboxOption = {
+        value: encodeSourceKey(inb.id, null),
+        label: `${prefix}${inb.name}`,
+        badge: inb.core,
+        description: `${srvName ? `${srvName} · ` : ''}${inb.protocol} :${inb.port}`,
+        keywords: `${srvName} ${inb.name} ${inb.core} ${inb.protocol} ${inb.port}`,
+      };
+      const virtOpts: ComboboxOption[] = inb.virtual_inbounds.map((v) => ({
+        value: encodeSourceKey(inb.id, v.id),
+        label: `${prefix}${inb.name} [${v.name}]`,
+        badge: `虚拟 · ${inb.core}`,
+        description: `${srvName ? `${srvName} · ` : ''}虚拟入站 #${v.id} · :${inb.port}`,
+        keywords: `${srvName} ${inb.name} ${v.name} ${inb.core} ${inb.protocol} ${inb.port}`,
+      }));
+      return [baseOpt, ...virtOpts];
+    });
+  }, [eligibleInbounds, draft.node_uuids.length, serverNameMap]);
+
+  const selectedSourceKeys = useMemo(
+    () => draft.sources.map((s) => encodeSourceKey(s.inbound_id, s.virtual_inbound_id)),
+    [draft.sources],
+  );
+
+  const resolveSourceTagLabel = (key: string): string => {
+    const [inbId, rawVid] = key.split('::');
+    const inb = inbId ? inboundLookup.get(inbId) : undefined;
+    const matchedRef = draft.sources.find(
+      (s) => encodeSourceKey(s.inbound_id, s.virtual_inbound_id) === key,
+    );
+    const baseName = matchedRef?.inbound_name || inb?.name || inbId || key;
+    const srvName = inb ? serverNameMap.get(inb.node_uuid) ?? '' : '';
+    const prefix = draft.node_uuids.length > 1 && srvName ? `${srvName} · ` : '';
+    if (rawVid !== undefined) {
+      const vidNum = Number(rawVid);
+      const virtName =
+        matchedRef?.virtual_inbound_name ||
+        inb?.virtual_inbounds.find((v) => v.id === vidNum)?.name ||
+        `#${rawVid}`;
+      return `${prefix}${baseName} [${virtName}]`;
+    }
+    return `${prefix}${baseName}`;
+  };
+
   const domainTokens = useMemo(() => parseRuleTokenList(draft.domainsText), [draft.domainsText]);
   const ipTokens = useMemo(() => parseRuleTokenList(draft.ipsText), [draft.ipsText]);
 
-  const addDomainToken = (rawVal: string) => {
-    const val = rawVal.trim();
-    if (!val || val === '__pick__') return;
-    const next = parseRuleTokenList(`${draft.domainsText}\n${val}`);
+  const setDomainTokens = (next: string[]) => {
     setDraft((prev) => ({ ...prev, domainsText: next.join('\n') }));
   };
 
-  const removeDomainToken = (token: string) => {
-    const next = domainTokens.filter((t) => t !== token);
-    setDraft((prev) => ({ ...prev, domainsText: next.join('\n') }));
-  };
-
-  const addIpToken = (rawVal: string) => {
-    const val = rawVal.trim();
-    if (!val || val === '__pick__') return;
-    const next = parseRuleTokenList(`${draft.ipsText}\n${val}`);
+  const setIpTokens = (next: string[]) => {
     setDraft((prev) => ({ ...prev, ipsText: next.join('\n') }));
   };
-
-  const removeIpToken = (token: string) => {
-    const next = ipTokens.filter((t) => t !== token);
-    setDraft((prev) => ({ ...prev, ipsText: next.join('\n') }));
-  };
-
-  const isCustomPort = customPortMode || (draft.ports.trim() !== '' && !PORT_PRESET_VALUES.has(draft.ports.trim()));
-  const selectedPortPreset = isCustomPort ? '__custom__' : draft.ports.trim();
 
   const testerEligibleInbounds = useMemo(() => {
     const activeNode = testNode || servers[0]?.uuid || '';
@@ -1450,251 +1472,98 @@ export function RoutesPage() {
           )}
         </div>
 
-        {/* Step 3: Source Inbounds / Virtual Inbounds (filtered to selected nodes) */}
+        {/* Step 3: Source Inbounds / Virtual Inbounds (Searchable Multi-Select with Inline Echo) */}
         <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold">
               匹配源入站 / 虚拟入站（留空匹配已选节点的全部入站）
             </span>
             <span className="text-[11px] text-muted-foreground tabular-nums">
-              可选 {eligibleInbounds.length} 个入站
+              {selectedSourceKeys.length > 0
+                ? `已选 ${selectedSourceKeys.length} 项 · 可选 ${sourceSelectOptions.length} 项`
+                : `全部入站（共 ${sourceSelectOptions.length} 个可选）`}
             </span>
           </div>
-          {draft.node_uuids.length === 0 ? (
-            <div className="text-[11px] text-muted-foreground">
-              请先在上方选择至少一台节点，下方将自动展示对应节点的入站。
-            </div>
-          ) : eligibleInbounds.length === 0 ? (
-            <div className="text-[11px] text-muted-foreground">
-              已选节点暂无入站配置（留空仍可匹配该节点后续新增入站）。
-            </div>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {eligibleInbounds.map((inb) => {
-                const physChecked = draft.sources.some(
-                  (s) => s.inbound_id === inb.id && s.virtual_inbound_id === null,
-                );
-                return (
-                  <div key={inb.id} className="contents">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        toggleSource({
-                          inbound_id: inb.id,
-                          inbound_name: inb.name,
-                          virtual_inbound_id: null,
-                          core: inb.core,
-                        })
-                      }
-                      className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
-                        physChecked
-                          ? 'pill-primary font-medium'
-                          : 'border-border bg-card text-foreground hover:bg-accent'
-                      }`}
-                    >
-                      {draft.node_uuids.length > 1 && (
-                        <span className="opacity-70 mr-1">
-                          {serverNameMap.get(inb.node_uuid) || ''} ·
-                        </span>
-                      )}
-                      {inb.name} ({inb.core})
-                    </button>
-                    {inb.virtual_inbounds.map((v) => {
-                      const vChecked = draft.sources.some(
-                        (s) => s.inbound_id === inb.id && s.virtual_inbound_id === v.id,
-                      );
-                      return (
-                        <button
-                          key={`${inb.id}-v${v.id}`}
-                          type="button"
-                          onClick={() =>
-                            toggleSource({
-                              inbound_id: inb.id,
-                              inbound_name: inb.name,
-                              virtual_inbound_id: v.id,
-                              virtual_inbound_name: v.name,
-                              core: inb.core,
-                            })
-                          }
-                          className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
-                            vChecked
-                              ? 'pill-primary font-medium'
-                              : 'border-border bg-card text-foreground hover:bg-accent'
-                          }`}
-                        >
-                          {draft.node_uuids.length > 1 && (
-                            <span className="opacity-70 mr-1">
-                              {serverNameMap.get(inb.node_uuid) || ''} ·
-                            </span>
-                          )}
-                          {inb.name} [{v.name}] ({inb.core})
-                        </button>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <MultiCombobox
+            values={selectedSourceKeys}
+            onChange={handleSourcesChange}
+            options={sourceSelectOptions}
+            disabled={draft.node_uuids.length === 0}
+            ariaLabel="搜索选择匹配源入站或虚拟入站"
+            placeholder={
+              draft.node_uuids.length === 0
+                ? '请先在上方选择至少一台节点'
+                : '留空匹配全部入站，点击可搜索选择指定入站 / 虚拟入站...'
+            }
+            emptyText="已选节点暂无匹配的入站配置（留空仍可匹配后续新增入站）"
+            footerHint="支持按节点名、入站名、虚拟入站名或内核搜索多选"
+            resolveTagLabel={resolveSourceTagLabel}
+            tagTone="primary"
+          />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {/* Domain Conditions: GeoSite Dropdown + Custom Input + Chips */}
-          <div className="p-3 rounded-xl border border-border bg-muted/30 space-y-2">
+          {/* Domain Conditions: Searchable + Creatable MultiCombobox with Inline Echo */}
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-foreground">域名条件（GeoSite / 自定义）</span>
-              <span className="text-[11px] text-muted-foreground tabular-nums">
-                {domainTokens.length} 项
-              </span>
+              <span className="text-muted-foreground">域名条件（GeoSite / 自定义）</span>
+              {domainTokens.length > 0 && (
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {domainTokens.length} 项
+                </span>
+              )}
             </div>
-            <AppSelect
-              value="__pick__"
-              onValueChange={(val) => {
-                if (val && val !== '__pick__') addDomainToken(val);
-              }}
-              ariaLabel="下拉选择域名条件"
+            <MultiCombobox
+              values={domainTokens}
+              onChange={setDomainTokens}
               options={geositeSelectOptions}
+              creatable
+              mono
+              tagTone="primary"
+              ariaLabel="选择或输入域名条件"
+              placeholder="搜索 geosite:* 或直接输入 domain:example.com 按回车..."
+              emptyText="未命中预设规则，按回车直接作为自定义域名条件添加"
+              footerHint="支持搜索 GeoSite 预设，或输入 domain:/full:/keyword: 按 Enter 添加"
             />
-            <div className="flex items-center gap-1.5">
-              <Input
-                value={customDomainInput}
-                onChange={(e) => setCustomDomainInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addDomainToken(customDomainInput);
-                    setCustomDomainInput('');
-                  }
-                }}
-                placeholder="手动补充，如 domain:example.com / full:a.com"
-                className="font-mono"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!customDomainInput.trim()}
-                onClick={() => {
-                  addDomainToken(customDomainInput);
-                  setCustomDomainInput('');
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>添加</span>
-              </Button>
-            </div>
-            {domainTokens.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {domainTokens.map((tok) => (
-                  <span
-                    key={tok}
-                    className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-primary"
-                  >
-                    <span>{tok}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeDomainToken(tok)}
-                      aria-label={`移除 ${tok}`}
-                      className="hover:text-destructive transition-colors"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
           </div>
 
-          {/* IP Conditions: GeoIP Dropdown + Custom CIDR Input + Chips */}
-          <div className="p-3 rounded-xl border border-border bg-muted/30 space-y-2">
+          {/* IP Conditions: Searchable + Creatable MultiCombobox with Inline Echo */}
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-foreground">IP 条件（GeoIP / CIDR）</span>
-              <span className="text-[11px] text-muted-foreground tabular-nums">
-                {ipTokens.length} 项
-              </span>
+              <span className="text-muted-foreground">IP 条件（GeoIP / CIDR）</span>
+              {ipTokens.length > 0 && (
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {ipTokens.length} 项
+                </span>
+              )}
             </div>
-            <AppSelect
-              value="__pick__"
-              onValueChange={(val) => {
-                if (val && val !== '__pick__') addIpToken(val);
-              }}
-              ariaLabel="下拉选择 IP 条件"
+            <MultiCombobox
+              values={ipTokens}
+              onChange={setIpTokens}
               options={geoipSelectOptions}
+              creatable
+              mono
+              tagTone="warning"
+              ariaLabel="选择或输入 IP 条件"
+              placeholder="搜索 geoip:* 或直接输入 CIDR（如 10.0.0.0/8）按回车..."
+              emptyText="未命中预设规则，按回车直接作为自定义 CIDR 添加"
+              footerHint="支持搜索 GeoIP / 内网段预设，或输入自定义 CIDR 按 Enter 添加"
             />
-            <div className="flex items-center gap-1.5">
-              <Input
-                value={customIpInput}
-                onChange={(e) => setCustomIpInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addIpToken(customIpInput);
-                    setCustomIpInput('');
-                  }
-                }}
-                placeholder="手动补充，如 10.0.0.0/8 或 2001:db8::/32"
-                className="font-mono"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!customIpInput.trim()}
-                onClick={() => {
-                  addIpToken(customIpInput);
-                  setCustomIpInput('');
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>添加</span>
-              </Button>
-            </div>
-            {ipTokens.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {ipTokens.map((tok) => (
-                  <span
-                    key={tok}
-                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-[var(--warning)]"
-                  >
-                    <span>{tok}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeIpToken(tok)}
-                      aria-label={`移除 ${tok}`}
-                      className="hover:text-destructive transition-colors"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
           </div>
 
-          {/* Ports Preset Dropdown + Optional Custom Input */}
+          {/* Ports: Editable Combobox with Inline Echo */}
           <div className="space-y-1.5">
             <span className="block text-muted-foreground">目标端口</span>
-            <AppSelect
-              value={selectedPortPreset}
-              onValueChange={(val) => {
-                if (val === '__custom__') {
-                  setCustomPortMode(true);
-                } else {
-                  setCustomPortMode(false);
-                  setDraft({ ...draft, ports: val });
-                }
-              }}
-              ariaLabel="选择目标端口"
+            <EditableCombobox
+              value={draft.ports}
+              onChange={(val) => setDraft({ ...draft, ports: val })}
               options={PORT_PRESET_OPTIONS}
+              mono
+              ariaLabel="选择或输入目标端口"
+              placeholder="留空不限，或选择/输入如 80,443,8000-8080"
+              emptyText="按回车保留当前自定义端口"
+              footerHint="可下拉选择常用端口，或直接输入自定义端口与区间（如 80,443,8000-8080）"
             />
-            {isCustomPort && (
-              <Input
-                value={draft.ports}
-                onChange={(e) => setDraft({ ...draft, ports: e.target.value })}
-                placeholder="自定义端口或区间，如 80,443,8000-8080"
-                className="font-mono mt-1.5"
-              />
-            )}
           </div>
 
           <div className="space-y-1.5">

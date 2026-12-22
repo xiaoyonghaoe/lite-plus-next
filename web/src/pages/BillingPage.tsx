@@ -18,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/card';
+import { DatePicker } from '@/components/ui/date-picker';
 import { Input, Label } from '@/components/ui/input';
 import { AppSelect } from '@/components/ui/select';
 import {
@@ -1369,11 +1370,11 @@ export function BillingPage() {
             </div>
             <div className="space-y-1.5">
               <Label className="text-muted-foreground">实付日期</Label>
-              <Input
-                type="date"
+              <DatePicker
                 value={addPaidDate}
-                onChange={(e) => setAddPaidDate(e.target.value)}
-                className="font-mono"
+                onChange={setAddPaidDate}
+                clearable={false}
+                ariaLabel="实付日期"
               />
             </div>
           </div>

@@ -10,6 +10,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/card';
+import { DateTimePicker } from '@/components/ui/date-picker';
 import { Input } from '@/components/ui/input';
 import { Pill } from '@/components/ui/Pill';
 import { AppSelect, type SelectOption } from '@/components/ui/select';
@@ -515,24 +516,24 @@ export function StatsPage() {
         {/* Custom Range Picker */}
         {domainWindow === 'custom' && (
           <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-lg bg-muted/40 border border-border text-xs">
-            <label className="inline-flex items-center gap-1.5">
+            <div className="inline-flex items-center gap-1.5">
               <span className="text-muted-foreground whitespace-nowrap">开始时间</span>
-              <Input
-                type="datetime-local"
+              <DateTimePicker
                 value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="w-auto h-7 tabular-nums bg-card"
+                onChange={setCustomStart}
+                ariaLabel="开始时间"
+                className="w-[176px] h-7 bg-card"
               />
-            </label>
-            <label className="inline-flex items-center gap-1.5">
+            </div>
+            <div className="inline-flex items-center gap-1.5">
               <span className="text-muted-foreground whitespace-nowrap">结束时间</span>
-              <Input
-                type="datetime-local"
+              <DateTimePicker
                 value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="w-auto h-7 tabular-nums bg-card"
+                onChange={setCustomEnd}
+                ariaLabel="结束时间"
+                className="w-[176px] h-7 bg-card"
               />
-            </label>
+            </div>
             <Button
               size="sm"
               onClick={() => {

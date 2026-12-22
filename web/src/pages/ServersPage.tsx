@@ -10,6 +10,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/card';
+import { DatePicker, TimePicker } from '@/components/ui/date-picker';
 import { Input, Label } from '@/components/ui/input';
 import { AppSelect, type SelectOption } from '@/components/ui/select';
 import {
@@ -872,11 +873,10 @@ export function ServersPage() {
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-muted-foreground">重置时刻</Label>
-                  <Input
-                    type="time"
+                  <TimePicker
                     value={draft.traffic_reset_time}
-                    onChange={(e) => setDraft({ ...draft, traffic_reset_time: e.target.value })}
-                    className="font-mono"
+                    onChange={(v) => setDraft({ ...draft, traffic_reset_time: v })}
+                    ariaLabel="重置时刻"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -944,10 +944,12 @@ export function ServersPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label className="text-muted-foreground">到期时间（留空为永久）</Label>
-                  <Input
-                    type="date"
+                  <DatePicker
                     value={draft.billing_expired_at}
-                    onChange={(e) => setDraft({ ...draft, billing_expired_at: e.target.value })}
+                    onChange={(v) => setDraft({ ...draft, billing_expired_at: v })}
+                    placeholder="留空为永久"
+                    clearable
+                    ariaLabel="到期时间"
                   />
                 </div>
                 <div className="space-y-1.5">

@@ -39,6 +39,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/card';
+import { DatePicker } from '@/components/ui/date-picker';
 import { EmptyState, FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
 import { Input, Label } from '@/components/ui/input';
 import { Modal } from '@/components/ui/Modal';
@@ -1058,10 +1059,12 @@ export function UsersPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label>到期时间（留空永久）</Label>
-                <Input
-                  type="date"
+                <DatePicker
                   value={draft.expires_at}
-                  onChange={(e) => setDraft({ ...draft, expires_at: e.target.value })}
+                  onChange={(v) => setDraft({ ...draft, expires_at: v })}
+                  placeholder="留空永久"
+                  clearable
+                  ariaLabel="到期时间"
                 />
               </div>
               <div className="space-y-1.5">
@@ -1325,14 +1328,16 @@ export function UsersPage() {
                           <Label className="text-muted-foreground font-normal">
                             到期时间（可选，过期自动剔除）
                           </Label>
-                          <Input
-                            type="date"
+                          <DatePicker
                             value={it.expires_at ? it.expires_at.slice(0, 10) : ''}
-                            onChange={(e) =>
+                            onChange={(v) =>
                               updateExtraLink(it.id, {
-                                expires_at: e.target.value || null,
+                                expires_at: v || null,
                               })
                             }
+                            placeholder="可选，留空不过期"
+                            clearable
+                            ariaLabel="外部链接到期时间"
                             className="bg-card"
                           />
                         </div>

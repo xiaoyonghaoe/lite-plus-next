@@ -179,3 +179,17 @@ button {
   background: var(--border);
   border-radius: 999px;
 }
+
+@keyframes toast-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.toast-pop-in {
+  animation: toast-pop-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}

@@ -116,3 +116,50 @@ func TestHTTPClient_VerifyAccountAPIToken_cfat(t *testing.T) {
 		t.Fatalf("expected both /accounts/{id}/tokens/verify and /zones/{id}/dns_records called, got verify=%v dns=%v", hitAccountVerify, hitZoneDNS)
 	}
 }
+
+func TestCreateCredential_AutoResolvesZoneByDomain(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, filepath.Join(t.TempDir(), "cf_zone_resolve.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	kr, err := crypto.NewKeyRing(bytes.Repeat([]byte{0x55}, crypto.MasterKeyLen))
+	if err != nil {
+		t.Fatalf("keyring: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/zones" && r.URL.Query().Get("name") == "example.com":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"zone-real-999","name":"example.com","account":{"id":"acc-real-888"}}]}`))
+		case r.URL.Path == "/accounts/acc-real-888/tokens/verify":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"tok1","status":"active"}}`))
+		case r.URL.Path == "/zones/zone-real-999/dns_records":
+			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000,"message":"forbidden"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	svc := cf.NewService(store.DB, kr, cf.NewHTTPClient(srv.URL, srv.Client()))
+	cred, err := svc.CreateCredential(ctx, cf.CredentialInput{
+		Name:       "xyz",
+		RootDomain: "example.com",
+		Token:      "cfat_auto_zone_token_12345",
+	})
+	if err != nil {
+		t.Fatalf("CreateCredential without zone_id failed: %v", err)
+	}
+	if cred.ZoneID != "zone-real-999" || cred.AccountID != "acc-real-888" {
+		t.Fatalf("expected auto-resolved zone/account, got zone=%q acc=%q", cred.ZoneID, cred.AccountID)
+	}
+	res, err := svc.VerifyCredential(ctx, cred.ID)
+	if err != nil || !res.Valid {
+		t.Fatalf("expected VerifyCredential valid, got res=%+v err=%v", res, err)
+	}
+}

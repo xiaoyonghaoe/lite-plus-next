@@ -77,6 +77,7 @@ export function SettingsCfPage() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<SettingsTab>('dns');
   const [credOpen, setCredOpen] = useState(false);
+  const [showManualCredIds, setShowManualCredIds] = useState(false);
   const [credDraft, setCredDraft] = useState<{
     id?: string;
     name: string;
@@ -177,6 +178,7 @@ export function SettingsCfPage() {
 
   const openNewCred = () => {
     setCredDraft({ name: '', root_domain: '', zone_id: '', account_id: '', api_token: '' });
+    setShowManualCredIds(false);
     setCredOpen(true);
   };
 
@@ -189,6 +191,7 @@ export function SettingsCfPage() {
       account_id: c.account_id,
       api_token: '',
     });
+    setShowManualCredIds(false);
     setCredOpen(true);
   };
 
@@ -200,12 +203,12 @@ export function SettingsCfPage() {
         id: credDraft.id,
         name: credDraft.name.trim(),
         root_domain: credDraft.root_domain.trim(),
-        zone_id: credDraft.zone_id.trim(),
-        account_id: credDraft.account_id.trim() || undefined,
+        zone_id: showManualCredIds ? credDraft.zone_id.trim() : '',
+        account_id: showManualCredIds ? credDraft.account_id.trim() || undefined : undefined,
         api_token: credDraft.api_token.trim() || undefined,
       });
       setCredOpen(false);
-      setNotice(`CF DNS 凭证「${credDraft.name}」已加密落盘主控库（绝不下发 Agent）`);
+      setNotice(`CF DNS 凭证「${credDraft.name}」已保存并自动识别 Zone ID（密文仅存主控库）`);
     } catch (err) {
       setErrorState(err);
     }
@@ -1348,7 +1351,7 @@ export function SettingsCfPage() {
         open={credOpen}
         size="md"
         title={credDraft.id ? `编辑 CF DNS 凭证 · ${credDraft.name}` : '新增 CF DNS 凭证'}
-        subtitle="最小权限 Zone:DNS:Edit · 严禁使用 Global API Key"
+        subtitle="只需输入根域名与 API Token，保存时自动识别 Zone ID 与 Account ID"
         onClose={() => setCredOpen(false)}
         footer={
           <>
@@ -1359,63 +1362,107 @@ export function SettingsCfPage() {
               disabled={
                 upsertCredMutation.isPending ||
                 !credDraft.name.trim() ||
-                !credDraft.root_domain.trim()
+                !credDraft.root_domain.trim() ||
+                (!credDraft.id && !credDraft.api_token.trim())
               }
               onClick={() => void handleSaveCred()}
             >
-              加密保存
+              {upsertCredMutation.isPending ? '识别并保存中...' : '加密保存'}
             </Button>
           </>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label className="text-muted-foreground">凭证名称 *</Label>
-            <Input
-              type="text"
-              value={credDraft.name}
-              onChange={(e) => setCredDraft({ ...credDraft, name: e.target.value })}
-              placeholder="主账号"
-            />
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">凭证名称 *</Label>
+              <Input
+                type="text"
+                value={credDraft.name}
+                onChange={(e) => setCredDraft({ ...credDraft, name: e.target.value })}
+                placeholder="例如：主账号"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">托管根域名 *</Label>
+              <Input
+                type="text"
+                value={credDraft.root_domain}
+                onChange={(e) => setCredDraft({ ...credDraft, root_domain: e.target.value })}
+                placeholder="例如：example.com"
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label className="text-muted-foreground">
+                Cloudflare API Token {credDraft.id ? '（留空保持不变）' : '*'}
+              </Label>
+              <Input
+                type="password"
+                value={credDraft.api_token}
+                onChange={(e) => setCredDraft({ ...credDraft, api_token: e.target.value })}
+                placeholder="支持 User API Token 与 Account API Token (cfat_...)"
+                className="font-mono"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                建议授予最小权限 <code className="font-mono">Zone:Read</code> +{' '}
+                <code className="font-mono">Zone:DNS:Edit</code>，无需手动查找 Zone ID。
+              </p>
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-muted-foreground">根域名 (Root Domain) *</Label>
-            <Input
-              type="text"
-              value={credDraft.root_domain}
-              onChange={(e) => setCredDraft({ ...credDraft, root_domain: e.target.value })}
-              placeholder="example.com"
-              className="font-mono"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-muted-foreground">Cloudflare Zone ID *</Label>
-            <Input
-              type="text"
-              value={credDraft.zone_id}
-              onChange={(e) => setCredDraft({ ...credDraft, zone_id: e.target.value })}
-              className="font-mono"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-muted-foreground">Account ID (可选)</Label>
-            <Input
-              type="text"
-              value={credDraft.account_id}
-              onChange={(e) => setCredDraft({ ...credDraft, account_id: e.target.value })}
-              className="font-mono"
-            />
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label className="text-muted-foreground">
-              API Token {credDraft.id ? '(留空保持不变)' : '*'}
-            </Label>
-            <Input
-              type="password"
-              value={credDraft.api_token}
-              onChange={(e) => setCredDraft({ ...credDraft, api_token: e.target.value })}
-              className="font-mono"
-            />
+
+          {credDraft.id && (credDraft.zone_id || credDraft.account_id) && !showManualCredIds && (
+            <div className="p-2.5 rounded-lg bg-muted/40 border border-border text-[11px] text-muted-foreground space-y-1">
+              {credDraft.zone_id && (
+                <div className="flex items-center justify-between gap-2">
+                  <span>已识别 Zone ID</span>
+                  <span className="font-mono text-foreground break-all">{credDraft.zone_id}</span>
+                </div>
+              )}
+              {credDraft.account_id && (
+                <div className="flex items-center justify-between gap-2">
+                  <span>已识别 Account ID</span>
+                  <span className="font-mono text-foreground break-all">{credDraft.account_id}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="pt-1 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setShowManualCredIds((prev) => !prev)}
+              className="text-[11px] text-muted-foreground hover:text-foreground transition-colors underline underline-offset-2"
+            >
+              {showManualCredIds
+                ? '收起手动指定（默认按域名自动获取）'
+                : '高级：手动指定 Zone ID / Account ID（可选，留空自动获取）'}
+            </button>
+
+            {showManualCredIds && (
+              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">Cloudflare Zone ID（可选）</Label>
+                  <Input
+                    type="text"
+                    value={credDraft.zone_id}
+                    onChange={(e) => setCredDraft({ ...credDraft, zone_id: e.target.value })}
+                    placeholder="留空自动按根域名查询"
+                    className="font-mono"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">Account ID（可选）</Label>
+                  <Input
+                    type="text"
+                    value={credDraft.account_id}
+                    onChange={(e) => setCredDraft({ ...credDraft, account_id: e.target.value })}
+                    placeholder="留空自动识别"
+                    className="font-mono"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </Modal>

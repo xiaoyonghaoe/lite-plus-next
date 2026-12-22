@@ -75,11 +75,56 @@ type AccountResolver interface {
 	ResolveAccountID(ctx context.Context, token string) (string, error)
 }
 
+// ZoneResolver is an optional extension on cf.API to auto-discover Zone ID (and Account ID) from a root domain.
+type ZoneResolver interface {
+	ResolveZoneByDomain(ctx context.Context, token, rootDomain string) (zoneID, accountID string, err error)
+}
+
 // AccountTokenVerifier is an optional extension on cf.API that supports verifying
 // Cloudflare Account API Tokens (`cfat_...`) via GET /accounts/{account_id}/tokens/verify
 // in addition to User API Tokens via GET /user/tokens/verify.
 type AccountTokenVerifier interface {
 	VerifyTokenWithAccount(ctx context.Context, token, accountID, zoneID string) (VerifyResult, error)
+}
+
+// ResolveZoneByDomain queries GET /zones?name=<rootDomain>&per_page=1 to resolve both Zone ID and Account ID.
+func (c *HTTPClient) ResolveZoneByDomain(ctx context.Context, token, rootDomain string) (string, string, error) {
+	domain := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(rootDomain), "*."), "."))
+	if domain == "" {
+		return "", "", fmt.Errorf("root domain is empty")
+	}
+	u := fmt.Sprintf("%s/zones?name=%s&per_page=1", strings.TrimRight(c.BaseURL, "/"), url.QueryEscape(domain))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("cf zones lookup status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		Success bool `json:"success"`
+		Result  []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Account struct {
+				ID string `json:"id"`
+			} `json:"account"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", "", err
+	}
+	if !out.Success || len(out.Result) == 0 || strings.TrimSpace(out.Result[0].ID) == "" {
+		return "", "", fmt.Errorf("未在 Cloudflare 账号下找到根域名 %q 对应的 Zone（请确认域名已托管且 Token 拥有 Zone:Read 权限）", domain)
+	}
+	return strings.TrimSpace(out.Result[0].ID), strings.TrimSpace(out.Result[0].Account.ID), nil
 }
 
 // ResolveAccountID queries GET /accounts?per_page=1 using the provided CF API token.

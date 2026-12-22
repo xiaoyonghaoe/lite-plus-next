@@ -237,13 +237,33 @@ func (s *Service) CreateCredential(ctx context.Context, in CredentialInput) (*Cr
 			WithField("root_domain").
 			WithSuggestion("provide a valid root domain like example.com")
 	}
-	if zoneID == "" {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "zone_id is required").WithField("zone_id")
-	}
 	if token == "" {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "token is required").
 			WithField("token").
-			WithSuggestion("create a minimal Cloudflare API Token with Zone:DNS:Edit permission")
+			WithSuggestion("create a minimal Cloudflare API Token with Zone:Read + Zone:DNS:Edit permission")
+	}
+	if zoneID == "" {
+		if zr, ok := s.api.(ZoneResolver); ok {
+			resolvedZone, resolvedAcc, rerr := zr.ResolveZoneByDomain(ctx, token, rootDomain)
+			if rerr != nil {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "无法根据根域名自动获取 Zone ID: "+rerr.Error()).
+					WithField("root_domain").
+					WithSuggestion("请确认 API Token 包含 Zone:Read 与 Zone:DNS:Edit 权限且根域名已接入 Cloudflare，或展开高级选项手动填写 Zone ID")
+			}
+			zoneID = resolvedZone
+			if accountID == "" && resolvedAcc != "" {
+				accountID = resolvedAcc
+			}
+		} else {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "zone_id is required").WithField("zone_id")
+		}
+	}
+	if accountID == "" {
+		if ar, ok := s.api.(AccountResolver); ok {
+			if resolvedAcc, rerr := ar.ResolveAccountID(ctx, token); rerr == nil && resolvedAcc != "" {
+				accountID = resolvedAcc
+			}
+		}
 	}
 
 	id, err := crypto.NewUUIDv4()
@@ -296,12 +316,35 @@ func (s *Service) UpdateCredential(ctx context.Context, id string, in Credential
 		}
 	}
 	zoneID := strings.TrimSpace(in.ZoneID)
-	if zoneID == "" {
-		zoneID = existing.ZoneID
-	}
 	accountID := existing.AccountID
-	if in.AccountID != "" {
+	if strings.TrimSpace(in.AccountID) != "" {
 		accountID = strings.TrimSpace(in.AccountID)
+	}
+	effectiveToken := strings.TrimSpace(in.Token)
+	if effectiveToken == "" {
+		if decTok, _, _, derr := s.DecryptCredential(ctx, id); derr == nil {
+			effectiveToken = decTok
+		}
+	}
+	if zoneID == "" {
+		if zr, ok := s.api.(ZoneResolver); ok && effectiveToken != "" {
+			if resolvedZone, resolvedAcc, rerr := zr.ResolveZoneByDomain(ctx, effectiveToken, rootDomain); rerr == nil && resolvedZone != "" {
+				zoneID = resolvedZone
+				if accountID == "" && resolvedAcc != "" {
+					accountID = resolvedAcc
+				}
+			}
+		}
+		if zoneID == "" {
+			zoneID = existing.ZoneID
+		}
+	}
+	if accountID == "" && effectiveToken != "" {
+		if ar, ok := s.api.(AccountResolver); ok {
+			if resolvedAcc, rerr := ar.ResolveAccountID(ctx, effectiveToken); rerr == nil && resolvedAcc != "" {
+				accountID = resolvedAcc
+			}
+		}
 	}
 
 	nowStr := db.FormatUTC(s.now())
@@ -365,22 +408,45 @@ func (s *Service) DecryptCredential(ctx context.Context, id string) (token, zone
 
 // VerifyCredential checks token validity and zone DNS access against Cloudflare API and persists status.
 func (s *Service) VerifyCredential(ctx context.Context, id string) (VerifyResult, error) {
-	token, zoneID, _, err := s.DecryptCredential(ctx, id)
+	token, zoneID, rootDomain, err := s.DecryptCredential(ctx, id)
 	if err != nil {
 		return VerifyResult{}, err
 	}
 	var accountID string
 	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(account_id, '') FROM cf_credentials WHERE id = ?`, id).Scan(&accountID)
 
-	var res VerifyResult
-	if av, ok := s.api.(AccountTokenVerifier); ok {
-		res, err = av.VerifyTokenWithAccount(ctx, token, accountID, zoneID)
-	} else {
-		res, err = s.api.VerifyToken(ctx, token, zoneID)
+	runVerify := func(accID, zID string) (VerifyResult, error) {
+		if av, ok := s.api.(AccountTokenVerifier); ok {
+			return av.VerifyTokenWithAccount(ctx, token, accID, zID)
+		}
+		return s.api.VerifyToken(ctx, token, zID)
 	}
+
+	res, err := runVerify(accountID, zoneID)
 	if err != nil {
 		return VerifyResult{}, err
 	}
+
+	// Auto-heal mismatched/empty zone_id or account_id by resolving directly from root_domain.
+	if !res.Valid && rootDomain != "" {
+		if zr, ok := s.api.(ZoneResolver); ok {
+			if resolvedZone, resolvedAcc, rerr := zr.ResolveZoneByDomain(ctx, token, rootDomain); rerr == nil && resolvedZone != "" {
+				if resolvedZone != zoneID || (resolvedAcc != "" && resolvedAcc != accountID) {
+					zoneID = resolvedZone
+					if resolvedAcc != "" {
+						accountID = resolvedAcc
+					}
+					_, _ = s.db.ExecContext(ctx, `
+						UPDATE cf_credentials SET zone_id = ?, account_id = ?, updated_at = ? WHERE id = ?
+					`, zoneID, accountID, db.FormatUTC(s.now()), id)
+					if retryRes, retryErr := runVerify(accountID, zoneID); retryErr == nil {
+						res = retryRes
+					}
+				}
+			}
+		}
+	}
+
 	status := "invalid"
 	if res.Valid {
 		status = "valid"

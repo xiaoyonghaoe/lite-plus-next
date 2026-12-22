@@ -95,8 +95,54 @@
 }
 
 .modal-backdrop {
-  background: rgba(9, 9, 11, 0.58);
+  background: rgba(9, 9, 11, 0.56);
   backdrop-filter: blur(4px);
+}
+
+@keyframes modal-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes modal-content-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 12px)) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+@keyframes modal-content-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 8px)) scale(0.97);
+  }
+}
+.modal-overlay-anim[data-state='open'] {
+  animation: modal-overlay-in 180ms ease-out forwards;
+}
+.modal-overlay-anim[data-state='closed'] {
+  animation: modal-overlay-out 140ms ease-in forwards;
+}
+.modal-content-anim {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.modal-content-anim[data-state='open'] {
+  animation: modal-content-in 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.modal-content-anim[data-state='closed'] {
+  animation: modal-content-out 150ms ease-in forwards;
 }
 
 .cf-hero-card {

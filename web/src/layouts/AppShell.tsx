@@ -312,24 +312,8 @@ export function AppShell({ me, children }: AppShellProps) {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-border space-y-2.5 text-xs shrink-0">
-          <div className="px-3 py-2.5 rounded-lg bg-muted/60 border border-border flex items-center justify-between">
-            <div className="min-w-0">
-              <div className="font-medium text-xs text-foreground">Agent 沙箱状态</div>
-              <div className="text-[11px] text-muted-foreground mt-0.5">lite-agent · 零 root</div>
-            </div>
-            <span
-              className={cn(
-                'h-2.5 w-2.5 rounded-full shrink-0',
-                onlineNodes > 0
-                  ? 'bg-[var(--success)]'
-                  : totalNodes > 0
-                    ? 'bg-[var(--warning)]'
-                    : 'bg-muted-foreground',
-              )}
-            />
-          </div>
-          <div className="space-y-1.5 lg:hidden">
+        <div className="p-3 border-t border-border space-y-2.5 text-xs shrink-0 lg:hidden">
+          <div className="space-y-1.5">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button

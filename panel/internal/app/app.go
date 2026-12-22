@@ -75,6 +75,23 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 		logger = slog.Default()
 	}
 	cfg := opts.Config
+	cfg.ApplyTLSDefaults(cfg.RPID != "")
+
+	panelURL := opts.PanelURL
+	if panelURL == "" && cfg.TLSEnabled {
+		host := cfg.TLSDomain
+		if host == "" {
+			host = cfg.TLSPublicIP
+		}
+		if host != "" {
+			port := config.ExtractListenPort(cfg.ListenAddr)
+			if port != "" && port != "443" {
+				panelURL = "https://" + host + ":" + port
+			} else {
+				panelURL = "https://" + host
+			}
+		}
+	}
 
 	keyRing := opts.KeyRing
 	if keyRing == nil {
@@ -112,8 +129,8 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	if cfg.DBPath != "" {
 		opsOpts = append(opsOpts, ops.WithDBPath(cfg.DBPath))
 	}
-	if opts.PanelURL != "" {
-		opsOpts = append(opsOpts, ops.WithPanelURL(opts.PanelURL))
+	if panelURL != "" {
+		opsOpts = append(opsOpts, ops.WithPanelURL(panelURL))
 	}
 	if opts.OpsKVClient != nil {
 		opsOpts = append(opsOpts, ops.WithKVClient(opts.OpsKVClient))

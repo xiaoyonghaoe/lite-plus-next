@@ -322,7 +322,7 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 		t.Fatalf("expected virtual inbound node name in mihomo output, got:\n%s", string(bodyBytes))
 	}
 
-	// 2. Browser landing page is strictly READ-ONLY (ZERO token rotation buttons!).
+	// 2. Browser landing page is strictly READ-ONLY (ZERO token rotation buttons!) and includes concrete nodes, 6 client schemes, execCommand fallback & QR modal.
 	reqHTML, _ := http.NewRequest(http.MethodGet, ts.URL+"/s/"+rawToken, nil)
 	reqHTML.Header.Set("User-Agent", "Mozilla/5.0")
 	reqHTML.Header.Set("Accept", "text/html")
@@ -330,11 +330,43 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 	htmlBytes, _ := io.ReadAll(respHTML.Body)
 	_ = respHTML.Body.Close()
 	htmlStr := string(htmlBytes)
-	if respHTML.StatusCode != http.StatusOK || !strings.Contains(htmlStr, "?target=mihomo") {
-		t.Fatalf("expected landing HTML, got %d", respHTML.StatusCode)
+	if respHTML.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 landing HTML, got %d", respHTML.StatusCode)
 	}
-	if strings.Contains(strings.ToLower(htmlStr), "rotate") || strings.Contains(htmlStr, "换链接") || strings.Contains(htmlStr, "/api/v1/") {
-		t.Fatalf("RED LINE VIOLATION: read-only landing page must NEVER contain token rotation or panel API links!")
+	for _, mustHave := range []string{
+		"carol",
+		"美国入口 - 芝加哥家宽",
+		"vless://",
+		"1.2.3.4:443",
+		"VLESS",
+		"REALITY",
+		"可用节点列表",
+		"clash://install-config?url=",
+		"sing-box://import-remote-profile?url=",
+		"shadowrocket://add/sub://",
+		"surge:///install-config?url=",
+		"loon://import?sub=",
+		"stash://install-config?url=",
+		"?target=mihomo",
+		"?target=sing-box",
+		"?target=v2ray",
+		"?target=surge",
+		"?target=loon",
+		"?target=stash",
+		"execCommand('copy')",
+		"已复制 ✓",
+		"qr-modal",
+		"renderQRSVG",
+		"lite_sub_theme",
+	} {
+		if !strings.Contains(htmlStr, mustHave) {
+			t.Fatalf("landing HTML missing required element %q", mustHave)
+		}
+	}
+	for _, forbidden := range []string{"rotate", "换链接", "/api/v1/", "<script src="} {
+		if strings.Contains(strings.ToLower(htmlStr), strings.ToLower(forbidden)) {
+			t.Fatalf("RED LINE VIOLATION: read-only landing page must NEVER contain %q", forbidden)
+		}
 	}
 
 	// 3. CF KV pre-rendered multi-target sync & usage throttle (10MB / 60m).
@@ -352,6 +384,13 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 	}
 	if kvPayload.UploadBytes != 1234 || kvPayload.DownloadBytes != 5678 || kvPayload.QuotaBytes != quota || kvPayload.ExpiresAt == nil || *kvPayload.ExpiresAt == "" {
 		t.Fatalf("expected cf-pages numeric KV fields (upload/download/quota/expires_at), got %+v", kvPayload)
+	}
+	if len(kvPayload.NodesPreview) != 1 {
+		t.Fatalf("expected 1 concrete node in KV nodes_preview, got %+v", kvPayload.NodesPreview)
+	}
+	np := kvPayload.NodesPreview[0]
+	if np.Name != "美国入口 - 芝加哥家宽" || np.Protocol != "vless" || np.Security != "reality" || np.Address != "1.2.3.4" || np.Port != 443 || !strings.HasPrefix(np.URI, "vless://") {
+		t.Fatalf("unexpected nodes_preview[0]: %+v", np)
 	}
 
 	// Small usage change (1 MB < 10 MB threshold) MUST be throttled (not pushed)!
@@ -471,6 +510,77 @@ func TestMigrateLegacySubsReadOnlyPreservesTokenAndSubPath(t *testing.T) {
 	_ = store.DB.QueryRow(`SELECT COUNT(1) FROM inbounds`).Scan(&inbCnt)
 	if inbCnt != 0 {
 		t.Fatalf("RED LINE: legacy inbounds must NOT be migrated, found %d", inbCnt)
+	}
+}
+
+func TestRenderLandingHTMLRichMultiProtocolNodesAndNoLeak(t *testing.T) {
+	exp := time.Now().UTC().Add(15 * 24 * time.Hour)
+	nodes := []sub.SubNode{
+		{
+			Name: "node1", Protocol: "vless", Server: "203.0.113.10", Port: 443,
+			UUID: "11111111-2222-3333-4444-555555555555", Transport: "tcp", Security: "reality",
+			Flow: "xtls-rprx-vision", SNI: "www.apple.com", RealityPublicKey: "pbk-test", RealityShortID: "01020304",
+		},
+		{
+			Name: "node1 - 测试", Protocol: "anytls", Server: "node1.example.com", Port: 8443,
+			Password: "pw-anytls", Security: "tls", SNI: "node1.example.com",
+		},
+		{
+			Name: "node1 - 测试2", Protocol: "hysteria2", Server: "node1.example.com", Port: 9443,
+			Password: "pw-hy2", SNI: "node1.example.com",
+		},
+		{
+			Name: "外部中转节点", Protocol: "trojan", Server: "relay.example.com", Port: 443,
+			Password: "pw-tr", Transport: "ws", Security: "tls", SNI: "relay.example.com",
+		},
+	}
+
+	preview := sub.BuildNodesPreview(nodes)
+	if len(preview) != 4 {
+		t.Fatalf("expected 4 preview nodes, got %d", len(preview))
+	}
+	if preview[2].Transport != "quic" || preview[2].Security != "tls" {
+		t.Fatalf("expected hysteria2 default quic/tls, got %+v", preview[2])
+	}
+
+	htmlDoc := sub.RenderLandingHTML(sub.LandingPageData{
+		Username:      "alice",
+		Status:        "active",
+		UniversalURL:  "https://node1.example.com:37888/s/abcdef0123456789abcdef0123456789",
+		UploadBytes:   512 * 1024 * 1024,
+		DownloadBytes: 1536 * 1024 * 1024,
+		UsedBytes:     2 * 1024 * 1024 * 1024,
+		QuotaBytes:    10 * 1024 * 1024 * 1024,
+		ExpiresAt:     &exp,
+		NodeCount:     len(preview),
+		Nodes:         preview,
+	})
+
+	for _, want := range []string{
+		"node1", "node1 - 测试", "node1 - 测试2", "外部中转节点",
+		"VLESS", "AnyTLS", "Hysteria2", "Trojan",
+		"REALITY", "TLS", "QUIC", "WS",
+		"203.0.113.10:443", "node1.example.com:8443", "node1.example.com:9443",
+		"vless://", "anytls://", "hysteria2://", "trojan://",
+		"clash://install-config?url=",
+		"sing-box://import-remote-profile?url=",
+		"shadowrocket://add/sub://",
+		"surge:///install-config?url=",
+		"loon://import?sub=",
+		"stash://install-config?url=",
+		"execCommand('copy')",
+		"已复制 ✓",
+		"qr-modal",
+	} {
+		if !strings.Contains(htmlDoc, want) {
+			t.Fatalf("expected landing HTML to contain %q", want)
+		}
+	}
+
+	for _, forbid := range []string{"rotate", "换链接", "/api/v1/", "<script src="} {
+		if strings.Contains(strings.ToLower(htmlDoc), strings.ToLower(forbid)) {
+			t.Fatalf("forbidden string %q found in read-only landing HTML", forbid)
+		}
 	}
 }
 

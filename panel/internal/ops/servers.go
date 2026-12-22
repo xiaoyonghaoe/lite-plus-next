@@ -1081,28 +1081,37 @@ func (s *Service) ApplyDeploymentProfile(ctx context.Context, uuid string) (*Dep
 }
 
 // GenerateInstallCommands produces 4-platform non-root install commands (linux/windows/macos/docker).
+// All generated URLs strictly enforce https:// for script fetching and wss:// for agent WebSocket transport.
 func (s *Service) GenerateInstallCommands(ctx context.Context, uuid string, rawTokenPlaceholder string) (*InstallCommandsResult, error) {
 	prof, err := s.GetDeploymentProfile(ctx, uuid)
 	if err != nil {
 		return nil, err
 	}
-	panelURL := prof.Config.CustomPanelURL
-	if panelURL == "" {
-		panelURL = s.panelURL
+	rawPanelURL := prof.Config.CustomPanelURL
+	if strings.TrimSpace(rawPanelURL) == "" {
+		rawPanelURL = s.panelURL
 	}
+	httpsBase := enforceHTTPSPanelBase(rawPanelURL)
+	wssEndpoint := enforceWSSAgentEndpoint(rawPanelURL)
+
 	token := strings.TrimSpace(rawTokenPlaceholder)
 	if token == "" {
 		token = "<AGENT_TOKEN>"
 	}
 	ghPrefix := strings.TrimRight(strings.TrimSpace(prof.Config.GitHubProxy), "/")
-	scriptBase := panelURL
+	if strings.HasPrefix(strings.ToLower(ghPrefix), "http://") {
+		ghPrefix = "https://" + ghPrefix[len("http://"):]
+	}
+	scriptBase := httpsBase
 	if ghPrefix != "" {
-		scriptBase = ghPrefix + "/" + strings.TrimLeft(panelURL, "/")
+		scriptBase = ghPrefix + "/" + strings.TrimLeft(httpsBase, "/")
 	}
 
 	var extraFlags []string
+	curlFlags := "-fsSL"
 	if prof.Config.IgnoreCert {
 		extraFlags = append(extraFlags, "--ignore-cert")
+		curlFlags = "-fsSLk"
 	}
 	if prof.Config.IPFromNIC {
 		extraFlags = append(extraFlags, "--ip-from-nic")
@@ -1119,20 +1128,24 @@ func (s *Service) GenerateInstallCommands(ctx context.Context, uuid string, rawT
 	}
 
 	linuxCmd := fmt.Sprintf(
-		"curl -fsSL %s/install-agent.sh | sudo bash -s -- --panel %s --token %s --user %s --dir %s --service %s --caps CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE%s",
-		scriptBase, panelURL, token, prof.Config.RunUser, prof.Config.InstallDir, prof.Config.ServiceName, flagsStr,
+		"curl %s %s/install-agent.sh | sudo bash -s -- --panel %s --token %s --user %s --dir %s --service %s --caps CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE%s",
+		curlFlags, scriptBase, wssEndpoint, token, prof.Config.RunUser, prof.Config.InstallDir, prof.Config.ServiceName, flagsStr,
 	)
 	macosCmd := fmt.Sprintf(
-		"curl -fsSL %s/install-agent-macos.sh | bash -s -- --panel %s --token %s --dir %s%s",
-		scriptBase, panelURL, token, prof.Config.InstallDir, flagsStr,
+		"curl %s %s/install-agent-macos.sh | bash -s -- --panel %s --token %s --dir %s%s",
+		curlFlags, scriptBase, wssEndpoint, token, prof.Config.InstallDir, flagsStr,
 	)
 	windowsCmd := fmt.Sprintf(
 		"powershell -NoProfile -ExecutionPolicy Bypass -Command \"iwr -useb %s/install-agent.ps1 | iex; Install-LiteAgent -Panel '%s' -Token '%s' -ServiceName '%s'\"",
-		scriptBase, panelURL, token, prof.Config.ServiceName,
+		scriptBase, wssEndpoint, token, prof.Config.ServiceName,
 	)
+	dockerExtraEnv := ""
+	if prof.Config.IgnoreCert {
+		dockerExtraEnv = " -e LITE_AGENT_INSECURE_TLS=true"
+	}
 	dockerCmd := fmt.Sprintf(
-		"docker run -d --name %s --restart unless-stopped --user 10001:10001 --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e LITE_AGENT_ENDPOINT=%s -e LITE_AGENT_TOKEN=%s -v %s:/opt/lite-plus-agent ghcr.io/lite-plus/lite-agent:latest",
-		prof.Config.ServiceName, panelURL, token, prof.Config.InstallDir,
+		"docker run -d --name %s --restart unless-stopped --user 10001:10001 --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e LITE_AGENT_ENDPOINT=%s -e LITE_AGENT_TOKEN=%s%s -v %s:/opt/lite-plus-agent ghcr.io/lite-plus/lite-agent:latest",
+		prof.Config.ServiceName, wssEndpoint, token, dockerExtraEnv, prof.Config.InstallDir,
 	)
 
 	return &InstallCommandsResult{
@@ -1144,6 +1157,36 @@ func (s *Service) GenerateInstallCommands(ctx context.Context, uuid string, rawT
 			"docker":  dockerCmd,
 		},
 	}, nil
+}
+
+// enforceHTTPSPanelBase converts any panel URL (http://, https://, ws://, wss://, or schemeless)
+// into a clean https://<host[:port][basePath]> URL without trailing /api/agent/ws.
+func enforceHTTPSPanelBase(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" {
+		return "https://panel.example.com"
+	}
+	low := strings.ToLower(u)
+	switch {
+	case strings.HasPrefix(low, "https://"):
+		u = "https://" + u[len("https://"):]
+	case strings.HasPrefix(low, "http://"):
+		u = "https://" + u[len("http://"):]
+	case strings.HasPrefix(low, "wss://"):
+		u = "https://" + u[len("wss://"):]
+	case strings.HasPrefix(low, "ws://"):
+		u = "https://" + u[len("ws://"):]
+	default:
+		u = "https://" + u
+	}
+	u = strings.TrimSuffix(u, "/api/agent/ws")
+	return strings.TrimRight(u, "/")
+}
+
+// enforceWSSAgentEndpoint converts any panel URL into a strict wss://<host[:port][basePath]>/api/agent/ws endpoint.
+func enforceWSSAgentEndpoint(raw string) string {
+	base := enforceHTTPSPanelBase(raw)
+	return "wss://" + strings.TrimPrefix(base, "https://") + "/api/agent/ws"
 }
 
 // --- HTTP Handlers for Servers ---

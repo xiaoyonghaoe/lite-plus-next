@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"html"
 	"net/url"
 	"strconv"
 	"strings"
@@ -886,105 +885,4 @@ func defaultStr(v, def string) string {
 		return def
 	}
 	return v
-}
-
-// LandingPageData holds strictly read-only summary data for the browser HTML landing page.
-type LandingPageData struct {
-	Username      string
-	UniversalURL  string
-	UsedBytes     int64
-	QuotaBytes    int64
-	ExpiresAtText string
-	NodeCount     int
-}
-
-// RenderLandingHTML renders the strictly read-only HTML landing page (Spec Section 2.8.C):
-// - Displays quota progress bar, expiry date, node count, universal link copy, and 6 client ?target= import buttons.
-// - ZERO token rotation buttons, ZERO panel origin callbacks!
-func RenderLandingHTML(d LandingPageData) string {
-	pct := 0.0
-	if d.QuotaBytes > 0 {
-		pct = float64(d.UsedBytes) * 100 / float64(d.QuotaBytes)
-		if pct > 100 {
-			pct = 100
-		}
-	}
-	expText := d.ExpiresAtText
-	if expText == "" {
-		expText = "Permanent"
-	}
-	uEsc := html.EscapeString(d.UniversalURL)
-	userEsc := html.EscapeString(d.Username)
-	clients := []struct{ Label, Target string }{
-		{"Mihomo / Clash Verge", TargetMihomo},
-		{"sing-box / Hiddify", TargetSingBox},
-		{"Shadowrocket / V2Ray", TargetV2Ray},
-		{"Surge", TargetSurge},
-		{"Loon", TargetLoon},
-		{"Stash", TargetStash},
-	}
-
-	var btns strings.Builder
-	for _, c := range clients {
-		tURL := html.EscapeString(d.UniversalURL + "?target=" + c.Target)
-		btns.WriteString(fmt.Sprintf(
-			`<a class="btn" href="%s" rel="noopener noreferrer">%s</a>`,
-			tURL, html.EscapeString(c.Label)))
-	}
-
-	return fmt.Sprintf(`<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>%s · Subscription</title>
-<style>
-body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:24px}
-.card{max-width:640px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
-.meta{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0;font-size:14px;color:#475569}
-.bar{height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:12px 0}
-.bar>div{height:100%%;background:#2563eb;width:%.1f%%}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-top:16px}
-.btn{display:block;text-align:center;padding:10px 12px;border-radius:8px;border:1px solid #cbd5e1;color:#0f172a;text-decoration:none;font-weight:500}
-.btn:hover{background:#eff6ff;border-color:#2563eb}
-.urlbox{width:100%%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-family:monospace;font-size:13px;box-sizing:border-box}
-</style>
-</head>
-<body>
-<div class="card">
-  <h1>%s</h1>
-  <div class="meta">
-    <span>Nodes: <strong>%d</strong></span>
-    <span>Expires: <strong>%s</strong></span>
-    <span>Usage: <strong>%s / %s</strong></span>
-  </div>
-  <div class="bar"><div></div></div>
-  <label>Universal Subscription URL (Auto-Detects Client)</label>
-  <input class="urlbox" type="text" readonly value="%s">
-  <div class="grid">%s</div>
-</div>
-</body>
-</html>`,
-		userEsc, pct, userEsc, d.NodeCount, html.EscapeString(expText),
-		formatBytes(d.UsedBytes), formatQuotaBytes(d.QuotaBytes), uEsc, btns.String())
-}
-
-func formatBytes(b int64) string {
-	const unit = 1024
-	if b < unit {
-		return fmt.Sprintf("%d B", b)
-	}
-	div, exp := int64(unit), 0
-	for n := b / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.2f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
-}
-
-func formatQuotaBytes(q int64) string {
-	if q <= 0 {
-		return "Unlimited"
-	}
-	return formatBytes(q)
 }

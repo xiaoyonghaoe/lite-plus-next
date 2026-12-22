@@ -72,6 +72,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	// Routes, GeoData & Hit Tester
 	mux.Handle("GET /api/v1/routes", readScoped(s.handleListRoutes))
 	mux.Handle("POST /api/v1/routes", operateScoped(s.handleCreateRoute(deps.Audit)))
+	mux.Handle("POST /api/v1/routes/reorder", operateScoped(s.handleReorderRoutes(deps.Audit)))
 	mux.Handle("POST /api/v1/routes/test", readScoped(s.handleTestRoute))
 	mux.Handle("GET /api/v1/routes/{id}", readScoped(s.handleGetRoute))
 	mux.Handle("PUT /api/v1/routes/{id}", operateScoped(s.handleUpdateRoute(deps.Audit)))
@@ -766,6 +767,24 @@ func (s *Service) handleDeleteRoute(auditSvc *audit.Service) http.HandlerFunc {
 			return
 		}
 		recordAudit(r, auditSvc, "nodemgt.route.delete", "route", id, nil)
+		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+func (s *Service) handleReorderRoutes(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid json payload"))
+			return
+		}
+		if err := s.ReorderRoutes(r.Context(), in.IDs); err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		recordAudit(r, auditSvc, "nodemgt.route.reorder", "route", "batch", map[string]any{"count": len(in.IDs)})
 		apierr.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }

@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  GripVertical,
   Loader2,
   Pencil,
   Play,
@@ -21,6 +22,7 @@ import {
   useOutbounds,
   useProxyUsers,
   useRefreshGeoDataMutation,
+  useReorderRoutesMutation,
   useRouteHitTestMutation,
   useRoutes,
   useSaveGeoDataConfigMutation,
@@ -154,6 +156,7 @@ export function RoutesPage() {
 
   const upsertRouteMutation = useUpsertRouteMutation();
   const deleteRouteMutation = useDeleteRouteMutation();
+  const reorderRoutesMutation = useReorderRoutesMutation();
   const saveGeoMutation = useSaveGeoDataConfigMutation();
   const refreshGeoMutation = useRefreshGeoDataMutation();
   const exportShadowrocketMutation = useExportShadowrocketMutation();
@@ -162,6 +165,8 @@ export function RoutesPage() {
   const [tab, setTab] = useState<RouteTab>('rules');
   const [search, setSearch] = useState('');
   const [nodeFilter, setNodeFilter] = useState('all');
+  const [dragRouteId, setDragRouteId] = useState<string | null>(null);
+  const [dragOverRouteId, setDragOverRouteId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<RouteDraft>(EMPTY_ROUTE);
 
@@ -203,21 +208,43 @@ export function RoutesPage() {
     return { inboundName, virtualName };
   };
 
+  const sortedRoutes = useMemo(
+    () => [...routes].sort((a, b) => a.priority - b.priority),
+    [routes],
+  );
+
   const filteredRoutes = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return [...routes]
-      .sort((a, b) => a.priority - b.priority)
-      .filter((r) => {
-        if (nodeFilter !== 'all' && !r.node_uuids.includes(nodeFilter)) return false;
-        if (!q) return true;
-        return (
-          r.name.toLowerCase().includes(q) ||
-          r.target_outbound_tag.toLowerCase().includes(q) ||
-          r.domains.some((d) => d.toLowerCase().includes(q)) ||
-          r.ips.some((ip) => ip.toLowerCase().includes(q))
-        );
-      });
-  }, [routes, search, nodeFilter]);
+    return sortedRoutes.filter((r) => {
+      if (nodeFilter !== 'all' && !r.node_uuids.includes(nodeFilter)) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.target_outbound_tag.toLowerCase().includes(q) ||
+        r.domains.some((d) => d.toLowerCase().includes(q)) ||
+        r.ips.some((ip) => ip.toLowerCase().includes(q))
+      );
+    });
+  }, [sortedRoutes, search, nodeFilter]);
+
+  const handleDropReorderRoute = (sourceId: string, targetId: string) => {
+    setDragRouteId(null);
+    setDragOverRouteId(null);
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const nextIds = sortedRoutes.map((item) => item.id);
+    const fromIdx = nextIds.indexOf(sourceId);
+    const toIdx = nextIds.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = nextIds.splice(fromIdx, 1);
+    if (!moved) return;
+    nextIds.splice(toIdx, 0, moved);
+    setErrorState(null);
+    setNotice(null);
+    reorderRoutesMutation.mutate(nextIds, {
+      onSuccess: () => setNotice('路由优先级已调整并下发关联节点生效 ✓'),
+      onError: (err) => setErrorState(err),
+    });
+  };
 
   const outboundLookup = useMemo(() => {
     const map = new Map<string, { tag: string; protocol: OutboundItemProto }>();
@@ -285,9 +312,12 @@ export function RoutesPage() {
   }, [inbounds, draft.node_uuids]);
 
   const openNewModal = (prefill?: { domain?: string; ip?: string; name?: string }) => {
+    const nextPriority =
+      routes.length > 0 ? Math.max(...routes.map((r) => r.priority)) + 1 : 1;
     setDraft({
       ...EMPTY_ROUTE,
       name: prefill?.name ?? '',
+      priority: nextPriority,
       domainsText: prefill?.domain ?? '',
       ipsText: prefill?.ip ?? '',
       node_uuids: servers.map((s) => s.uuid),
@@ -674,7 +704,7 @@ export function RoutesPage() {
                 路由规则列表（按 Priority 升序匹配 · 支持虚拟入站指定落地）
               </h2>
               <p className="text-xs text-muted-foreground mt-0.5">
-                同一条规则内非空条件为 AND 关系；保存时自动校验多节点出站覆盖与双内核跨内核拨号兼容性
+                按住行首手柄拖拽调整匹配优先级（越小越先）；同规则内非空条件为 AND 关系，保存自动校验跨内核兼容性
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -722,7 +752,9 @@ export function RoutesPage() {
               <Table className="min-w-[820px]">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="px-4 w-16">优先级</TableHead>
+                    <TableHead className="px-3 w-24" title="按住手柄拖拽调整优先级">
+                      优先级
+                    </TableHead>
                     <TableHead className="px-4 w-16">状态</TableHead>
                     <TableHead className="px-4">规则备注 &amp; 适用节点 / 虚拟入站</TableHead>
                     <TableHead className="px-4">匹配条件（AND 组合）</TableHead>
@@ -731,13 +763,51 @@ export function RoutesPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredRoutes.map((r) => (
+                  {filteredRoutes.map((r) => {
+                    const isDragging = dragRouteId === r.id;
+                    const isDragOver = dragOverRouteId === r.id && dragRouteId !== r.id;
+                    return (
                     <TableRow
                       key={r.id}
-                      className={r.enabled ? '' : 'opacity-55'}
+                      draggable={!reorderRoutesMutation.isPending}
+                      onDragStart={(e) => {
+                        setDragRouteId(r.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', r.id);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverRouteId !== r.id) setDragOverRouteId(r.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverRouteId === r.id) setDragOverRouteId(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const srcId = dragRouteId || e.dataTransfer.getData('text/plain');
+                        handleDropReorderRoute(srcId, r.id);
+                      }}
+                      onDragEnd={() => {
+                        setDragRouteId(null);
+                        setDragOverRouteId(null);
+                      }}
+                      className={`group ${r.enabled ? '' : 'opacity-55'} ${
+                        isDragging ? 'opacity-40' : ''
+                      } ${isDragOver ? 'ring-2 ring-inset ring-ring bg-accent/60' : ''}`}
                     >
-                      <TableCell className="py-3 px-4 font-mono tabular-nums text-muted-foreground">
-                        #{r.priority}
+                      <TableCell className="py-3 px-3 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className="inline-flex items-center justify-center cursor-grab active:cursor-grabbing p-1 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition"
+                            title="按住拖拽调整优先级"
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </span>
+                          <span className="font-mono tabular-nums text-muted-foreground">
+                            #{r.priority}
+                          </span>
+                        </div>
                       </TableCell>
                       <TableCell className="py-3 px-4">
                         <Switch
@@ -868,7 +938,8 @@ export function RoutesPage() {
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             </Card>
@@ -1531,15 +1602,40 @@ export function RoutesPage() {
         open={modalOpen}
         size="lg"
         title={draft.id ? `编辑路由规则 · ${draft.name}` : '新建路由规则'}
-        subtitle="实时校验双内核跨内核拨号冲突（Xray 源入站禁止路由到 AnyTLS / Hysteria2 / TUIC 出站）"
+        subtitle="同规则内非空条件取 AND 关系 · 自动校验跨内核兼容性（Xray 源入站禁止指向 AnyTLS / HY2 / TUIC）"
         onClose={() => setModalOpen(false)}
+        footerLeft={
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            {crossCoreCheck.hasConflict ? (
+              <Pill variant="error">跨内核冲突</Pill>
+            ) : draft.node_uuids.length === 0 ? (
+              <Pill variant="warning">请选择至少 1 台节点</Pill>
+            ) : (
+              <Pill variant="success">配置校验通过</Pill>
+            )}
+            <span className="truncate">
+              {draft.node_uuids.length} 台节点 →{' '}
+              <code className="font-mono text-foreground">{draft.target_outbound_tag}</code>
+              {' · '}
+              {domainTokens.length +
+                ipTokens.length +
+                (draft.ports.trim() ? 1 : 0) +
+                (draft.network ? 1 : 0)}{' '}
+              项条件
+            </span>
+          </div>
+        }
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="outline" onClick={() => setModalOpen(false)}>
               取消
             </Button>
             <Button
-              disabled={upsertRouteMutation.isPending || crossCoreCheck.hasConflict}
+              disabled={
+                upsertRouteMutation.isPending ||
+                crossCoreCheck.hasConflict ||
+                draft.node_uuids.length === 0
+              }
               onClick={() => void handleSaveRoute()}
             >
               {upsertRouteMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -1558,247 +1654,330 @@ export function RoutesPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <label className="space-y-1 sm:col-span-2">
-            <span className="block text-muted-foreground">规则备注 *</span>
-            <Input
-              value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              placeholder="例如 芝加哥家宽分流 AI"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="block text-muted-foreground">优先级（越小越先）</span>
-            <NumberInput
-              min={0}
-              value={draft.priority}
-              onChange={(v) => setDraft({ ...draft, priority: v })}
-              className={NUMBER_INPUT_CLASS}
-            />
-          </label>
-        </div>
+        {/* Section 1: Identity & Target Action */}
+        <div className="p-4 rounded-xl border border-border bg-muted/30 space-y-3.5">
+          <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-border">
+            <div>
+              <div className="font-semibold text-foreground">基础信息与转发动作</div>
+              <div className="text-[11px] text-muted-foreground mt-0.5">
+                列表按优先级升序匹配（支持拖拽重排），命中后转发至目标出站
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] text-muted-foreground">启用规则</span>
+              <Switch
+                checked={draft.enabled}
+                onChange={(next) => setDraft({ ...draft, enabled: next })}
+                ariaLabel="启用路由规则"
+              />
+            </div>
+          </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="space-y-1">
-            <span className="block text-muted-foreground">目标出站 *</span>
-            <AppSelect
-              value={draft.target_outbound_tag}
-              ariaLabel="选择目标出站"
-              className="bg-card"
-              onValueChange={(nextTag) => {
-                const nextOut = outboundDetailMap.get(nextTag) ?? null;
-                setDraft((prev) => {
-                  const nextNodes = nextOut
-                    ? [...nextOut.node_uuids]
-                    : prev.node_uuids.length > 0
-                      ? prev.node_uuids
-                      : servers.map((s) => s.uuid);
-                  const allowed = new Set(nextNodes);
-                  return {
-                    ...prev,
-                    target_outbound_tag: nextTag,
-                    node_uuids: nextNodes,
-                    sources: prev.sources.filter((src) => {
-                      const inb = inboundLookup.get(src.inbound_id);
-                      return inb ? allowed.has(inb.node_uuid) : true;
-                    }),
-                  };
-                });
-              }}
-              options={[
-                { value: 'direct', label: 'direct (内置直连)' },
-                { value: 'block', label: 'block (内置拦截)' },
-                ...outbounds.map((o) => ({ value: o.tag, label: `${o.tag} (${o.protocol})` })),
-              ]}
-            />
-          </div>
-          <div className="space-y-1">
-            <span className="block text-muted-foreground">故障备用策略</span>
-            <AppSelect
-              value={draft.failover_policy}
-              ariaLabel="选择故障备用策略"
-              className="bg-card"
-              onValueChange={(val) => {
-                const next = val as 'none' | 'failover';
-                setDraft((prev) => ({
-                  ...prev,
-                  failover_policy: next,
-                  backup_outbound_tag:
-                    next === 'failover' ? prev.backup_outbound_tag || 'direct' : '',
-                }));
-              }}
-              options={[
-                { value: 'none', label: '无备用' },
-                { value: 'failover', label: 'failover (主出站异常切备用)' },
-              ]}
-            />
-          </div>
-          {draft.failover_policy === 'failover' && (
-            <div className="space-y-1">
-              <span className="block text-muted-foreground">备用出站</span>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <label className="space-y-1 sm:col-span-9">
+              <span className="block text-muted-foreground">
+                规则备注 <span className="text-[var(--error)]">*</span>
+              </span>
+              <Input
+                value={draft.name}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                placeholder="例如：芝加哥家宽分流 AI / 国内直连"
+              />
+            </label>
+            <label className="space-y-1 sm:col-span-3">
+              <span className="block text-muted-foreground">优先级（越小越先）</span>
+              <NumberInput
+                min={0}
+                value={draft.priority}
+                onChange={(v) => setDraft({ ...draft, priority: v })}
+                className={NUMBER_INPUT_CLASS}
+              />
+            </label>
+
+            <div className="space-y-1 sm:col-span-5">
+              <span className="block text-muted-foreground">
+                目标出站 <span className="text-[var(--error)]">*</span>
+              </span>
               <AppSelect
-                value={draft.backup_outbound_tag}
-                ariaLabel="选择备用出站"
+                value={draft.target_outbound_tag}
+                ariaLabel="选择目标出站"
                 className="bg-card"
-                onValueChange={(val) => setDraft({ ...draft, backup_outbound_tag: val })}
+                onValueChange={(nextTag) => {
+                  const nextOut = outboundDetailMap.get(nextTag) ?? null;
+                  setDraft((prev) => {
+                    const nextNodes = nextOut
+                      ? [...nextOut.node_uuids]
+                      : prev.node_uuids.length > 0
+                        ? prev.node_uuids
+                        : servers.map((s) => s.uuid);
+                    const allowed = new Set(nextNodes);
+                    return {
+                      ...prev,
+                      target_outbound_tag: nextTag,
+                      node_uuids: nextNodes,
+                      sources: prev.sources.filter((src) => {
+                        const inb = inboundLookup.get(src.inbound_id);
+                        return inb ? allowed.has(inb.node_uuid) : true;
+                      }),
+                    };
+                  });
+                }}
                 options={[
-                  { value: 'direct', label: 'direct' },
+                  { value: 'direct', label: 'direct（内置直连）' },
+                  { value: 'block', label: 'block（内置拦截）' },
                   ...outbounds.map((o) => ({ value: o.tag, label: `${o.tag} (${o.protocol})` })),
                 ]}
               />
             </div>
-          )}
+
+            <div className="space-y-1 sm:col-span-3">
+              <span className="block text-muted-foreground">故障备用策略</span>
+              <AppSelect
+                value={draft.failover_policy}
+                ariaLabel="选择故障备用策略"
+                className="bg-card"
+                onValueChange={(val) => {
+                  const next = val as 'none' | 'failover';
+                  setDraft((prev) => ({
+                    ...prev,
+                    failover_policy: next,
+                    backup_outbound_tag:
+                      next === 'failover' ? prev.backup_outbound_tag || 'direct' : '',
+                  }));
+                }}
+                options={[
+                  { value: 'none', label: '无备用' },
+                  { value: 'failover', label: '异常切换备用' },
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1 sm:col-span-4">
+              <span className="block text-muted-foreground">备用出站</span>
+              <AppSelect
+                value={draft.failover_policy === 'failover' ? draft.backup_outbound_tag : ''}
+                disabled={draft.failover_policy !== 'failover'}
+                placeholder="启用故障备用后可选"
+                ariaLabel="选择备用出站"
+                className="bg-card"
+                onValueChange={(val) => setDraft({ ...draft, backup_outbound_tag: val })}
+                options={
+                  draft.failover_policy === 'failover'
+                    ? [
+                        { value: 'direct', label: 'direct（内置直连）' },
+                        ...outbounds.map((o) => ({
+                          value: o.tag,
+                          label: `${o.tag} (${o.protocol})`,
+                        })),
+                      ]
+                    : [{ value: '', label: '未启用备用' }]
+                }
+              />
+            </div>
+          </div>
         </div>
 
-        {/* Step 2: Select Nodes (filtered to nodes bound to the selected outbound) */}
-        <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold">
-              选择生效节点 *
-              {selectedTargetOutbound && (
-                <span className="ml-1.5 font-normal text-[11px] text-muted-foreground">
-                  （仅显示已绑定出站「{selectedTargetOutbound.tag}」的节点）
-                </span>
-              )}
-            </span>
-            <span className="text-[11px] text-muted-foreground tabular-nums">
-              已选 {draft.node_uuids.length} / {eligibleServers.length} 台
-            </span>
-          </div>
-          {eligibleServers.length === 0 ? (
-            <div className="text-[11px] text-[var(--warning)]">
-              当前出站尚未绑定任何服务器，请先前往「出站管理」绑定节点。
+        {/* Section 2: Scope (Nodes + Source Inbounds) */}
+        <div className="p-4 rounded-xl border border-border bg-muted/30 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border">
+            <div>
+              <div className="font-semibold text-foreground">生效范围（节点与源入站）</div>
+              <div className="text-[11px] text-muted-foreground mt-0.5">
+                {selectedTargetOutbound
+                  ? `仅显示已绑定出站「${selectedTargetOutbound.tag}」的服务器节点`
+                  : '选择下发该规则的服务器，并可进一步限定仅对特定入站 / 虚拟入站生效'}
+              </div>
             </div>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {eligibleServers.map((s) => {
-                const checked = draft.node_uuids.includes(s.uuid);
-                return (
+            <Pill variant="muted" className="tabular-nums">
+              节点 {draft.node_uuids.length}/{eligibleServers.length} · 源入站{' '}
+              {selectedSourceKeys.length > 0 ? `${selectedSourceKeys.length} 项` : '全部'}
+            </Pill>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">
+                生效节点 <span className="text-[var(--error)]">*</span>
+              </span>
+              {eligibleServers.length > 1 && (
+                <div className="flex items-center gap-2 text-[11px]">
                   <button
-                    key={s.uuid}
                     type="button"
-                    onClick={() => toggleNode(s.uuid)}
-                    className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
-                      checked
-                        ? 'pill-primary font-medium'
-                        : 'border-border bg-card text-foreground hover:bg-accent'
-                    }`}
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        node_uuids: eligibleServers.map((s) => s.uuid),
+                      }))
+                    }
+                    className="text-primary hover:underline"
                   >
-                    {checked ? '✓ ' : '+ '}
-                    {s.name}
+                    全选
                   </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Step 3: Source Inbounds / Virtual Inbounds (Searchable Multi-Select with Inline Echo) */}
-        <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold">
-              匹配源入站 / 虚拟入站（留空匹配已选节点的全部入站）
-            </span>
-            <span className="text-[11px] text-muted-foreground tabular-nums">
-              {selectedSourceKeys.length > 0
-                ? `已选 ${selectedSourceKeys.length} 项 · 可选 ${sourceSelectOptions.length} 项`
-                : `全部入站（共 ${sourceSelectOptions.length} 个可选）`}
-            </span>
-          </div>
-          <MultiCombobox
-            values={selectedSourceKeys}
-            onChange={handleSourcesChange}
-            options={sourceSelectOptions}
-            disabled={draft.node_uuids.length === 0}
-            ariaLabel="搜索选择匹配源入站或虚拟入站"
-            placeholder={
-              draft.node_uuids.length === 0
-                ? '请先在上方选择至少一台节点'
-                : '留空匹配全部入站，点击可搜索选择指定入站 / 虚拟入站...'
-            }
-            emptyText="已选节点暂无匹配的入站配置（留空仍可匹配后续新增入站）"
-            footerHint="支持按节点名、入站名、虚拟入站名或内核搜索多选"
-            resolveTagLabel={resolveSourceTagLabel}
-            tagTone="primary"
-          />
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {/* Domain Conditions: Searchable + Creatable MultiCombobox with Inline Echo */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">域名条件（GeoSite / 自定义）</span>
-              {domainTokens.length > 0 && (
-                <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {domainTokens.length} 项
-                </span>
+                  <span className="text-border">|</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        node_uuids: [],
+                        sources: [],
+                      }))
+                    }
+                    className="text-muted-foreground hover:text-foreground hover:underline"
+                  >
+                    清空
+                  </button>
+                </div>
               )}
             </div>
+            {eligibleServers.length === 0 ? (
+              <div className="p-2.5 rounded-lg soft-warning-box text-[11px] text-[var(--warning)]">
+                当前出站尚未绑定任何服务器，请先前往「出站管理」绑定节点。
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {eligibleServers.map((s) => {
+                  const checked = draft.node_uuids.includes(s.uuid);
+                  return (
+                    <button
+                      key={s.uuid}
+                      type="button"
+                      onClick={() => toggleNode(s.uuid)}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
+                        checked
+                          ? 'pill-primary font-medium'
+                          : 'border-border bg-card text-foreground hover:bg-accent'
+                      }`}
+                    >
+                      {checked ? '✓ ' : '+ '}
+                      {s.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5 pt-2 border-t border-border">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">
+                匹配源入站 / 虚拟入站（留空表示匹配已选节点的全部入站）
+              </span>
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                可选 {sourceSelectOptions.length} 项
+              </span>
+            </div>
             <MultiCombobox
-              values={domainTokens}
-              onChange={setDomainTokens}
-              options={geositeSelectOptions}
-              creatable
-              mono
+              values={selectedSourceKeys}
+              onChange={handleSourcesChange}
+              options={sourceSelectOptions}
+              disabled={draft.node_uuids.length === 0}
+              ariaLabel="搜索选择匹配源入站或虚拟入站"
+              placeholder={
+                draft.node_uuids.length === 0
+                  ? '请先在上方选择至少一台节点'
+                  : '留空匹配全部入站，点击可搜索选择指定入站 / 虚拟入站...'
+              }
+              emptyText="已选节点暂无匹配的入站配置（留空仍可匹配后续新增入站）"
+              footerHint="支持按节点名、入站名、虚拟入站名或内核搜索多选"
+              resolveTagLabel={resolveSourceTagLabel}
               tagTone="primary"
-              ariaLabel="选择或输入域名条件"
-              placeholder="搜索 geosite:* 或直接输入 domain:example.com 按回车..."
-              emptyText="未命中预设规则，按回车直接作为自定义域名条件添加"
-              footerHint="支持搜索 GeoSite 预设，或输入 domain:/full:/keyword: 按 Enter 添加"
             />
           </div>
+        </div>
 
-          {/* IP Conditions: Searchable + Creatable MultiCombobox with Inline Echo */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">IP 条件（GeoIP / CIDR）</span>
-              {ipTokens.length > 0 && (
-                <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {ipTokens.length} 项
-                </span>
-              )}
+        {/* Section 3: Match Conditions (AND) */}
+        <div className="p-4 rounded-xl border border-border bg-muted/30 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border">
+            <div>
+              <div className="font-semibold text-foreground">流量匹配条件</div>
+              <div className="text-[11px] text-muted-foreground mt-0.5">
+                多项非空条件之间为 AND（同时满足）；全部留空则匹配所选源入站的全部流量
+              </div>
             </div>
-            <MultiCombobox
-              values={ipTokens}
-              onChange={setIpTokens}
-              options={geoipSelectOptions}
-              creatable
-              mono
-              tagTone="warning"
-              ariaLabel="选择或输入 IP 条件"
-              placeholder="搜索 geoip:* 或直接输入 CIDR（如 10.0.0.0/8）按回车..."
-              emptyText="未命中预设规则，按回车直接作为自定义 CIDR 添加"
-              footerHint="支持搜索 GeoIP / 内网段预设，或输入自定义 CIDR 按 Enter 添加"
-            />
+            <Pill variant="primary">AND 组合</Pill>
           </div>
 
-          {/* Ports: Editable Combobox with Inline Echo */}
-          <div className="space-y-1.5">
-            <span className="block text-muted-foreground">目标端口</span>
-            <EditableCombobox
-              value={draft.ports}
-              onChange={(val) => setDraft({ ...draft, ports: val })}
-              options={PORT_PRESET_OPTIONS}
-              mono
-              ariaLabel="选择或输入目标端口"
-              placeholder="留空不限，或选择/输入如 80,443,8000-8080"
-              emptyText="按回车保留当前自定义端口"
-              footerHint="可下拉选择常用端口，或直接输入自定义端口与区间（如 80,443,8000-8080）"
-            />
-          </div>
+          <div className="space-y-3">
+            {/* Domain Conditions (Full Width for roomy inline tags) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">域名条件（GeoSite / 自定义域名）</span>
+                {domainTokens.length > 0 && (
+                  <span className="text-[11px] text-muted-foreground tabular-nums">
+                    已选 {domainTokens.length} 项
+                  </span>
+                )}
+              </div>
+              <MultiCombobox
+                values={domainTokens}
+                onChange={setDomainTokens}
+                options={geositeSelectOptions}
+                creatable
+                mono
+                tagTone="primary"
+                ariaLabel="选择或输入域名条件"
+                placeholder="搜索 geosite:* 预设，或输入 domain:example.com / full:a.com / keyword:gpt 按回车添加..."
+                emptyText="未命中预设规则，按回车直接作为自定义域名条件添加"
+                footerHint="支持搜索 GeoSite 预设，或输入自定义域名按 Enter / 逗号添加"
+              />
+            </div>
 
-          <div className="space-y-1.5">
-            <span className="block text-muted-foreground">传输网络</span>
-            <AppSelect
-              value={draft.network}
-              onValueChange={(val) => setDraft({ ...draft, network: val })}
-              ariaLabel="选择传输网络"
-              options={[
-                { value: '', label: '不限 (TCP + UDP)' },
-                { value: 'tcp', label: '仅 TCP' },
-                { value: 'udp', label: '仅 UDP' },
-              ]}
-            />
+            {/* IP Conditions (Full Width for roomy CIDR/GeoIP tags) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">IP 条件（GeoIP / CIDR 网段）</span>
+                {ipTokens.length > 0 && (
+                  <span className="text-[11px] text-muted-foreground tabular-nums">
+                    已选 {ipTokens.length} 项
+                  </span>
+                )}
+              </div>
+              <MultiCombobox
+                values={ipTokens}
+                onChange={setIpTokens}
+                options={geoipSelectOptions}
+                creatable
+                mono
+                tagTone="warning"
+                ariaLabel="选择或输入 IP 条件"
+                placeholder="搜索 geoip:* / 私有网段，或输入自定义 CIDR（如 10.0.0.0/8）按回车添加..."
+                emptyText="未命中预设规则，按回车直接作为自定义 CIDR 添加"
+                footerHint="支持搜索 GeoIP / 内网段预设，或输入自定义 CIDR 按 Enter / 逗号添加"
+              />
+            </div>
+
+            {/* Port + Network side by side */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+              <div className="space-y-1.5">
+                <span className="block text-muted-foreground">目标端口</span>
+                <EditableCombobox
+                  value={draft.ports}
+                  onChange={(val) => setDraft({ ...draft, ports: val })}
+                  options={PORT_PRESET_OPTIONS}
+                  mono
+                  ariaLabel="选择或输入目标端口"
+                  placeholder="留空不限，或选择/输入如 80,443,8000-8080"
+                  emptyText="按回车保留当前自定义端口"
+                  footerHint="可下拉选择常用端口，或直接输入自定义端口与区间（如 80,443,8000-8080）"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-muted-foreground">传输网络</span>
+                <AppSelect
+                  value={draft.network}
+                  onValueChange={(val) => setDraft({ ...draft, network: val })}
+                  ariaLabel="选择传输网络"
+                  className="bg-card"
+                  options={[
+                    { value: '', label: '不限（TCP + UDP）' },
+                    { value: 'tcp', label: '仅 TCP' },
+                    { value: 'udp', label: '仅 UDP' },
+                  ]}
+                />
+              </div>
+            </div>
           </div>
         </div>
       </Modal>

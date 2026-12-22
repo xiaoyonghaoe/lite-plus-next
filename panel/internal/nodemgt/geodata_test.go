@@ -177,3 +177,50 @@ func TestGetGeoRuleContent(t *testing.T) {
 		t.Fatalf("unexpected filtered result: %+v", filtered)
 	}
 }
+
+func TestReorderRoutes(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, filepath.Join(t.TempDir(), "routes-reorder.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+	kr, err := crypto.NewKeyRing(bytes.Repeat([]byte{0x42}, crypto.MasterKeyLen))
+	if err != nil {
+		t.Fatalf("keyring: %v", err)
+	}
+	svc := NewService(store.DB, kr, nil, nil)
+
+	_, err = store.DB.ExecContext(ctx, `
+		INSERT INTO servers(uuid, name, token_hash, created_at, updated_at)
+		VALUES('node-r1', 'node-r1', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+	`)
+	if err != nil {
+		t.Fatalf("insert server: %v", err)
+	}
+
+	p10, p20, p30 := 10, 20, 30
+	r1, _, err := svc.CreateRoute(ctx, RouteInput{Name: "R1", Priority: &p10, NodeUUIDs: []string{"node-r1"}, TargetOutboundTag: "direct"})
+	if err != nil {
+		t.Fatalf("create r1: %v", err)
+	}
+	r2, _, err := svc.CreateRoute(ctx, RouteInput{Name: "R2", Priority: &p20, NodeUUIDs: []string{"node-r1"}, TargetOutboundTag: "direct"})
+	if err != nil {
+		t.Fatalf("create r2: %v", err)
+	}
+	r3, _, err := svc.CreateRoute(ctx, RouteInput{Name: "R3", Priority: &p30, NodeUUIDs: []string{"node-r1"}, TargetOutboundTag: "block"})
+	if err != nil {
+		t.Fatalf("create r3: %v", err)
+	}
+
+	if err := svc.ReorderRoutes(ctx, []string{r3.ID, r1.ID, r2.ID}); err != nil {
+		t.Fatalf("reorder routes: %v", err)
+	}
+	list, err := svc.ListRoutes(ctx, "")
+	if err != nil {
+		t.Fatalf("list routes: %v", err)
+	}
+	if len(list) != 3 || list[0].ID != r3.ID || list[0].Priority != 1 || list[1].ID != r1.ID || list[1].Priority != 2 || list[2].ID != r2.ID || list[2].Priority != 3 {
+		t.Fatalf("unexpected reordered routes: %+v", list)
+	}
+}

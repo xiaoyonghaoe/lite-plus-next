@@ -695,6 +695,67 @@ func (s *Service) DeleteRoute(ctx context.Context, id string) error {
 	return nil
 }
 
+// ReorderRoutes atomically updates route priority (1..N) in the given order and pushes updated snapshots to affected nodes.
+func (s *Service) ReorderRoutes(ctx context.Context, orderedIDs []string) error {
+	if len(orderedIDs) == 0 {
+		return apierr.BadRequest(apierr.CodeValidationFailed, "ids list cannot be empty").WithField("ids")
+	}
+	cleanIDs := make([]string, 0, len(orderedIDs))
+	seen := make(map[string]struct{}, len(orderedIDs))
+	for _, raw := range orderedIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return apierr.BadRequest(apierr.CodeValidationFailed, "ids list cannot be empty").WithField("ids")
+	}
+
+	nowStr := db.FormatUTC(s.now())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for idx, id := range cleanIDs {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE routes SET priority = ?, updated_at = ? WHERE id = ?
+		`, idx+1, nowStr, id); err != nil {
+			return fmt.Errorf("reorder route %s: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	// Push updated snapshots to every node referenced by the reordered routes.
+	nodeSet := make(map[string]struct{})
+	for _, id := range cleanIDs {
+		rows, rerr := s.db.QueryContext(ctx, `SELECT node_uuid FROM route_nodes WHERE route_id = ?`, id)
+		if rerr != nil {
+			continue
+		}
+		for rows.Next() {
+			var nid string
+			if rows.Scan(&nid) == nil && nid != "" {
+				nodeSet[nid] = struct{}{}
+			}
+		}
+		_ = rows.Close()
+	}
+	for nid := range nodeSet {
+		_ = s.PushNodeSnapshot(ctx, nid)
+	}
+	return nil
+}
+
 // TestRoute evaluates a target domain/URL/IP against enabled routes for node_uuid in strict priority order,
 // using the built-in pure-Go .srs matcher, verifying optional user grants, and returning a full trace log.
 func (s *Service) TestRoute(ctx context.Context, req RouteTestRequest) (RouteTestResult, error) {

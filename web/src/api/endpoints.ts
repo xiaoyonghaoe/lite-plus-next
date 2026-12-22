@@ -971,6 +971,18 @@ export function useDeleteRouteMutation() {
   });
 }
 
+export function useReorderRoutesMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) =>
+      apiRequest<{ ok: boolean }>('/api/v1/routes/reorder', {
+        method: 'POST',
+        body: { ids },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['routes'] }),
+  });
+}
+
 export function useGeoDataConfig() {
   return useQuery({
     queryKey: ['geodata', 'config'],

@@ -15,6 +15,7 @@ import type {
   FirewallRuleItem,
   FxRateSnapshot,
   GeoDataSourceConfig,
+  GeoRuleContentResponse,
   InboundItem,
   InboundUpsertPayload,
   InstalledProbeTheme,
@@ -1008,6 +1009,29 @@ export function useGeoDataConfig() {
   });
 }
 
+export function useGeoRuleContent(
+  kind: 'geosite' | 'geoip' | null,
+  code: string | null,
+  q: string,
+  offset: number,
+  limit = 100,
+) {
+  return useQuery({
+    queryKey: ['geodata', 'rule', kind, code, q, offset, limit],
+    enabled: Boolean(kind && code),
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (q.trim()) params.set('q', q.trim());
+      if (offset > 0) params.set('offset', String(offset));
+      params.set('limit', String(limit));
+      return apiRequest<GeoRuleContentResponse>(
+        `/api/v1/geodata/rules/${encodeURIComponent(kind ?? '')}/${encodeURIComponent(code ?? '')}?${params.toString()}`,
+      );
+    },
+    retry: false,
+  });
+}
+
 export function useExportShadowrocketMutation() {
   return useMutation({
     mutationFn: (kind?: 'ruleset' | 'domainset') =>
@@ -1040,7 +1064,10 @@ export function useSaveGeoDataConfigMutation() {
         strict_parity: payload.strict_parity,
       };
     },
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['geodata', 'config'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['geodata', 'config'] });
+      void qc.invalidateQueries({ queryKey: ['geodata', 'rule'] });
+    },
   });
 }
 
@@ -1054,7 +1081,10 @@ export function useRefreshGeoDataMutation() {
       );
       return { ok: true, tag: res.manifest?.version };
     },
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['geodata', 'config'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['geodata', 'config'] });
+      void qc.invalidateQueries({ queryKey: ['geodata', 'rule'] });
+    },
   });
 }
 

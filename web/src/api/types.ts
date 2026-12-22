@@ -286,6 +286,25 @@ export interface GeoCatalogEntry {
   label: string;
 }
 
+export interface GeoRuleContentItem {
+  type: 'domain' | 'full' | 'keyword' | 'regexp' | 'ip_cidr' | 'ip_range' | string;
+  value: string;
+}
+
+export interface GeoRuleContentResponse {
+  kind: 'geosite' | 'geoip';
+  code: string;
+  token: string;
+  source: 'srs' | 'builtin' | string;
+  version?: string;
+  total: number;
+  filtered: number;
+  offset: number;
+  limit: number;
+  type_counts: Record<string, number>;
+  items: GeoRuleContentItem[];
+}
+
 export interface GeoDataSourceConfig {
   repo: string;
   branch: string;

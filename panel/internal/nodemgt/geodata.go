@@ -94,6 +94,21 @@ type GeoCatalogResponse struct {
 	Manifest *GeoManifest           `json:"manifest,omitempty"`
 }
 
+// GeoRuleContentResponse returns paginated rule entries inside a single geosite/geoip rule-set.
+type GeoRuleContentResponse struct {
+	Kind       string         `json:"kind"`
+	Code       string         `json:"code"`
+	Token      string         `json:"token"`
+	Source     string         `json:"source"`
+	Version    string         `json:"version,omitempty"`
+	Total      int            `json:"total"`
+	Filtered   int            `json:"filtered"`
+	Offset     int            `json:"offset"`
+	Limit      int            `json:"limit"`
+	TypeCounts map[string]int `json:"type_counts"`
+	Items      []GeoRuleItem  `json:"items"`
+}
+
 func defaultGeoDataConfig() GeoDataConfig {
 	return GeoDataConfig{
 		OwnerRepo:            "xiaoyonghaoe/geo-rules",
@@ -437,6 +452,82 @@ func (s *Service) GetGeoCatalog(ctx context.Context) (GeoCatalogResponse, error)
 		GeoIPs:   geoips,
 		Config:   cfg,
 		Manifest: manifest,
+	}, nil
+}
+
+// GetGeoRuleContent loads and paginates the domain/IP entries inside a geosite or geoip rule-set.
+func (s *Service) GetGeoRuleContent(ctx context.Context, kind, code, query string, offset, limit int) (GeoRuleContentResponse, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind != "geosite" && kind != "geoip" {
+		return GeoRuleContentResponse{}, apierr.BadRequest(apierr.CodeValidationFailed, "kind must be 'geosite' or 'geoip'").
+			WithField("kind").WithAllowedValues("geosite", "geoip")
+	}
+	code = strings.ToLower(strings.TrimSpace(code))
+	if code == "" || strings.ContainsAny(code, "/\\ \t\r\n") || strings.Contains(code, "..") {
+		return GeoRuleContentResponse{}, apierr.BadRequest(apierr.CodeValidationFailed, "invalid rule code").
+			WithField("code")
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+
+	matcher, source, err := s.LoadSRSMatcherWithSource(ctx, kind, code)
+	if err != nil {
+		return GeoRuleContentResponse{}, err
+	}
+	allItems := matcher.ExportRuleItems()
+	typeCounts := make(map[string]int)
+	for _, item := range allItems {
+		typeCounts[item.Type]++
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	filtered := allItems
+	if q != "" {
+		filtered = make([]GeoRuleItem, 0)
+		for _, item := range allItems {
+			if strings.Contains(strings.ToLower(item.Value), q) || strings.Contains(strings.ToLower(item.Type), q) {
+				filtered = append(filtered, item)
+			}
+		}
+	}
+
+	start := offset
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	end := start + limit
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	page := filtered[start:end]
+	if page == nil {
+		page = []GeoRuleItem{}
+	}
+
+	version := ""
+	if m, _ := s.GetGeoManifest(ctx); m != nil {
+		version = m.Version
+	}
+
+	return GeoRuleContentResponse{
+		Kind:       kind,
+		Code:       code,
+		Token:      kind + ":" + code,
+		Source:     source,
+		Version:    version,
+		Total:      len(allItems),
+		Filtered:   len(filtered),
+		Offset:     start,
+		Limit:      limit,
+		TypeCounts: typeCounts,
+		Items:      page,
 	}, nil
 }
 

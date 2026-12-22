@@ -3,6 +3,8 @@ package nodemgt
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -101,5 +103,77 @@ func TestGeoDataSchemaV1AndDefaultRepo(t *testing.T) {
 	}
 	if len(cat.Geosites) != 1 || cat.Geosites[0].Code != "netbird" || len(cat.GeoIPs) != 1 || cat.GeoIPs[0].Code != "private" {
 		t.Fatalf("expected dynamic catalog from manifest, got geosites=%+v geoips=%+v", cat.Geosites, cat.GeoIPs)
+	}
+}
+
+func TestGetGeoRuleContent(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, filepath.Join(t.TempDir(), "geo-content.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+	kr, err := crypto.NewKeyRing(bytes.Repeat([]byte{0x42}, crypto.MasterKeyLen))
+	if err != nil {
+		t.Fatalf("keyring: %v", err)
+	}
+	svc := NewService(store.DB, kr, nil, nil)
+
+	srsJSON := `{"version":2,"rules":[{"domain_suffix":["openai.com","chatgpt.com"],"domain":["api.openai.com"],"domain_keyword":["oai"],"ip_cidr":["10.0.0.0/8"]}]}`
+	sum := sha256.Sum256([]byte(srsJSON))
+	srsSHA := hex.EncodeToString(sum[:])
+
+	manifestBody := `{
+		"schema_version": 1,
+		"version": "2026.12.22-0200",
+		"content_sha256": "deadbeef",
+		"strict_parity": true,
+		"rules": {
+			"geosite": [
+				{"code": "openai", "label": "OpenAI", "group": "AI", "count": 4, "srs": {"path": "srs/geosite/openai.srs", "sha256": "` + srsSHA + `"}}
+			]
+		}
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/manifest.json"):
+			_, _ = w.Write([]byte(manifestBody))
+		case strings.HasSuffix(r.URL.Path, "/srs/geosite/openai.srs"):
+			_, _ = w.Write([]byte(srsJSON))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	svc.SetHTTPClient(srv.Client())
+
+	if _, err := svc.UpdateGeoDataConfig(ctx, GeoDataConfig{
+		OwnerRepo:     "xiaoyonghaoe/geo-rules",
+		Branch:        "release",
+		MirrorBaseURL: srv.URL + "/{repo}@{branch}/{path}",
+	}); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+	if _, _, err := svc.SyncGeoManifest(ctx); err != nil {
+		t.Fatalf("sync manifest: %v", err)
+	}
+
+	full, err := svc.GetGeoRuleContent(ctx, "geosite", "openai", "", 0, 50)
+	if err != nil {
+		t.Fatalf("get geo rule content: %v", err)
+	}
+	if full.Source != "srs" || full.Total != 5 || full.Filtered != 5 || len(full.Items) != 5 {
+		t.Fatalf("unexpected rule content: %+v", full)
+	}
+	if full.TypeCounts["domain"] != 2 || full.TypeCounts["full"] != 1 || full.TypeCounts["keyword"] != 1 || full.TypeCounts["ip_cidr"] != 1 {
+		t.Fatalf("unexpected type counts: %+v", full.TypeCounts)
+	}
+
+	filtered, err := svc.GetGeoRuleContent(ctx, "geosite", "openai", "chatgpt", 0, 50)
+	if err != nil {
+		t.Fatalf("filtered get geo rule content: %v", err)
+	}
+	if filtered.Total != 5 || filtered.Filtered != 1 || len(filtered.Items) != 1 || filtered.Items[0].Value != "chatgpt.com" {
+		t.Fatalf("unexpected filtered result: %+v", filtered)
 	}
 }

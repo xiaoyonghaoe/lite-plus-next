@@ -80,6 +80,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("GET /api/v1/geodata/config", readScoped(s.handleGetGeoConfig))
 	mux.Handle("PUT /api/v1/geodata/config", operateScoped(s.handleUpdateGeoConfig(deps.Audit)))
 	mux.Handle("GET /api/v1/geodata/catalog", readScoped(s.handleGetGeoCatalog))
+	mux.Handle("GET /api/v1/geodata/rules/{kind}/{code}", readScoped(s.handleGetGeoRuleContent))
 	mux.Handle("POST /api/v1/geodata/sync", operateScoped(s.handleSyncGeoManifest(deps.Audit)))
 	mux.Handle("GET /api/v1/geodata/export/shadowrocket", readScoped(s.handleExportShadowrocket))
 
@@ -816,6 +817,20 @@ func (s *Service) handleGetGeoCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, cat)
+}
+
+func (s *Service) handleGetGeoRuleContent(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	code := r.PathValue("code")
+	q := r.URL.Query().Get("q")
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	res, err := s.GetGeoRuleContent(r.Context(), kind, code, q, offset, limit)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, res)
 }
 
 func (s *Service) handleSyncGeoManifest(auditSvc *audit.Service) http.HandlerFunc {

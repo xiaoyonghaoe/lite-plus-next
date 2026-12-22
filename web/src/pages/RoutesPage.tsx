@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Loader2,
   Pencil,
@@ -14,6 +16,7 @@ import {
   useDeleteRouteMutation,
   useExportShadowrocketMutation,
   useGeoDataConfig,
+  useGeoRuleContent,
   useInbounds,
   useOutbounds,
   useProxyUsers,
@@ -111,6 +114,17 @@ const COMMON_IP_PRESETS: readonly ComboboxOption[] = [
   { value: '100.64.0.0/10', label: '100.64.0.0/10', description: 'CGNAT / Tailscale / NetBird' },
 ];
 
+const RULE_ITEM_TYPE_META: Record<string, { label: string; tone: 'primary' | 'success' | 'warning' | 'muted' }> = {
+  domain: { label: 'DOMAIN-SUFFIX', tone: 'primary' },
+  full: { label: 'DOMAIN', tone: 'success' },
+  keyword: { label: 'KEYWORD', tone: 'warning' },
+  regexp: { label: 'REGEXP', tone: 'warning' },
+  ip_cidr: { label: 'IP-CIDR', tone: 'warning' },
+  ip_range: { label: 'IP-RANGE', tone: 'muted' },
+};
+
+const RULE_CONTENT_PAGE_SIZE = 100;
+
 function encodeSourceKey(inboundId: string, virtualInboundId: number | null | undefined): string {
   return virtualInboundId !== null && virtualInboundId !== undefined
     ? `${inboundId}::${virtualInboundId}`
@@ -153,6 +167,9 @@ export function RoutesPage() {
 
   const [geoDraft, setGeoDraft] = useState<GeoDataSourceConfig | null>(null);
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [selectedRuleToken, setSelectedRuleToken] = useState<string>('');
+  const [ruleContentSearch, setRuleContentSearch] = useState('');
+  const [ruleContentPage, setRuleContentPage] = useState(0);
 
   // Hit tester state
   const [testNode, setTestNode] = useState('');
@@ -584,6 +601,49 @@ export function RoutesPage() {
     );
   }, [catalogSearch, fullGeoCatalog]);
 
+  const geositeCount = useMemo(
+    () => fullGeoCatalog.filter((g) => g.kind === 'geosite').length,
+    [fullGeoCatalog],
+  );
+  const geoipCount = useMemo(
+    () => fullGeoCatalog.filter((g) => g.kind === 'geoip').length,
+    [fullGeoCatalog],
+  );
+
+  const activeGeoEntry = useMemo(() => {
+    if (selectedRuleToken) {
+      const found = fullGeoCatalog.find((g) => `${g.kind}:${g.code}` === selectedRuleToken);
+      if (found) return found;
+    }
+    return filteredGeoCatalog[0] ?? fullGeoCatalog[0] ?? null;
+  }, [selectedRuleToken, fullGeoCatalog, filteredGeoCatalog]);
+
+  const ruleContentQuery = useGeoRuleContent(
+    tab === 'geodata' ? (activeGeoEntry?.kind ?? null) : null,
+    tab === 'geodata' ? (activeGeoEntry?.code ?? null) : null,
+    ruleContentSearch,
+    ruleContentPage * RULE_CONTENT_PAGE_SIZE,
+    RULE_CONTENT_PAGE_SIZE,
+  );
+
+  const handleSelectGeoRule = (token: string) => {
+    setSelectedRuleToken(token);
+    setRuleContentSearch('');
+    setRuleContentPage(0);
+  };
+
+  const handleCopyRulePage = async () => {
+    const items = ruleContentQuery.data?.items ?? [];
+    if (items.length === 0) return;
+    const text = items.map((it) => `${it.type}:${it.value}`).join('\n');
+    const ok = await copyText(text);
+    setNotice(
+      ok
+        ? `已复制 ${ruleContentQuery.data?.token} 当前页 ${items.length} 条规则 ✓`
+        : '剪贴板写入受限，请手动选中复制',
+    );
+  };
+
   return (
     <section className="space-y-4 text-xs">
       <PageTabs
@@ -649,7 +709,7 @@ export function RoutesPage() {
           ) : filteredRoutes.length === 0 ? (
             <EmptyState
               title="暂无匹配的路由规则"
-              description="未命中规则的流量默认走 direct；点击「新建路由规则」或前往「GeoData 规则源」点击内置规则快速创建"
+              description="未命中规则的流量默认走 direct；点击「新建路由规则」添加分流策略"
               action={
                 <Button onClick={() => openNewModal()}>
                   <Plus className="h-3.5 w-3.5" />
@@ -1041,14 +1101,12 @@ export function RoutesPage() {
             </Card>
           </div>
 
-          <Card className="p-5 space-y-3">
+          <Card className="p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold tracking-tight">
-                  可用规则集浏览器（点击标签快速新建路由规则）
-                </h3>
+                <h3 className="text-sm font-semibold tracking-tight">规则集内容浏览器</h3>
                 <p className="text-muted-foreground mt-0.5">
-                  来自当前 <code className="font-mono">manifest.json</code> · 23 个 Geosite + 4 个 GeoIP 权威规则集
+                  来自当前 <code className="font-mono">manifest.json</code> · {geositeCount} 个 Geosite + {geoipCount} 个 GeoIP 规则集，点击下方标签查看具体规则条目
                 </p>
               </div>
               <div className="relative w-56">
@@ -1056,34 +1114,197 @@ export function RoutesPage() {
                 <Input
                   value={catalogSearch}
                   onChange={(e) => setCatalogSearch(e.target.value)}
-                  placeholder="筛选规则名（如 openai / cn / private）..."
+                  placeholder="筛选规则集名（如 openai / cn / private）..."
                   className="pl-8"
                 />
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
+
+            <div className="flex flex-wrap gap-1.5">
               {filteredGeoCatalog.map((item) => {
                 const token = `${item.kind}:${item.code}`;
+                const isActive =
+                  activeGeoEntry !== null &&
+                  activeGeoEntry.kind === item.kind &&
+                  activeGeoEntry.code === item.code;
                 return (
                   <button
                     key={token}
                     type="button"
-                    onClick={() => {
-                      setTab('rules');
-                      openNewModal({
-                        name: `${item.label} 分流`,
-                        domain: item.kind === 'geosite' ? token : '',
-                        ip: item.kind === 'geoip' ? token : '',
-                      });
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-border bg-muted/40 hover:border-foreground/40 hover:bg-accent transition text-left flex items-center gap-2"
+                    onClick={() => handleSelectGeoRule(token)}
+                    className={`px-2.5 py-1.5 rounded-lg border transition text-left flex items-center gap-2 ${
+                      isActive
+                        ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
+                        : 'border-border bg-muted/40 hover:border-foreground/40 hover:bg-accent'
+                    }`}
                   >
                     <Pill variant={item.kind === 'geosite' ? 'primary' : 'warning'}>{token}</Pill>
-                    <span className="text-muted-foreground">{item.label}</span>
+                    <span className={isActive ? 'text-foreground font-medium' : 'text-muted-foreground'}>
+                      {item.label}
+                    </span>
                   </button>
                 );
               })}
             </div>
+
+            {activeGeoEntry && (
+              <div className="rounded-xl border border-border bg-muted/25 overflow-hidden">
+                <div className="px-4 py-3 border-b border-border bg-card flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <Pill variant={activeGeoEntry.kind === 'geosite' ? 'primary' : 'warning'} className="font-mono">
+                      {activeGeoEntry.kind}:{activeGeoEntry.code}
+                    </Pill>
+                    <span className="font-semibold text-foreground">{activeGeoEntry.label}</span>
+                    {ruleContentQuery.data && (
+                      <>
+                        <Pill variant={ruleContentQuery.data.source === 'srs' ? 'success' : 'muted'}>
+                          {ruleContentQuery.data.source === 'srs' ? '已同步 .srs' : '内置基线'}
+                        </Pill>
+                        <span className="text-[11px] text-muted-foreground tabular-nums">
+                          共 {ruleContentQuery.data.total.toLocaleString()} 条
+                          {ruleContentSearch.trim() &&
+                            ` · 命中 ${ruleContentQuery.data.filtered.toLocaleString()} 条`}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative w-52">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                      <Input
+                        value={ruleContentSearch}
+                        onChange={(e) => {
+                          setRuleContentSearch(e.target.value);
+                          setRuleContentPage(0);
+                        }}
+                        placeholder="搜索当前规则集内容..."
+                        className="pl-8 font-mono"
+                      />
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!ruleContentQuery.data?.items.length}
+                      onClick={() => void handleCopyRulePage()}
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>复制当前页</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {ruleContentQuery.data && Object.keys(ruleContentQuery.data.type_counts).length > 0 && (
+                  <div className="px-4 py-2 border-b border-border bg-muted/35 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                    <span>条目构成：</span>
+                    {Object.entries(ruleContentQuery.data.type_counts).map(([t, cnt]) => {
+                      const meta = RULE_ITEM_TYPE_META[t] ?? { label: t.toUpperCase(), tone: 'muted' as const };
+                      return (
+                        <span
+                          key={t}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px]"
+                        >
+                          <span className="text-foreground">{meta.label}</span>
+                          <span className="text-muted-foreground tabular-nums">{cnt.toLocaleString()}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {ruleContentQuery.isLoading ? (
+                  <div className="p-6">
+                    <LoadingBar text={`正在加载 ${activeGeoEntry.kind}:${activeGeoEntry.code} 规则内容...`} />
+                  </div>
+                ) : ruleContentQuery.error ? (
+                  <div className="p-4">
+                    <FeedbackBanner error={ruleContentQuery.error} />
+                  </div>
+                ) : !ruleContentQuery.data || ruleContentQuery.data.items.length === 0 ? (
+                  <div className="py-8 px-4 text-center text-muted-foreground">
+                    {ruleContentSearch.trim()
+                      ? `未找到包含「${ruleContentSearch.trim()}」的规则条目`
+                      : '该规则集暂无可展示条目；请先点击上方「立即检查更新」拉取最新规则快照'}
+                  </div>
+                ) : (
+                  <>
+                    <div className="max-h-[360px] overflow-y-auto scrollbar-thin bg-card">
+                      <Table className="min-w-[480px]">
+                        <TableHeader>
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead className="w-16 px-4">#</TableHead>
+                            <TableHead className="w-36 px-4">匹配类型</TableHead>
+                            <TableHead className="px-4">规则内容</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {ruleContentQuery.data.items.map((entry, idx) => {
+                            const meta = RULE_ITEM_TYPE_META[entry.type] ?? {
+                              label: entry.type.toUpperCase(),
+                              tone: 'muted' as const,
+                            };
+                            const rowNum = ruleContentQuery.data.offset + idx + 1;
+                            return (
+                              <TableRow key={`${entry.type}:${entry.value}:${rowNum}`}>
+                                <TableCell className="py-1.5 px-4 font-mono text-[11px] text-muted-foreground tabular-nums">
+                                  {rowNum}
+                                </TableCell>
+                                <TableCell className="py-1.5 px-4 whitespace-nowrap">
+                                  <Pill variant={meta.tone} className="font-mono text-[10px]">
+                                    {meta.label}
+                                  </Pill>
+                                </TableCell>
+                                <TableCell className="py-1.5 px-4 font-mono text-foreground break-all select-all">
+                                  {entry.value}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+
+                    {(() => {
+                      const totalFiltered = ruleContentQuery.data.filtered;
+                      const totalPages = Math.max(1, Math.ceil(totalFiltered / RULE_CONTENT_PAGE_SIZE));
+                      const from = ruleContentQuery.data.offset + 1;
+                      const to = ruleContentQuery.data.offset + ruleContentQuery.data.items.length;
+                      return (
+                        <div className="px-4 py-2.5 border-t border-border bg-muted/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span className="tabular-nums">
+                            显示第 {from.toLocaleString()} – {to.toLocaleString()} 条，共 {totalFiltered.toLocaleString()} 条
+                          </span>
+                          {totalPages > 1 && (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={ruleContentPage <= 0}
+                                onClick={() => setRuleContentPage((p) => Math.max(0, p - 1))}
+                              >
+                                <ChevronLeft className="h-3 w-3" />
+                                <span>上一页</span>
+                              </Button>
+                              <span className="px-1.5 font-mono tabular-nums text-foreground">
+                                {ruleContentPage + 1} / {totalPages}
+                              </span>
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={ruleContentPage + 1 >= totalPages}
+                                onClick={() => setRuleContentPage((p) => Math.min(totalPages - 1, p + 1))}
+                              >
+                                <span>下一页</span>
+                                <ChevronRight className="h-3 w-3" />
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
+            )}
           </Card>
         </div>
       )}

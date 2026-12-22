@@ -46,9 +46,123 @@ type SRSMatcher struct {
 	Invert           bool
 }
 
+// GeoRuleItem represents a single human-readable rule entry extracted from an .srs rule-set.
+type GeoRuleItem struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+// ExportRuleItems returns a deterministic, human-readable list of all rule entries in the matcher.
+func (m *SRSMatcher) ExportRuleItems() []GeoRuleItem {
+	if m == nil {
+		return nil
+	}
+	var out []GeoRuleItem
+
+	if len(m.DomainSuffixes) > 0 {
+		sfx := make([]string, 0, len(m.DomainSuffixes))
+		seen := make(map[string]struct{}, len(m.DomainSuffixes))
+		for _, v := range m.DomainSuffixes {
+			if _, ok := seen[v]; !ok && v != "" {
+				seen[v] = struct{}{}
+				sfx = append(sfx, v)
+			}
+		}
+		sort.Strings(sfx)
+		for _, v := range sfx {
+			out = append(out, GeoRuleItem{Type: "domain", Value: v})
+		}
+	}
+
+	if len(m.Domains) > 0 {
+		doms := make([]string, 0, len(m.Domains))
+		for k := range m.Domains {
+			if k != "" {
+				doms = append(doms, k)
+			}
+		}
+		sort.Strings(doms)
+		for _, v := range doms {
+			out = append(out, GeoRuleItem{Type: "full", Value: v})
+		}
+	}
+
+	if len(m.DomainKeywords) > 0 {
+		kws := make([]string, 0, len(m.DomainKeywords))
+		seen := make(map[string]struct{}, len(m.DomainKeywords))
+		for _, v := range m.DomainKeywords {
+			if _, ok := seen[v]; !ok && v != "" {
+				seen[v] = struct{}{}
+				kws = append(kws, v)
+			}
+		}
+		sort.Strings(kws)
+		for _, v := range kws {
+			out = append(out, GeoRuleItem{Type: "keyword", Value: v})
+		}
+	}
+
+	if len(m.DomainRegexps) > 0 {
+		res := make([]string, 0, len(m.DomainRegexps))
+		seen := make(map[string]struct{}, len(m.DomainRegexps))
+		for _, re := range m.DomainRegexps {
+			if re == nil {
+				continue
+			}
+			v := re.String()
+			if _, ok := seen[v]; !ok && v != "" {
+				seen[v] = struct{}{}
+				res = append(res, v)
+			}
+		}
+		sort.Strings(res)
+		for _, v := range res {
+			out = append(out, GeoRuleItem{Type: "regexp", Value: v})
+		}
+	}
+
+	if len(m.IPPrefixes) > 0 || len(m.IPRanges) > 0 {
+		seenCIDR := make(map[string]struct{}, len(m.IPPrefixes)+len(m.IPRanges))
+		cidrs := make([]string, 0, len(m.IPPrefixes)+len(m.IPRanges))
+		ranges := make([]string, 0)
+		for _, pfx := range m.IPPrefixes {
+			s := pfx.Masked().String()
+			if _, ok := seenCIDR[s]; !ok {
+				seenCIDR[s] = struct{}{}
+				cidrs = append(cidrs, s)
+			}
+		}
+		for _, rg := range m.IPRanges {
+			pfxs := ipRangeToPrefixes(rg.From, rg.To)
+			if len(pfxs) > 0 {
+				for _, pfx := range pfxs {
+					s := pfx.Masked().String()
+					if _, ok := seenCIDR[s]; !ok {
+						seenCIDR[s] = struct{}{}
+						cidrs = append(cidrs, s)
+					}
+				}
+			} else if rg.From.IsValid() && rg.To.IsValid() {
+				ranges = append(ranges, rg.From.String()+"-"+rg.To.String())
+			}
+		}
+		sort.Strings(cidrs)
+		for _, c := range cidrs {
+			out = append(out, GeoRuleItem{Type: "ip_cidr", Value: c})
+		}
+		sort.Strings(ranges)
+		for _, r := range ranges {
+			out = append(out, GeoRuleItem{Type: "ip_range", Value: r})
+		}
+	}
+
+	return out
+}
+
 type cachedSRS struct {
 	matcher   *SRSMatcher
 	sha256    string
+	source    string
 	expiresAt time.Time
 }
 
@@ -1120,12 +1234,17 @@ func (s *Service) ClearSRSCache() {
 
 // PutSRSCache stores a pre-compiled matcher in memory for 6 hours (also useful for tests).
 func (s *Service) PutSRSCache(kind, code string, matcher *SRSMatcher, sha string) {
+	s.putSRSCacheWithSource(kind, code, matcher, sha, "srs")
+}
+
+func (s *Service) putSRSCacheWithSource(kind, code string, matcher *SRSMatcher, sha, source string) {
 	key := kind + ":" + strings.ToLower(code)
 	s.srsCacheMu.Lock()
 	defer s.srsCacheMu.Unlock()
 	s.srsCache[key] = &cachedSRS{
 		matcher:   matcher,
 		sha256:    sha,
+		source:    source,
 		expiresAt: s.now().Add(6 * time.Hour),
 	}
 }
@@ -1133,6 +1252,12 @@ func (s *Service) PutSRSCache(kind, code string, matcher *SRSMatcher, sha string
 // LoadSRSMatcher loads a geosite/geoip .srs rule-set from cache, remote manifest URL (with SHA256 verification),
 // or built-in fallback rules for core codes (private, lan, cn, openai, claude, etc.).
 func (s *Service) LoadSRSMatcher(ctx context.Context, kind, code string) (*SRSMatcher, error) {
+	m, _, err := s.LoadSRSMatcherWithSource(ctx, kind, code)
+	return m, err
+}
+
+// LoadSRSMatcherWithSource returns the parsed matcher along with its provenance ("srs" or "builtin").
+func (s *Service) LoadSRSMatcherWithSource(ctx context.Context, kind, code string) (*SRSMatcher, string, error) {
 	code = strings.ToLower(strings.TrimSpace(code))
 	key := kind + ":" + code
 
@@ -1140,7 +1265,11 @@ func (s *Service) LoadSRSMatcher(ctx context.Context, kind, code string) (*SRSMa
 	cached, ok := s.srsCache[key]
 	s.srsCacheMu.RUnlock()
 	if ok && cached.expiresAt.After(s.now()) {
-		return cached.matcher, nil
+		src := cached.source
+		if src == "" {
+			src = "srs"
+		}
+		return cached.matcher, src, nil
 	}
 
 	// Attempt to fetch from configured geo-rules manifest if available.
@@ -1156,12 +1285,12 @@ func (s *Service) LoadSRSMatcher(ctx context.Context, kind, code string) (*SRSMa
 						if asset.SHA256 != "" {
 							sum := sha256.Sum256(body)
 							if !strings.EqualFold(hex.EncodeToString(sum[:]), asset.SHA256) {
-								return nil, fmt.Errorf("srs sha256 mismatch for %s:%s", kind, code)
+								return nil, "", fmt.Errorf("srs sha256 mismatch for %s:%s", kind, code)
 							}
 						}
 						if m, perr := ParseSRS(body); perr == nil {
-							s.PutSRSCache(kind, code, m, asset.SHA256)
-							return m, nil
+							s.putSRSCacheWithSource(kind, code, m, asset.SHA256, "srs")
+							return m, "srs", nil
 						}
 					}
 				}
@@ -1172,10 +1301,10 @@ func (s *Service) LoadSRSMatcher(ctx context.Context, kind, code string) (*SRSMa
 	// Fallback built-in matcher so offline route testing works out of the box for common sets.
 	m := builtinFallbackMatcher(kind, code)
 	if m != nil {
-		s.PutSRSCache(kind, code, m, "")
-		return m, nil
+		s.putSRSCacheWithSource(kind, code, m, "", "builtin")
+		return m, "builtin", nil
 	}
-	return &SRSMatcher{Domains: map[string]struct{}{}}, nil
+	return &SRSMatcher{Domains: map[string]struct{}{}}, "builtin", nil
 }
 
 func builtinFallbackMatcher(kind, code string) *SRSMatcher {

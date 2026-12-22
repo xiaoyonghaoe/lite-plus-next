@@ -1,4 +1,8 @@
+import { Bell, Check, Eye, MessageSquare, Send } from 'lucide-react';
 import { useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input, Label } from '@/components/ui/input';
 import {
   useNotifyConfig,
   useSaveNotifyConfigMutation,
@@ -168,14 +172,18 @@ export function NotifyPage() {
     <section className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold">通知管理 · Telegram Bot 推送</h2>
-          <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+          <h2 className="text-sm font-semibold flex items-center gap-1.5">
+            <Bell className="h-4 w-4 text-muted-foreground" />
+            <span>通知管理 · Telegram Bot 推送</span>
+          </h2>
+          <p className="text-xs text-muted-foreground mt-0.5">
             首版聚焦 Telegram 单通道推送，覆盖登录、机器上线/下线、续费到期与回程切线/恢复（定时检测相同问题仅通知 1 次）
           </p>
         </div>
-        <span className="px-2.5 py-1 rounded-full pill-primary text-[11px] font-medium">
-          ✈️ Telegram 单通道
-        </span>
+        <Pill variant="primary" className="gap-1 px-2.5 py-1">
+          <Send className="h-3 w-3" />
+          <span>Telegram 单通道</span>
+        </Pill>
       </div>
 
       <FeedbackBanner
@@ -190,13 +198,15 @@ export function NotifyPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Left 5 Cols: Telegram Bot Channel Config + Silence */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
-            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border)]">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg pill-primary justify-center text-sm">✈️</span>
+          <Card className="p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-lg pill-primary inline-flex items-center justify-center shrink-0">
+                  <Send className="h-3.5 w-3.5" />
+                </span>
                 <div>
                   <div className="font-semibold">Telegram Bot 通知通道</div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                  <div className="text-[11px] text-muted-foreground">
                     当前仅启用 TG 推送 · 失败自动重试 3 次
                   </div>
                 </div>
@@ -209,89 +219,88 @@ export function NotifyPage() {
             </div>
 
             <div className="space-y-3">
-              <label className="block space-y-1">
-                <span className="text-[var(--muted-foreground)]">
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">
                   Bot Token（AES-256-GCM 加密存库
                   {cfg.has_bot_token ? ` · 当前：${cfg.bot_token_masked || '已配置'}` : ''}）
-                </span>
-                <input
+                </Label>
+                <Input
                   type="password"
                   value={newBotToken}
                   onChange={(e) => setNewBotToken(e.target.value)}
                   placeholder={cfg.has_bot_token ? '留空保持当前加密 Token 不变' : '123456789:AAH...'}
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  className="font-mono"
                 />
-              </label>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">Chat ID</span>
-                  <input
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">Chat ID</Label>
+                  <Input
                     type="text"
                     value={cfg.chat_id ?? ''}
                     onChange={(e) => updateCfg({ chat_id: e.target.value })}
                     placeholder="1082947123"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono tabular-nums text-[var(--foreground)]"
+                    className="font-mono tabular-nums"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">话题 Thread ID（选填）</span>
-                  <input
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">话题 Thread ID（选填）</Label>
+                  <Input
                     type="text"
                     value={cfg.message_thread_id ?? ''}
                     onChange={(e) => updateCfg({ message_thread_id: e.target.value })}
                     placeholder="留空发主会话"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono tabular-nums text-[var(--foreground)]"
+                    className="font-mono tabular-nums"
                   />
-                </label>
+                </div>
               </div>
 
-              <label className="block space-y-1">
-                <span className="text-[var(--muted-foreground)]">自定义 API 反代端点（选填）</span>
-                <input
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">自定义 API 反代端点（选填）</Label>
+                <Input
                   type="text"
                   value={cfg.api_base_url ?? ''}
                   onChange={(e) => updateCfg({ api_base_url: e.target.value })}
                   placeholder="默认 https://api.telegram.org"
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  className="font-mono"
                 />
-              </label>
+              </div>
             </div>
 
-            <div className="pt-2 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+            <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[var(--success)] font-medium">
                 {inlineFeedback ?? ''}
               </span>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
                   disabled={testMutation.isPending}
                   onClick={() => void handleTest()}
-                  className="px-3 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium hover:bg-[var(--primary-soft)] disabled:opacity-50"
                 >
-                  {testMutation.isPending ? '发送中...' : '发送测试消息'}
-                </button>
-                <button
-                  type="button"
+                  <Send className="h-3.5 w-3.5" />
+                  <span>{testMutation.isPending ? '发送中...' : '发送测试消息'}</span>
+                </Button>
+                <Button
                   disabled={saveMutation.isPending}
                   onClick={() => void handleSave()}
-                  className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
                 >
-                  {saveMutation.isPending ? '保存中...' : '保存配置'}
-                </button>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>{saveMutation.isPending ? '保存中...' : '保存配置'}</span>
+                </Button>
               </div>
             </div>
-          </div>
+          </Card>
 
           {/* 5-Tier Silence Control */}
-          <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2.5">
+          <Card className="p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold">全局静默控制</span>
-              <span className="text-[11px] text-[var(--muted-foreground)]">
+              <span className="text-[11px] text-muted-foreground">
                 永不拦截恢复与登录通知
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1 bg-[var(--content)] p-1 rounded-lg border border-[var(--border)]">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
               {SILENCE_TIERS.map((tier) => (
                 <button
                   key={tier.mode}
@@ -299,53 +308,50 @@ export function NotifyPage() {
                   onClick={() =>
                     void applyAndPersistRulePatch({ silence_mode: tier.mode }, `静默模式（${tier.label}）`)
                   }
-                  className={`flex-1 px-2 py-1 rounded-md transition ${
+                  className={`flex-1 px-2 py-1 rounded-md text-xs transition ${
                     cfg.silence_mode === tier.mode
-                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                      : 'text-[var(--muted-foreground)]'
+                      ? 'bg-card text-foreground shadow-sm font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {tier.label}
                 </button>
               ))}
             </div>
-          </div>
+          </Card>
         </div>
 
         {/* Right 7 Cols: 4 Core Event Rules + Live TG Message Preview */}
         <div className="lg:col-span-7 space-y-4">
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border)]">
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-border">
               <div className="font-semibold">Telegram 通知事件规则（精简 4 大核心事件）</div>
-              <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+              <div className="text-[11px] text-muted-foreground mt-0.5">
                 点击右侧「预览文案」可查看实际推送到 Telegram 的消息格式
               </div>
             </div>
-            <div className="divide-y divide-[var(--card-border)]">
+            <div className="divide-y divide-border">
               {EVENT_META.map((ev) => (
                 <div
                   key={ev.key}
-                  className="p-4 flex items-center justify-between gap-3 hover:bg-[var(--content)] transition"
+                  className="p-4 flex items-center justify-between gap-3 hover:bg-muted/40 transition"
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-semibold">{ev.title}</span>
                       <Pill variant="muted">{ev.badge}</Pill>
                     </div>
-                    <div className="text-[11px] text-[var(--muted-foreground)]">{ev.desc}</div>
+                    <div className="text-[11px] text-muted-foreground">{ev.desc}</div>
                   </div>
                   <div className="flex items-center gap-2.5 shrink-0">
-                    <button
-                      type="button"
+                    <Button
+                      variant={previewKey === ev.key ? 'secondary' : 'outline'}
+                      size="xs"
                       onClick={() => setPreviewKey(ev.key)}
-                      className={`px-2.5 py-1 rounded border text-[11px] transition ${
-                        previewKey === ev.key
-                          ? 'border-[var(--primary)] text-[var(--primary)] bg-[var(--primary-soft)]'
-                          : 'border-[var(--border)] hover:border-[var(--primary)]'
-                      }`}
                     >
-                      预览文案
-                    </button>
+                      <Eye className="h-3 w-3" />
+                      <span>预览文案</span>
+                    </Button>
                     <Switch
                       checked={cfg[ev.field]}
                       onChange={(next) =>
@@ -357,23 +363,26 @@ export function NotifyPage() {
                 </div>
               ))}
             </div>
-          </div>
+          </Card>
 
-          <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2">
+          <Card className="p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold">📱 Telegram 推送消息预览</span>
-              <span className="px-2 py-0.5 rounded-full pill-primary text-[10px]">
-                {activePreview.previewTag}
+              <span className="font-semibold inline-flex items-center gap-1.5">
+                <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Telegram 推送消息预览</span>
               </span>
+              <Pill variant="primary" className="text-[10px]">
+                {activePreview.previewTag}
+              </Pill>
             </div>
-            <pre className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--foreground)]">
+            <pre className="p-3 rounded-lg bg-muted/45 border border-border font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground">
               {previewQuery.isLoading
                 ? '正在从服务端渲染真实消息预览...'
                 : previewQuery.error
                   ? '无法获取服务端预览文案，请检查登录状态或重试'
                   : previewQuery.data?.text || '暂无预览文案'}
             </pre>
-          </div>
+          </Card>
         </div>
       </div>
     </section>

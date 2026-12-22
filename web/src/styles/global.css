@@ -2,37 +2,52 @@
 @tailwind components;
 @tailwind utilities;
 
-* {
-  box-sizing: border-box;
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+  button {
+    cursor: pointer;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Locked Pill / Badge Styles — never split across lines */
+/* shadcn/ui Semantic Badge & Pill Styles — never split across lines */
 .pill-primary {
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
-  color: var(--primary);
-  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
 }
 .pill-success {
-  background: color-mix(in srgb, var(--success) 14%, transparent);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
   color: var(--success);
-  border: 1px solid color-mix(in srgb, var(--success) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--success) 26%, transparent);
 }
 .pill-warning {
-  background: color-mix(in srgb, var(--warning) 15%, transparent);
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
   color: var(--warning);
-  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
 }
 .pill-error {
-  background: color-mix(in srgb, var(--error) 14%, transparent);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
   color: var(--error);
   border: 1px solid color-mix(in srgb, var(--error) 28%, transparent);
 }
 .pill-muted {
-  background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+  background: var(--secondary);
   color: var(--muted-foreground);
   border: 1px solid var(--border);
 }
@@ -49,81 +64,52 @@
 }
 
 .soft-primary-box {
-  background: color-mix(in srgb, var(--primary) 7%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+  background: color-mix(in srgb, var(--primary) 5%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--primary) 18%, var(--border));
 }
 .soft-success-box {
-  background: color-mix(in srgb, var(--success) 8%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--success) 28%, var(--border));
+  background: color-mix(in srgb, var(--success) 7%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--success) 26%, var(--border));
 }
 .soft-warning-box {
-  background: color-mix(in srgb, var(--warning) 9%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+  background: color-mix(in srgb, var(--warning) 8%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--border));
 }
 
 .nav-active {
-  background: color-mix(in srgb, var(--primary) 13%, transparent);
-  color: var(--primary);
+  background: var(--accent);
+  color: var(--accent-foreground);
   font-weight: 600;
 }
 .nav-item:hover:not(.nav-active) {
-  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+  color: var(--foreground);
 }
 
 .modal-backdrop {
-  background: color-mix(in srgb, var(--background) 62%, rgba(0, 0, 0, 0.55));
+  background: rgba(9, 9, 11, 0.58);
   backdrop-filter: blur(4px);
-}
-
-.switch-track {
-  width: 38px;
-  height: 22px;
-  border-radius: 9999px;
-  transition: background 0.18s;
-  position: relative;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.switch-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 9999px;
-  background: var(--card);
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  transition: transform 0.18s;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-}
-.switch-on {
-  background: var(--primary);
-}
-.switch-off {
-  background: color-mix(in srgb, var(--muted-foreground) 35%, var(--border));
-}
-.switch-on .switch-thumb {
-  transform: translateX(16px);
 }
 
 .cf-hero-card {
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--primary) 10%, var(--card)) 0%,
-    var(--card) 52%,
-    color-mix(in srgb, var(--success) 8%, var(--card)) 100%
+    color-mix(in srgb, var(--primary) 6%, var(--card)) 0%,
+    var(--card) 55%,
+    color-mix(in srgb, var(--success) 6%, var(--card)) 100%
   );
-  border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--border));
+  border: 1px solid var(--border);
 }
 .cf-card-hover {
-  box-shadow: 0 4px 18px -4px color-mix(in srgb, var(--primary) 10%, transparent);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 .cf-card-hover:hover {
-  border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
-  box-shadow: 0 10px 30px -4px color-mix(in srgb, var(--primary) 22%, transparent);
-  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--foreground) 28%, var(--border));
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.12);
+  transform: translateY(-1px);
 }
 
-/* Rock-solid Fixed-Height Modal Tiers (zero vertical jump on tab / protocol switches) */
+/* Fixed-Height Centered Dialog Tiers (zero vertical jump on tab switches) */
 .modal-lg {
   width: 100%;
   max-width: 48rem;
@@ -151,45 +137,24 @@
 
 /* Global Table & Form Polish */
 table thead tr {
-  background: color-mix(in srgb, var(--content) 78%, var(--card));
+  background: color-mix(in srgb, var(--muted) 65%, var(--card));
 }
 table thead th {
   white-space: nowrap;
 }
-input:not([type='checkbox']):focus,
-select:focus,
-textarea:focus {
+input:not([type='checkbox']):not([type='radio']):focus-visible,
+textarea:focus-visible {
   outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
-}
-select {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.65rem center;
-  background-size: 0.9rem 0.9rem;
-  padding-right: 2.1rem !important;
-  cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
-}
-select:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
-}
-.dark select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  color-scheme: dark;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 20%, transparent);
 }
 select:disabled,
-input:disabled {
-  opacity: 0.62;
+input:disabled,
+textarea:disabled {
+  opacity: 0.55;
   cursor: not-allowed;
 }
-button {
-  cursor: pointer;
-}
+
 .scrollbar-thin::-webkit-scrollbar {
   height: 6px;
   width: 6px;
@@ -197,18 +162,4 @@ button {
 .scrollbar-thin::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 999px;
-}
-
-@keyframes toast-pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(-8px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-.toast-pop-in {
-  animation: toast-pop-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }

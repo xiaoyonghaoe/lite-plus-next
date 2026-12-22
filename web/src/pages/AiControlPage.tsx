@@ -1,4 +1,17 @@
+import { Check, Copy, KeyRound, Play, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/card';
+import { Input, Label, Textarea } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import {
   useAiTools,
   useApiTokens,
@@ -274,21 +287,19 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
     <section className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold">
-            AI 原生控制层（同一核心 API → 专用 CLI + 精简 MCP 双形态）
+          <h2 className="text-sm font-semibold flex items-center gap-1.5">
+            <Terminal className="h-4 w-4 text-muted-foreground" />
+            <span>AI 原生控制层（同一核心 API → 专用 CLI + 精简 MCP 双形态）</span>
           </h2>
-          <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+          <p className="text-xs text-muted-foreground mt-0.5">
             彻底杜绝 AI 直接改库；所有变更操作支持 <code className="font-mono">dry_run</code> 预演、自解释报错、分级 Token 与{' '}
             <code className="font-mono">actor=ai</code> 审计
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-        >
-          + 创建分级 Token
-        </button>
+        <Button onClick={() => setCreateOpen(true)}>
+          <Plus className="h-3.5 w-3.5" />
+          <span>创建分级 Token</span>
+        </Button>
       </div>
 
       <PageTabs
@@ -314,19 +325,18 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
       {tab === 'tokens' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            {[
-              ['ai:read', '只读查询 / 测速 / 路由测试 / 审计日志', 'success'],
-              ['ai:operate', '增改入站/出站/路由/用户授权；禁删机、禁改 2FA', 'primary'],
-              ['ai:admin', '显式高权 AI 操作（仍受 RequireSessionOnly 保护）', 'warning'],
-              ['site:api', '只读/安全自动化，强禁安全/Token/防火墙变更', 'muted'],
-            ].map(([sc, desc, variant]) => (
-              <div
-                key={sc}
-                className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-1"
-              >
-                <Pill variant={variant as 'success' | 'primary' | 'warning' | 'muted'}>{sc}</Pill>
-                <div className="text-[11px] text-[var(--muted-foreground)] pt-1">{desc}</div>
-              </div>
+            {(
+              [
+                ['ai:read', '只读查询 / 测速 / 路由测试 / 审计日志', 'success'],
+                ['ai:operate', '增改入站/出站/路由/用户授权；禁删机、禁改 2FA', 'primary'],
+                ['ai:admin', '显式高权 AI 操作（仍受 RequireSessionOnly 保护）', 'warning'],
+                ['site:api', '只读/安全自动化，强禁安全/Token/防火墙变更', 'muted'],
+              ] as const
+            ).map(([sc, desc, variant]) => (
+              <Card key={sc} className="p-3.5 space-y-1">
+                <Pill variant={variant}>{sc}</Pill>
+                <div className="text-[11px] text-muted-foreground pt-1">{desc}</div>
+              </Card>
             ))}
           </div>
 
@@ -338,81 +348,82 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
               description="创建分级 Token 供 lite-ctl CLI 或 MCP Server 安全接入"
             />
           ) : (
-            <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[680px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-3 px-4 font-medium">名称</th>
-                      <th className="py-3 px-4 font-medium">前缀</th>
-                      <th className="py-3 px-4 font-medium">权限分级 (Scope)</th>
-                      <th className="py-3 px-4 font-medium">最近使用 / 创建时间</th>
-                      <th className="py-3 px-4 font-medium">状态</th>
-                      <th className="py-3 px-4 font-medium text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--card-border)]">
-                    {tokens.map((tok) => {
-                      const revoked = Boolean(tok.revoked_at);
-                      return (
-                        <tr key={tok.id} className="hover:bg-[var(--content)]">
-                          <td className="py-3 px-4 font-semibold">{tok.name}</td>
-                          <td className="py-3 px-4 font-mono">{tok.prefix}••••</td>
-                          <td className="py-3 px-4">
-                            <Pill
-                              variant={
-                                tok.scope === 'ai:admin'
-                                  ? 'warning'
-                                  : tok.scope === 'ai:operate'
-                                    ? 'primary'
-                                    : tok.scope === 'site:api'
-                                      ? 'muted'
-                                      : 'success'
-                              }
+            <Card className="overflow-hidden">
+              <Table className="min-w-[680px]">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="px-4">名称</TableHead>
+                    <TableHead className="px-4">前缀</TableHead>
+                    <TableHead className="px-4">权限分级 (Scope)</TableHead>
+                    <TableHead className="px-4">最近使用 / 创建时间</TableHead>
+                    <TableHead className="px-4">状态</TableHead>
+                    <TableHead className="px-4 text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {tokens.map((tok) => {
+                    const revoked = Boolean(tok.revoked_at);
+                    return (
+                      <TableRow key={tok.id}>
+                        <TableCell className="px-4 font-semibold">{tok.name}</TableCell>
+                        <TableCell className="px-4 font-mono">{tok.prefix}••••</TableCell>
+                        <TableCell className="px-4">
+                          <Pill
+                            variant={
+                              tok.scope === 'ai:admin'
+                                ? 'warning'
+                                : tok.scope === 'ai:operate'
+                                  ? 'primary'
+                                  : tok.scope === 'site:api'
+                                    ? 'muted'
+                                    : 'success'
+                            }
+                          >
+                            {tok.scope}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="px-4 tabular-nums text-muted-foreground">
+                          {tok.last_used_at ? formatDateTime(tok.last_used_at) : '未使用'} · 建于{' '}
+                          {formatDateTime(tok.created_at).slice(0, 10)}
+                        </TableCell>
+                        <TableCell className="px-4">
+                          <Pill variant={revoked ? 'error' : 'success'}>
+                            {revoked ? '已吊销' : '启用中'}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="px-4 text-right">
+                          {!revoked && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => {
+                                if (window.confirm(`确认立即吊销 Token「${tok.name}」？`)) {
+                                  revokeTokenMutation.mutate(tok.id, {
+                                    onSuccess: () => setNotice(`Token「${tok.name}」已吊销`),
+                                    onError: (err) => setErrorState(err),
+                                  });
+                                }
+                              }}
+                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
                             >
-                              {tok.scope}
-                            </Pill>
-                          </td>
-                          <td className="py-3 px-4 tabular-nums text-[var(--muted-foreground)]">
-                            {tok.last_used_at ? formatDateTime(tok.last_used_at) : '未使用'} · 建于{' '}
-                            {formatDateTime(tok.created_at).slice(0, 10)}
-                          </td>
-                          <td className="py-3 px-4">
-                            <Pill variant={revoked ? 'error' : 'success'}>
-                              {revoked ? '已吊销' : '启用中'}
-                            </Pill>
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            {!revoked && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (window.confirm(`确认立即吊销 Token「${tok.name}」？`)) {
-                                    revokeTokenMutation.mutate(tok.id, {
-                                      onSuccess: () => setNotice(`Token「${tok.name}」已吊销`),
-                                      onError: (err) => setErrorState(err),
-                                    });
-                                  }
-                                }}
-                                className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
-                              >
-                                吊销
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                              <Trash2 className="h-3 w-3" />
+                              <span>吊销</span>
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </Card>
           )}
 
           {/* Square Code Chips for MCP Tools (live from GET /api/v1/ai/tools) */}
-          <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2.5">
-            <div className="font-semibold">
-              精简高内聚 MCP 复合工具（{mcpTools.length} 个）
+          <Card className="p-5 space-y-2.5">
+            <div className="font-semibold flex items-center gap-1.5">
+              <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>精简高内聚 MCP 复合工具（{mcpTools.length} 个）</span>
             </div>
             {aiToolsQuery.isLoading ? (
               <LoadingBar text="正在加载 MCP 工具清单..." />
@@ -422,93 +433,92 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                   <span
                     key={t.name}
                     title={`${t.description} [${t.required_scope}${t.mutating ? ' · mutating' : ' · read-only'}]`}
-                    className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--code-foreground)]"
+                    className="px-2.5 py-1 rounded-md border border-border bg-muted/45 text-[var(--code-foreground)]"
                   >
                     {t.name}
                   </span>
                 ))}
               </div>
             )}
-          </div>
+          </Card>
         </div>
       )}
 
       {/* TAB 2: Live MCP dry_run Runner + CLI & MCP Snippets */}
       {tab === 'cli_mcp' && (
         <div className="space-y-4">
-          <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3.5">
+          <Card className="p-5 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold">
                   真实 MCP <code className="font-mono">POST /api/v1/ai/mcp</code>{' '}
                   <code className="font-mono">dry_run</code> 预演测试器
                 </h3>
-                <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                <p className="text-[11px] text-muted-foreground mt-0.5">
                   直接调用主控真实 JSON-RPC <code className="font-mono">tools/call</code> 接口；写操作强制注入{' '}
                   <code className="font-mono">dry_run: true</code>（零落库、零推送，同步记录审计日志）
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <select
+                <AppSelect
                   value={selectedTool}
-                  onChange={(e) => {
-                    setSelectedTool(e.target.value);
+                  onValueChange={(next) => {
+                    setSelectedTool(next);
                     setCustomArgsText(null);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-mono"
-                >
-                  {DRY_RUN_TOOLS.map((item) => (
-                    <option key={item.tool} value={item.tool}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
+                  ariaLabel="选择 MCP 预演工具"
+                  className="w-72 font-mono"
+                  options={DRY_RUN_TOOLS.map((item) => ({
+                    value: item.tool,
+                    label: item.label,
+                  }))}
+                />
+                <Button
                   disabled={mcpCallMutation.isPending}
                   onClick={() => void handleRunRealMcpDryRun()}
-                  className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition disabled:opacity-50"
                 >
-                  {mcpCallMutation.isPending ? '正在调用后端 MCP...' : '运行真实 dry_run 预演'}
-                </button>
+                  <Play className="h-3.5 w-3.5" />
+                  <span>{mcpCallMutation.isPending ? '正在调用后端 MCP...' : '运行真实 dry_run 预演'}</span>
+                </Button>
               </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                   <span>
                     工具参数 <code className="font-mono">arguments</code> (可编辑 JSON)
                   </span>
                   {customArgsText !== null && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="link"
+                      size="xs"
                       onClick={() => setCustomArgsText(null)}
-                      className="text-[var(--primary)] hover:underline"
+                      className="h-auto p-0 text-primary"
                     >
                       重置默认参数
-                    </button>
+                    </Button>
                   )}
                 </div>
-                <textarea
+                <Textarea
                   rows={10}
                   value={effectiveArgsText}
                   onChange={(e) => setCustomArgsText(e.target.value)}
                   spellCheck={false}
-                  className="w-full p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed"
+                  className="p-3 bg-muted/45 font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed"
                 />
-                <details className="text-[11px] text-[var(--muted-foreground)]">
-                  <summary className="cursor-pointer hover:text-[var(--foreground)]">
+                <details className="text-[11px] text-muted-foreground">
+                  <summary className="cursor-pointer hover:text-foreground">
                     查看完整 JSON-RPC 2.0 请求体
                   </summary>
-                  <pre className="mt-1.5 p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+                  <pre className="mt-1.5 p-3 rounded-lg bg-muted/45 border border-border overflow-x-auto font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
                     {mcpRequestPreview}
                   </pre>
                 </details>
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                   <span>后端真实返回（POST /api/v1/ai/mcp）</span>
                   {mcpResult && (
                     <span className="tabular-nums">
@@ -517,7 +527,7 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                     </span>
                   )}
                 </div>
-                <pre className="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] overflow-auto max-h-[260px] font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
+                <pre className="p-3 rounded-lg bg-muted/45 border border-border overflow-auto max-h-[260px] font-mono text-[11px] text-[var(--code-foreground)] leading-relaxed">
                   {mcpCallMutation.isPending
                     ? '// 正在向 POST /api/v1/ai/mcp 发送真实 JSON-RPC tools/call 请求...'
                     : mcpResult
@@ -530,54 +540,59 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
                 </pre>
               </div>
             </div>
-          </div>
+          </Card>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
+            <Card className="p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold">专用 CLI (lite-ctl --json)</h3>
-                <button
-                  type="button"
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>专用 CLI (lite-ctl --json)</span>
+                </h3>
+                <Button
+                  variant="outline"
+                  size="xs"
                   onClick={() => void handleCopy(cliSnippet, 'cli', 'CLI 示例')}
-                  className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
                 >
-                  {copiedKey === 'cli' ? '已复制 ✓' : '复制'}
-                </button>
+                  {copiedKey === 'cli' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  <span>{copiedKey === 'cli' ? '已复制' : '复制'}</span>
+                </Button>
               </div>
-              <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
+              <pre className="p-3.5 rounded-lg bg-muted/45 border border-border font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
                 {cliSnippet}
               </pre>
-            </div>
+            </Card>
 
-            <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
+            <Card className="p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold">MCP Server (Streamable HTTP / SSE)</h3>
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="xs"
                   onClick={() => void handleCopy(mcpSnippet, 'mcp', 'MCP 配置')}
-                  className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
                 >
-                  {copiedKey === 'mcp' ? '已复制 ✓' : '复制 JSON'}
-                </button>
+                  {copiedKey === 'mcp' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  <span>{copiedKey === 'mcp' ? '已复制' : '复制 JSON'}</span>
+                </Button>
               </div>
-              <pre className="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
+              <pre className="p-3.5 rounded-lg bg-muted/45 border border-border font-mono text-[11px] text-[var(--code-foreground)] overflow-x-auto leading-relaxed">
                 {mcpSnippet}
               </pre>
-              <div className="pt-2 border-t border-[var(--card-border)] space-y-2">
+              <div className="pt-2 border-t border-border space-y-2">
                 <div className="font-semibold">高内聚意图级 MCP 工具 ({mcpTools.length} 个)</div>
                 <div className="flex flex-wrap gap-1.5 font-mono">
                   {mcpTools.map((t) => (
                     <span
                       key={t.name}
                       title={`${t.description} [${t.required_scope}]`}
-                      className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--code-foreground)]"
+                      className="px-2.5 py-1 rounded-md border border-border bg-muted/45 text-[var(--code-foreground)]"
                     >
                       {t.name}
                     </span>
                   ))}
                 </div>
               </div>
-            </div>
+            </Card>
           </div>
         </div>
       )}
@@ -586,29 +601,30 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
       {tab === 'audit' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
               {(['all', 'admin', 'ai', 'system', 'cf_edge'] as const).map((a) => (
                 <button
                   key={a}
                   type="button"
                   onClick={() => setActorFilter(a)}
-                  className={`px-3 py-1.5 rounded-lg border transition ${
+                  className={`px-2.5 py-1 rounded-md text-xs transition ${
                     actorFilter === a
-                      ? 'pill-primary font-medium'
-                      : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
+                      ? 'bg-card text-foreground shadow-sm font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {a === 'all' ? '全部主体' : a}
                 </button>
               ))}
             </div>
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => void auditQuery.refetch()}
-              className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
             >
-              ↻ 刷新日志
-            </button>
+              <RefreshCw className={`h-3.5 w-3.5 ${auditQuery.isFetching ? 'animate-spin' : ''}`} />
+              <span>刷新日志</span>
+            </Button>
           </div>
 
           {auditQuery.isLoading ? (
@@ -616,60 +632,56 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
           ) : auditEntries.length === 0 ? (
             <EmptyState title="暂无匹配审计日志" />
           ) : (
-            <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[760px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-2.5 px-4 font-medium">时间 (UTC)</th>
-                      <th className="py-2.5 px-3 font-medium">主体 (actor_type)</th>
-                      <th className="py-2.5 px-3 font-medium">动作</th>
-                      <th className="py-2.5 px-3 font-medium">资源</th>
-                      <th className="py-2.5 px-3 font-medium">IP</th>
-                      <th className="py-2.5 px-4 font-medium text-right">状态</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--card-border)]">
-                    {auditEntries.map((log) => (
-                      <tr key={log.id} className="hover:bg-[var(--content)]">
-                        <td className="py-2.5 px-4 font-mono tabular-nums text-[var(--muted-foreground)]">
-                          {formatDateTime(log.created_at)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <Pill variant={log.actor_type === 'ai' ? 'primary' : 'muted'}>
-                            {log.actor_type}
-                          </Pill>
-                          {log.client_name && (
-                            <span className="ml-1.5 text-[var(--muted-foreground)]">
-                              {log.client_name}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-medium">{log.action}</td>
-                        <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--muted-foreground)]">
-                          {log.resource_type}
-                          {log.resource_id ? `:${log.resource_id}` : ''}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono text-[11px]">{log.ip || '--'}</td>
-                        <td className="py-2.5 px-4 text-right">
-                          <Pill
-                            variant={
-                              log.status === 'ok'
-                                ? 'success'
-                                : log.status === 'denied'
-                                  ? 'warning'
-                                  : 'error'
-                            }
-                          >
-                            {log.status}
-                          </Pill>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <Card className="overflow-hidden">
+              <Table className="min-w-[760px]">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="px-4">时间 (UTC)</TableHead>
+                    <TableHead>主体 (actor_type)</TableHead>
+                    <TableHead>动作</TableHead>
+                    <TableHead>资源</TableHead>
+                    <TableHead>IP</TableHead>
+                    <TableHead className="px-4 text-right">状态</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {auditEntries.map((log) => (
+                    <TableRow key={log.id}>
+                      <TableCell className="px-4 font-mono tabular-nums text-muted-foreground">
+                        {formatDateTime(log.created_at)}
+                      </TableCell>
+                      <TableCell>
+                        <Pill variant={log.actor_type === 'ai' ? 'primary' : 'muted'}>
+                          {log.actor_type}
+                        </Pill>
+                        {log.client_name && (
+                          <span className="ml-1.5 text-muted-foreground">{log.client_name}</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="font-mono font-medium">{log.action}</TableCell>
+                      <TableCell className="font-mono text-[11px] text-muted-foreground">
+                        {log.resource_type}
+                        {log.resource_id ? `:${log.resource_id}` : ''}
+                      </TableCell>
+                      <TableCell className="font-mono text-[11px]">{log.ip || '--'}</TableCell>
+                      <TableCell className="px-4 text-right">
+                        <Pill
+                          variant={
+                            log.status === 'ok'
+                              ? 'success'
+                              : log.status === 'denied'
+                                ? 'warning'
+                                : 'error'
+                          }
+                        >
+                          {log.status}
+                        </Pill>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Card>
           )}
         </div>
       )}
@@ -682,49 +694,43 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
         subtitle="明文 Token 仅在创建成功时展示一次，数据库仅保存 HMAC-SHA256 哈希"
         onClose={() => setCreateOpen(false)}
         footer={
-          <div className="w-full flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreateOpen(false)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+          <>
+            <Button variant="outline" onClick={() => setCreateOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
               disabled={createTokenMutation.isPending || !tokenName.trim()}
               onClick={() => void handleCreateToken()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
             >
               创建 Token
-            </button>
-          </div>
+            </Button>
+          </>
         }
       >
         <div className="space-y-3">
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">Token 名称 *</span>
-            <input
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">Token 名称 *</Label>
+            <Input
               type="text"
               value={tokenName}
               onChange={(e) => setTokenName(e.target.value)}
               placeholder="例如 claude-mcp-ops"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">权限范围 (Scope)</span>
-            <select
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">权限范围 (Scope)</Label>
+            <AppSelect
               value={tokenScope}
-              onChange={(e) => setTokenScope(e.target.value as CreateTokenRequest['scope'])}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="ai:read">ai:read（仅查询 / 诊断 / 测速）</option>
-              <option value="ai:operate">ai:operate（代理编排，禁删机与安全变更）</option>
-              <option value="ai:admin">ai:admin（显式高权 AI 操作）</option>
-              <option value="site:api">site:api（自动化读取）</option>
-            </select>
-          </label>
+              onValueChange={(v) => setTokenScope(v as CreateTokenRequest['scope'])}
+              ariaLabel="权限范围"
+              options={[
+                { value: 'ai:read', label: 'ai:read（仅查询 / 诊断 / 测速）' },
+                { value: 'ai:operate', label: 'ai:operate（代理编排，禁删机与安全变更）' },
+                { value: 'ai:admin', label: 'ai:admin（显式高权 AI 操作）' },
+                { value: 'site:api', label: 'site:api（自动化读取）' },
+              ]}
+            />
+          </div>
         </div>
       </Modal>
 
@@ -736,35 +742,28 @@ lite-ctl inbound upsert --node <uuid> --name "新入站" --protocol anytls --por
         subtitle="关闭本弹窗后无法再次查看明文，若遗失请吊销并重新签发"
         onClose={() => setOneTimeSecret(null)}
         footer={
-          <div className="w-full flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => setOneTimeSecret(null)}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              我已妥善保存
-            </button>
-          </div>
+          <Button onClick={() => setOneTimeSecret(null)}>我已妥善保存</Button>
         }
       >
         <div className="space-y-3">
-          <div className="p-3 rounded-xl bg-[var(--content)] border border-[var(--border)] font-mono break-all select-all text-[var(--code-foreground)]">
+          <div className="p-3 rounded-xl bg-muted/45 border border-border font-mono break-all select-all text-[var(--code-foreground)]">
             {oneTimeSecret}
           </div>
           {secretCopyErr && (
             <div className="text-[11px] text-[var(--error)]">{secretCopyErr}</div>
           )}
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            className="w-full"
             onClick={() => {
               if (oneTimeSecret) {
                 void handleCopy(oneTimeSecret, 'secret', '明文 Token', true);
               }
             }}
-            className="w-full py-2 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium"
           >
-            {copiedKey === 'secret' ? '已复制 ✓' : '一键复制 Token'}
-          </button>
+            {copiedKey === 'secret' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copiedKey === 'secret' ? '已复制' : '一键复制 Token'}</span>
+          </Button>
         </div>
       </Modal>
     </section>

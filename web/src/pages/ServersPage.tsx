@@ -1,4 +1,17 @@
+import { Check, Copy, Pencil, Plus, RefreshCw, Search, Terminal, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/card';
+import { Input, Label } from '@/components/ui/input';
+import { AppSelect, type SelectOption } from '@/components/ui/select';
 import {
   useCalibrateTrafficMutation,
   useDeleteServerMutation,
@@ -50,6 +63,50 @@ interface ServerDraft {
   billing_expired_at: string;
   auto_renewal: boolean;
 }
+
+const NUMBER_INPUT_CLASS =
+  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
+
+const DIAL_STACK_OPTIONS: readonly SelectOption[] = [
+  { value: 'dual', label: 'dual（双栈默认）' },
+  { value: 'ipv4', label: 'ipv4（仅 IPv4）' },
+  { value: 'ipv6', label: 'ipv6（仅 IPv6）' },
+  { value: 'prefer_ipv4', label: 'prefer_ipv4' },
+  { value: 'prefer_ipv6', label: 'prefer_ipv6' },
+];
+
+const TRAFFIC_LIMIT_TYPE_OPTIONS: readonly SelectOption[] = [
+  { value: 'sum', label: '双向合计 (上行 + 下行)' },
+  { value: 'max', label: '单向取大 (Max)' },
+  { value: 'up', label: '仅计上行 (Up)' },
+  { value: 'down', label: '仅计下行 (Down)' },
+  { value: 'min', label: '单向取小 (Min)' },
+];
+
+const TRAFFIC_RESET_TZ_OPTIONS: readonly SelectOption[] = [
+  { value: 'Asia/Shanghai', label: 'Asia/Shanghai (UTC+8)' },
+  { value: 'UTC', label: 'UTC (格林威治)' },
+  { value: 'America/Los_Angeles', label: 'America/Los_Angeles' },
+];
+
+const BILLING_CYCLE_OPTIONS: readonly SelectOption[] = [
+  { value: '30', label: '月付 (Monthly · 30 天)' },
+  { value: '90', label: '季付 (Quarterly · 90 天)' },
+  { value: '180', label: '半年付 (Semi-Annual · 180 天)' },
+  { value: '365', label: '年付 (Annual · 365 天)' },
+  { value: '730', label: '两年付 (730 天)' },
+  { value: '1095', label: '三年付 (1095 天)' },
+  { value: '0', label: '一次性 / 永久' },
+];
+
+const BILLING_CURRENCY_OPTIONS: readonly SelectOption[] = [
+  { value: 'USD', label: 'USD ($)' },
+  { value: 'CNY', label: 'CNY (¥)' },
+  { value: 'EUR', label: 'EUR (€)' },
+  { value: 'GBP', label: 'GBP (£)' },
+  { value: 'HKD', label: 'HKD' },
+  { value: 'CAD', label: 'CAD' },
+];
 
 const TRAFFIC_TYPE_LABEL: Record<ServerItem['traffic_limit_type'], string> = {
   sum: '双向',
@@ -152,6 +209,32 @@ export function ServersPage() {
     () => fxQuery.data?.rates ?? { USD: 1, CNY: 7.25, EUR: 0.92 },
     [fxQuery.data],
   );
+
+  const billingCycleOptions = useMemo<SelectOption[]>(() => {
+    const val = String(draft.billing_cycle_days);
+    if (BILLING_CYCLE_OPTIONS.some((o) => o.value === val)) {
+      return [...BILLING_CYCLE_OPTIONS];
+    }
+    return [...BILLING_CYCLE_OPTIONS, { value: val, label: `${draft.billing_cycle_days} 天` }];
+  }, [draft.billing_cycle_days]);
+
+  const trafficResetTzOptions = useMemo<SelectOption[]>(() => {
+    if (TRAFFIC_RESET_TZ_OPTIONS.some((o) => o.value === draft.traffic_reset_tz)) {
+      return [...TRAFFIC_RESET_TZ_OPTIONS];
+    }
+    return [
+      ...TRAFFIC_RESET_TZ_OPTIONS,
+      { value: draft.traffic_reset_tz, label: draft.traffic_reset_tz },
+    ];
+  }, [draft.traffic_reset_tz]);
+
+  const billingCurrencyOptions = useMemo<SelectOption[]>(() => {
+    const cur = draft.billing_currency.toUpperCase();
+    if (BILLING_CURRENCY_OPTIONS.some((o) => o.value === cur)) {
+      return [...BILLING_CURRENCY_OPTIONS];
+    }
+    return [...BILLING_CURRENCY_OPTIONS, { value: cur, label: cur }];
+  }, [draft.billing_currency]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -324,25 +407,25 @@ export function ServersPage() {
           <h2 className="text-sm font-semibold">
             服务器管理 · 探针接入 · SSH 端口 · 带宽流量 · 账单到期
           </h2>
-          <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+          <p className="text-xs text-muted-foreground mt-0.5">
             统一录入各 VPS 的 SSH 端口（联动防火墙 SSH 规则）、带宽、月流量配额与重置时刻、到期时间与账单周期（联动成本中心）
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索服务器名称 / IP..."
-            className="w-48 px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-          />
-          <button
-            type="button"
-            onClick={openNew}
-            className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-          >
-            + 添加服务器
-          </button>
+          <div className="relative w-52">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索服务器名称 / IP..."
+              className="pl-8 bg-card"
+            />
+          </div>
+          <Button onClick={openNew}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>添加服务器</span>
+          </Button>
         </div>
       </div>
 
@@ -380,192 +463,189 @@ export function ServersPage() {
       ) : filtered.length === 0 ? (
         <EmptyState
           title="暂无服务器"
-          description="点击右上角「+ 添加服务器」生成非 root lite-agent 探针安装命令"
+          description="点击右上角「添加服务器」生成非 root lite-agent 探针安装命令"
           action={
-            <button
-              type="button"
-              onClick={openNew}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              + 添加服务器
-            </button>
+            <Button onClick={openNew}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>添加服务器</span>
+            </Button>
           }
         />
       ) : (
-        <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse min-w-[740px]">
-              <thead>
-                <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th className="py-3 px-4 font-medium">服务器</th>
-                  <th className="py-3 px-4 font-medium">状态 / 负载</th>
-                  <th className="py-3 px-4 font-medium">带宽 / 月流量</th>
-                  <th className="py-3 px-4 font-medium">到期 / 账单</th>
-                  <th className="py-3 px-4 font-medium text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--card-border)]">
-                {filtered.map((s) => {
-                  const used = s.month_used_bytes ?? 0;
-                  const effLimit = s.traffic_limit_bytes > 0 ? s.traffic_limit_bytes : 0;
-                  const pct =
-                    effLimit > 0 ? Math.min(100, Math.round((used / effLimit) * 100)) : 0;
-                  const barColor =
-                    pct >= 85 ? 'var(--error)' : pct >= 65 ? 'var(--warning)' : 'var(--primary)';
-                  const resetTxt =
-                    s.traffic_reset_day > 0 ? `每月 ${s.traffic_reset_day} 日重置` : '不重置';
-                  const regionText = s.region_override || s.region;
+        <Card className="overflow-hidden">
+          <Table className="min-w-[740px]">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="px-4">服务器</TableHead>
+                <TableHead className="px-4">状态 / 负载</TableHead>
+                <TableHead className="px-4">带宽 / 月流量</TableHead>
+                <TableHead className="px-4">到期 / 账单</TableHead>
+                <TableHead className="px-4 text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.map((s) => {
+                const used = s.month_used_bytes ?? 0;
+                const effLimit = s.traffic_limit_bytes > 0 ? s.traffic_limit_bytes : 0;
+                const pct =
+                  effLimit > 0 ? Math.min(100, Math.round((used / effLimit) * 100)) : 0;
+                const barColor =
+                  pct >= 85 ? 'var(--error)' : pct >= 65 ? 'var(--warning)' : 'var(--primary)';
+                const resetTxt =
+                  s.traffic_reset_day > 0 ? `每月 ${s.traffic_reset_day} 日重置` : '不重置';
+                const regionText = s.region_override || s.region;
 
-                  const ramDetail =
-                    (s.mem_total_bytes ?? 0) > 0
-                      ? `RAM ${formatBytes(s.mem_used_bytes ?? 0)}/${formatBytes(s.mem_total_bytes ?? 0)}`
-                      : null;
-                  const diskDetail =
-                    (s.disk_total_bytes ?? 0) > 0
-                      ? `盘 ${formatBytes(s.disk_used_bytes ?? 0)}/${formatBytes(s.disk_total_bytes ?? 0)}`
-                      : null;
-                  const loadDetail = [
-                    ramDetail,
-                    diskDetail,
-                    `Load ${(s.load_1 ?? 0).toFixed(2)}`,
-                    (s.avg_latency_ms ?? 0) > 0
-                      ? `延迟 ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
+                const ramDetail =
+                  (s.mem_total_bytes ?? 0) > 0
+                    ? `RAM ${formatBytes(s.mem_used_bytes ?? 0)}/${formatBytes(s.mem_total_bytes ?? 0)}`
+                    : null;
+                const diskDetail =
+                  (s.disk_total_bytes ?? 0) > 0
+                    ? `盘 ${formatBytes(s.disk_used_bytes ?? 0)}/${formatBytes(s.disk_total_bytes ?? 0)}`
+                    : null;
+                const loadDetail = [
+                  ramDetail,
+                  diskDetail,
+                  `Load ${(s.load_1 ?? 0).toFixed(2)}`,
+                  (s.avg_latency_ms ?? 0) > 0
+                    ? `延迟 ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
 
-                  return (
-                    <tr key={s.uuid} className="hover:bg-[var(--content)] transition">
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-medium">
-                            {regionText ? `${regionText} ` : ''}
-                            {s.name}
+                return (
+                  <TableRow key={s.uuid}>
+                    <TableCell className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium">
+                          {regionText ? `${regionText} ` : ''}
+                          {s.name}
+                        </span>
+                        {s.hidden && (
+                          <Pill variant="warning" className="text-[10px] px-1.5 py-0">
+                            隐藏
+                          </Pill>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-muted-foreground mt-0.5">
+                        {s.ipv4 || '待探针上报'}
+                        {s.ipv6 ? ` · ${s.ipv6}` : ''}
+                      </div>
+                    </TableCell>
+
+                    <TableCell className="py-3 px-4 whitespace-nowrap" title={loadDetail}>
+                      <div className="flex items-center gap-1.5 tabular-nums">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            s.online ? 'bg-[var(--success)]' : 'bg-muted-foreground/50'
+                          }`}
+                        />
+                        <span
+                          className={
+                            s.online
+                              ? 'text-[var(--success)] font-medium'
+                              : 'text-muted-foreground'
+                          }
+                        >
+                          {s.online ? '在线' : '待接入'}
+                        </span>
+                        {s.online && (
+                          <span className="text-[11px] text-muted-foreground">
+                            · Load {(s.load_1 ?? 0).toFixed(2)}
+                            {(s.avg_latency_ms ?? 0) > 0
+                              ? ` · ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
+                              : ''}
                           </span>
-                          {s.hidden && (
-                            <span className="px-1.5 py-0.5 rounded pill-warning text-[10px]">
-                              隐藏
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] font-mono text-[var(--muted-foreground)] mt-0.5">
-                          {s.ipv4 || '待探针上报'}
-                          {s.ipv6 ? ` · ${s.ipv6}` : ''}
-                        </div>
-                      </td>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
+                        CPU {(s.cpu_pct ?? 0).toFixed(1)}% · 内存 {Math.round(s.mem_pct ?? 0)}%
+                        {(s.disk_pct ?? 0) > 0 ? ` · 磁盘 ${Math.round(s.disk_pct ?? 0)}%` : ''}
+                      </div>
+                    </TableCell>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap" title={loadDetail}>
-                        <div className="flex items-center gap-1.5 tabular-nums">
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              s.online ? 'bg-[var(--success)]' : 'bg-[var(--muted-foreground)]'
-                            }`}
-                          />
-                          <span
-                            className={
-                              s.online
-                                ? 'text-[var(--success)] font-medium'
-                                : 'text-[var(--muted-foreground)]'
-                            }
-                          >
-                            {s.online ? '在线' : '待接入'}
+                    <TableCell className="py-3 px-4 min-w-[200px]">
+                      <div className="flex items-center justify-between gap-2 tabular-nums">
+                        <span>
+                          {formatBytes(used)} / {effLimit > 0 ? formatBytes(effLimit) : '不限'}
+                        </span>
+                        <span className="text-[11px] font-mono text-muted-foreground">
+                          {s.bandwidth_text || '--'}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-muted overflow-hidden mt-1.5">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${effLimit > 0 ? pct : used > 0 ? 12 : 0}%`,
+                            background: barColor,
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums mt-1">
+                        <span>
+                          {resetTxt} · {TRAFFIC_TYPE_LABEL[s.traffic_limit_type] ?? '双向'}
+                        </span>
+                        {s.online && (
+                          <span className="whitespace-nowrap">
+                            ↑ {formatSpeed(s.net_up_bps ?? 0)} · ↓ {formatSpeed(s.net_down_bps ?? 0)}
                           </span>
-                          {s.online && (
-                            <span className="text-[11px] text-[var(--muted-foreground)]">
-                              · Load {(s.load_1 ?? 0).toFixed(2)}
-                              {(s.avg_latency_ms ?? 0) > 0
-                                ? ` · ${(s.avg_latency_ms ?? 0).toFixed(1)}ms`
-                                : ''}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-[var(--muted-foreground)] tabular-nums mt-0.5">
-                          CPU {(s.cpu_pct ?? 0).toFixed(1)}% · 内存 {Math.round(s.mem_pct ?? 0)}%
-                          {(s.disk_pct ?? 0) > 0 ? ` · 磁盘 ${Math.round(s.disk_pct ?? 0)}%` : ''}
-                        </div>
-                      </td>
+                        )}
+                      </div>
+                    </TableCell>
 
-                      <td className="py-3.5 px-4 min-w-[200px]">
-                        <div className="flex items-center justify-between gap-2 tabular-nums">
-                          <span>
-                            {formatBytes(used)} / {effLimit > 0 ? formatBytes(effLimit) : '不限'}
-                          </span>
-                          <span className="text-[11px] font-mono text-[var(--muted-foreground)]">
-                            {s.bandwidth_text || '--'}
-                          </span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-[var(--border)] overflow-hidden mt-1.5">
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${effLimit > 0 ? pct : used > 0 ? 12 : 0}%`,
-                              background: barColor,
-                            }}
-                          />
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)] tabular-nums mt-1">
-                          <span>
-                            {resetTxt} · {TRAFFIC_TYPE_LABEL[s.traffic_limit_type] ?? '双向'}
-                          </span>
-                          {s.online && (
-                            <span className="whitespace-nowrap">
-                              ↑ {formatSpeed(s.net_up_bps ?? 0)} · ↓ {formatSpeed(s.net_down_bps ?? 0)}
-                            </span>
-                          )}
-                        </div>
-                      </td>
+                    <TableCell className="py-3 px-4 whitespace-nowrap">
+                      <div className="tabular-nums font-medium flex items-center gap-1.5">
+                        <span>{formatDateShort(s.billing_expired_at)}</span>
+                        {s.auto_renewal && (
+                          <Pill variant="success" className="text-[10px] px-1.5 py-0">
+                            自动续
+                          </Pill>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
+                        {s.billing_price_micros > 0
+                          ? `${formatMicros(s.billing_price_micros, s.billing_currency)} / ${formatBillingCycleLabel(s.billing_cycle_days)}`
+                          : '未设置价格'}
+                      </div>
+                    </TableCell>
 
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="tabular-nums font-medium">
-                          {formatDateShort(s.billing_expired_at)}
-                          {s.auto_renewal && (
-                            <span className="ml-1 px-1.5 py-0.5 rounded pill-success text-[10px]">
-                              自动续
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-[var(--muted-foreground)] tabular-nums mt-0.5">
-                          {s.billing_price_micros > 0
-                            ? `${formatMicros(s.billing_price_micros, s.billing_currency)} / ${formatBillingCycleLabel(s.billing_cycle_days)}`
-                            : '未设置价格'}
-                        </div>
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
+                    <TableCell className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="xs"
                           onClick={() => {
                             setInstallUuid(s.uuid);
                             setInstallRawToken(null);
                             setInstallGraceUntil(s.previous_token_expires_at ?? null);
                           }}
-                          className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
                         >
-                          部署
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(s)}
-                          className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
+                          <Terminal className="h-3 w-3" />
+                          <span>部署</span>
+                        </Button>
+                        <Button variant="outline" size="xs" onClick={() => openEdit(s)}>
+                          <Pencil className="h-3 w-3" />
+                          <span>编辑</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="xs"
                           onClick={() => void handleDelete(s)}
-                          className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                          className="text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
                         >
-                          删除
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                          <Trash2 className="h-3 w-3" />
+                          <span>删除</span>
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Card>
       )}
 
       {/* Fixed-Height 3-Tab Server Edit Modal (.modal-lg) */}
@@ -576,7 +656,7 @@ export function ServersPage() {
         subtitle="SSH 端口自动同步至「防火墙管理 → SSH 开放规则」· 账单周期自动同步至「成本中心」"
         onClose={() => setEditOpen(false)}
         tabs={
-          <>
+          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
             {(
               [
                 ['basic', '基础与 SSH 端口'],
@@ -588,135 +668,119 @@ export function ServersPage() {
                 key={k}
                 type="button"
                 onClick={() => setEditTab(k)}
-                className={`px-3.5 py-2 -mb-px border-b-2 transition ${
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   editTab === k
-                    ? 'border-[var(--primary)] text-[var(--primary)] font-semibold'
-                    : 'border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    ? 'bg-card text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
                 {label}
               </button>
             ))}
-          </>
+          </div>
         }
         footer={
           <>
-            <button
-              type="button"
-              onClick={() => setEditOpen(false)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+            <Button variant="outline" onClick={() => setEditOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
               disabled={upsertMutation.isPending || !draft.name.trim()}
               onClick={() => void handleSave()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
             >
               {upsertMutation.isPending ? '保存中...' : '保存服务器信息'}
-            </button>
+            </Button>
           </>
         }
       >
         {editTab === 'basic' && (
           <div className="space-y-3.5">
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
               <div className="font-semibold">服务器标识与 SSH 端口</div>
               <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
-                <label className="sm:col-span-3 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">服务器名称 *</span>
-                  <input
+                <div className="sm:col-span-3 space-y-1.5">
+                  <Label className="text-muted-foreground">服务器名称 *</Label>
+                  <Input
                     type="text"
                     value={draft.name}
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                     placeholder="如：美国 -p"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
                   />
-                </label>
-                <label className="sm:col-span-3 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">国家 / 地区码</span>
-                  <input
+                </div>
+                <div className="sm:col-span-3 space-y-1.5">
+                  <Label className="text-muted-foreground">国家 / 地区码</Label>
+                  <Input
                     type="text"
                     value={draft.region}
                     onChange={(e) => setDraft({ ...draft, region: e.target.value })}
                     placeholder="US / JP / HK / SG"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
                   />
-                </label>
-                <label className="sm:col-span-3 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">SSH 端口（手动登记）</span>
+                </div>
+                <div className="sm:col-span-3 space-y-1.5">
+                  <Label className="text-muted-foreground">SSH 端口（手动登记）</Label>
                   <NumberInput
                     min={1}
                     max={65535}
                     value={draft.ssh_port}
                     onChange={(v) => setDraft({ ...draft, ssh_port: v })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono tabular-nums text-[var(--foreground)]"
+                    className={`${NUMBER_INPUT_CLASS} font-mono tabular-nums`}
                   />
-                </label>
-                <label className="sm:col-span-3 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">出站 IP 栈策略</span>
-                  <select
+                </div>
+                <div className="sm:col-span-3 space-y-1.5">
+                  <Label className="text-muted-foreground">出站 IP 栈策略</Label>
+                  <AppSelect
                     value={draft.dial_stack}
-                    onChange={(e) =>
-                      setDraft({ ...draft, dial_stack: e.target.value as ServerItem['dial_stack'] })
+                    onValueChange={(v) =>
+                      setDraft({ ...draft, dial_stack: v as ServerItem['dial_stack'] })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value="dual">dual（双栈默认）</option>
-                    <option value="ipv4">ipv4（仅 IPv4）</option>
-                    <option value="ipv6">ipv6（仅 IPv6）</option>
-                    <option value="prefer_ipv4">prefer_ipv4</option>
-                    <option value="prefer_ipv6">prefer_ipv6</option>
-                  </select>
-                </label>
+                    options={DIAL_STACK_OPTIONS}
+                    ariaLabel="出站 IP 栈策略"
+                  />
+                </div>
               </div>
-              <div className="text-[11px] text-[var(--muted-foreground)]">
+              <div className="text-[11px] text-muted-foreground">
                 保存后自动同步至「防火墙管理 → SSH 开放规则」；新添加并部署探针的服务器默认
                 <strong>关闭</strong> SSH 白名单收紧，防失联。
               </div>
             </div>
 
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
               <div className="font-semibold">标签与公开脱敏备注</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">标签（分号分隔）</span>
-                  <input
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">标签（分号分隔）</Label>
+                  <Input
                     type="text"
                     value={draft.tags}
                     onChange={(e) => setDraft({ ...draft, tags: e.target.value })}
                     placeholder="CN2;中转"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">公开备注（展示于 CF 探针墙）</span>
-                  <input
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">公开备注（展示于 CF 探针墙）</Label>
+                  <Input
                     type="text"
                     value={draft.public_remark}
                     onChange={(e) => setDraft({ ...draft, public_remark: e.target.value })}
                     placeholder="如：CN2 GIA 三网优化"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
                   />
-                </label>
-                <label className="sm:col-span-2 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">
+                </div>
+                <div className="sm:col-span-2 space-y-1.5">
+                  <Label className="text-muted-foreground">
                     私密备注（仅主控后台可见，绝不推送到 CF）
-                  </span>
-                  <input
+                  </Label>
+                  <Input
                     type="text"
                     value={draft.private_remark}
                     onChange={(e) => setDraft({ ...draft, private_remark: e.target.value })}
                     placeholder="如：机房账号或工单备注"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
                   />
-                </label>
+                </div>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-[var(--card-border)]">
+              <div className="flex items-center justify-between pt-2 border-t border-border">
                 <div>
                   <div className="font-medium">在公开探针墙隐藏该服务器</div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                  <div className="text-[11px] text-muted-foreground">
                     开启后不写入 CF KV 公开探针快照，仅主控后台可见
                   </div>
                 </div>
@@ -732,51 +796,46 @@ export function ServersPage() {
 
         {editTab === 'traffic' && (
           <div className="space-y-3.5">
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
               <div className="font-semibold">标称带宽与月度流量配额</div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">标称带宽</span>
-                  <input
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">标称带宽</Label>
+                  <Input
                     type="text"
                     value={draft.bandwidth_text}
                     onChange={(e) => setDraft({ ...draft, bandwidth_text: e.target.value })}
                     placeholder="如 1 Gbps 或 500 Mbps"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    className="font-mono"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">月流量上限（GiB，0=不限）</span>
-                  <input
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">月流量上限（GiB，0=不限）</Label>
+                  <Input
                     type="number"
                     min={0}
                     value={draft.traffic_limit_gb}
                     onChange={(e) => setDraft({ ...draft, traffic_limit_gb: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                    className="tabular-nums"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">流量计费口径</span>
-                  <select
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">流量计费口径</Label>
+                  <AppSelect
                     value={draft.traffic_limit_type}
-                    onChange={(e) =>
+                    onValueChange={(v) =>
                       setDraft({
                         ...draft,
-                        traffic_limit_type: e.target.value as ServerItem['traffic_limit_type'],
+                        traffic_limit_type: v as ServerItem['traffic_limit_type'],
                       })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value="sum">双向合计 (上行 + 下行)</option>
-                    <option value="max">单向取大 (Max)</option>
-                    <option value="up">仅计上行 (Up)</option>
-                    <option value="down">仅计下行 (Down)</option>
-                    <option value="min">单向取小 (Min)</option>
-                  </select>
-                </label>
+                    options={TRAFFIC_LIMIT_TYPE_OPTIONS}
+                    ariaLabel="流量计费口径"
+                  />
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="text-[var(--muted-foreground)]">快捷流量：</span>
+                <span className="text-muted-foreground">快捷流量：</span>
                 {(
                   [
                     ['0', '不限'],
@@ -786,95 +845,91 @@ export function ServersPage() {
                     ['5120', '5 TiB'],
                   ] as const
                 ).map(([val, lbl]) => (
-                  <button
+                  <Button
                     key={val}
-                    type="button"
+                    variant="outline"
+                    size="xs"
                     onClick={() => setDraft({ ...draft, traffic_limit_gb: val })}
-                    className="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
                   >
                     {lbl}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
 
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
               <div className="font-semibold">流量重置时间与非破坏性校准</div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">每月重置日（1~31，0=不重置）</span>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">每月重置日（1~31，0=不重置）</Label>
                   <NumberInput
                     min={0}
                     max={31}
                     value={draft.traffic_reset_day}
                     onChange={(v) => setDraft({ ...draft, traffic_reset_day: v })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                    className={`${NUMBER_INPUT_CLASS} tabular-nums`}
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">重置时刻</span>
-                  <input
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">重置时刻</Label>
+                  <Input
                     type="time"
                     value={draft.traffic_reset_time}
                     onChange={(e) => setDraft({ ...draft, traffic_reset_time: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    className="font-mono"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">重置时区</span>
-                  <select
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">重置时区</Label>
+                  <AppSelect
                     value={draft.traffic_reset_tz}
-                    onChange={(e) => setDraft({ ...draft, traffic_reset_tz: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
-                    <option value="UTC">UTC (格林威治)</option>
-                    <option value="America/Los_Angeles">America/Los_Angeles</option>
-                  </select>
-                </label>
+                    onValueChange={(v) => setDraft({ ...draft, traffic_reset_tz: v })}
+                    options={trafficResetTzOptions}
+                    ariaLabel="重置时区"
+                  />
+                </div>
               </div>
 
               {draft.uuid && (
-                <div className="pt-2.5 border-t border-[var(--card-border)] space-y-2.5">
+                <div className="pt-2.5 border-t border-border space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="font-medium">流量校准（GiB · 按服务商后台填）</div>
-                    <button
-                      type="button"
+                    <Button
+                      variant="link"
+                      size="xs"
                       disabled={resetCalibMutation.isPending}
                       onClick={() => void handleResetCalibration()}
-                      className="text-[11px] text-[var(--primary)] hover:underline disabled:opacity-50"
+                      className="h-auto p-0 text-[11px]"
                     >
                       恢复原始计量
-                    </button>
+                    </Button>
                   </div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                  <div className="text-[11px] text-muted-foreground">
                     流量校准采用非破坏性差额记录（正差额计入今日，负差额逐日倒扣并保证净值 ≥ 0），不篡改原始采集指标。
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
+                    <Input
                       type="number"
                       min={0}
                       step="0.1"
                       value={calibGb}
                       onChange={(e) => setCalibGb(e.target.value)}
                       placeholder="目标当前周期流量 (GiB)"
-                      className="px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono"
+                      className="font-mono"
                     />
-                    <input
+                    <Input
                       type="text"
                       value={calibNote}
                       onChange={(e) => setCalibNote(e.target.value)}
                       placeholder="校准备注（如对齐厂商面板）"
-                      className="px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)]"
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="outline"
                       disabled={!calibGb || calibrateMutation.isPending}
                       onClick={() => void handleCalibrate()}
-                      className="px-3 py-2 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium hover:bg-[var(--primary-soft)] disabled:opacity-50"
                     >
                       提交校准
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -884,91 +939,63 @@ export function ServersPage() {
 
         {editTab === 'billing' && (
           <div className="space-y-3.5">
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
               <div className="font-semibold">账单周期与到期时间（自动同步成本中心）</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">到期时间（留空为永久）</span>
-                  <input
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">到期时间（留空为永久）</Label>
+                  <Input
                     type="date"
                     value={draft.billing_expired_at}
                     onChange={(e) => setDraft({ ...draft, billing_expired_at: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">账单周期</span>
-                  <select
-                    value={draft.billing_cycle_days}
-                    onChange={(e) =>
-                      setDraft({ ...draft, billing_cycle_days: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value={30}>月付 (Monthly · 30 天)</option>
-                    <option value={90}>季付 (Quarterly · 90 天)</option>
-                    <option value={180}>半年付 (Semi-Annual · 180 天)</option>
-                    <option value={365}>年付 (Annual · 365 天)</option>
-                    <option value={730}>两年付 (730 天)</option>
-                    <option value={1095}>三年付 (1095 天)</option>
-                    <option value={0}>一次性 / 永久</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">周期续费金额</span>
-                  <input
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">账单周期</Label>
+                  <AppSelect
+                    value={String(draft.billing_cycle_days)}
+                    onValueChange={(v) => setDraft({ ...draft, billing_cycle_days: Number(v) })}
+                    options={billingCycleOptions}
+                    ariaLabel="账单周期"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">周期续费金额</Label>
+                  <Input
                     type="number"
                     min={0}
                     step="0.01"
                     value={draft.billing_price}
                     onChange={(e) => setDraft({ ...draft, billing_price: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                    className="tabular-nums"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">结算币种</span>
-                  <select
-                    value={draft.billing_currency}
-                    onChange={(e) => setDraft({ ...draft, billing_currency: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value="USD">USD ($)</option>
-                    <option value="CNY">CNY (¥)</option>
-                    <option value="EUR">EUR (€)</option>
-                    <option value="GBP">GBP (£)</option>
-                    <option value="HKD">HKD</option>
-                    <option value="CAD">CAD</option>
-                  </select>
-                </label>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">结算币种</Label>
+                  <AppSelect
+                    value={draft.billing_currency.toUpperCase()}
+                    onValueChange={(v) => setDraft({ ...draft, billing_currency: v })}
+                    options={billingCurrencyOptions}
+                    ariaLabel="结算币种"
+                  />
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="text-[var(--muted-foreground)]">快捷顺延到期：</span>
-                <button
-                  type="button"
-                  onClick={() => extendDraftExpire(1)}
-                  className="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
-                >
+                <span className="text-muted-foreground">快捷顺延到期：</span>
+                <Button variant="outline" size="xs" onClick={() => extendDraftExpire(1)}>
                   +1 个月
-                </button>
-                <button
-                  type="button"
-                  onClick={() => extendDraftExpire(3)}
-                  className="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
-                >
+                </Button>
+                <Button variant="outline" size="xs" onClick={() => extendDraftExpire(3)}>
                   +1 季度
-                </button>
-                <button
-                  type="button"
-                  onClick={() => extendDraftExpire(12)}
-                  className="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
-                >
+                </Button>
+                <Button variant="outline" size="xs" onClick={() => extendDraftExpire(12)}>
                   +1 年
-                </button>
+                </Button>
               </div>
-              <div className="flex items-center justify-between pt-2.5 border-t border-[var(--card-border)]">
+              <div className="flex items-center justify-between pt-2.5 border-t border-border">
                 <div>
                   <div className="font-medium">自动续费标记（Auto Renewal）</div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                  <div className="text-[11px] text-muted-foreground">
                     仅对当前在线且周期大于 0 的服务器在到期后自动推进并记入成本中心流水
                   </div>
                 </div>
@@ -996,38 +1023,39 @@ export function ServersPage() {
         }}
         footer={
           <>
-            <button
-              type="button"
+            <Button
+              variant="outline"
               disabled={rotateMutation.isPending}
               onClick={() => void handleRotateToken()}
-              className="px-3.5 py-2 rounded-lg border border-[var(--warning)] text-[var(--warning)] font-medium"
+              className="border-[var(--warning)] text-[var(--warning)] hover:bg-[var(--warning)]/10 hover:text-[var(--warning)]"
             >
-              {rotateMutation.isPending ? '轮换中...' : '🔄 轮换 Token (24h 宽限)'}
-            </button>
-            <button
-              type="button"
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${rotateMutation.isPending ? 'animate-spin' : ''}`}
+              />
+              <span>{rotateMutation.isPending ? '轮换中...' : '轮换 Token (24h 宽限)'}</span>
+            </Button>
+            <Button
               onClick={() => {
                 setInstallUuid(null);
                 setInstallRawToken(null);
                 setInstallGraceUntil(null);
               }}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
             >
               完成
-            </button>
+            </Button>
           </>
         }
       >
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
               <button
                 type="button"
                 onClick={() => setInstallPlatform('linux')}
-                className={`px-3 py-1.5 rounded-lg border ${
+                className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
                   installPlatform === 'linux'
-                    ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
-                    : 'border-[var(--border)]'
+                    ? 'bg-card text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
                 Linux (systemd)
@@ -1035,10 +1063,10 @@ export function ServersPage() {
               <button
                 type="button"
                 onClick={() => setInstallPlatform('docker')}
-                className={`px-3 py-1.5 rounded-lg border ${
+                className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
                   installPlatform === 'docker'
-                    ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium'
-                    : 'border-[var(--border)]'
+                    ? 'bg-card text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
                 Docker
@@ -1058,11 +1086,12 @@ export function ServersPage() {
             )}
           </div>
 
-          <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-2">
-            <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+          <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
               <span>当前 Token: {installQuery.data?.token_masked ?? '••••••••'}</span>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
                 disabled={
                   !(installPlatform === 'linux'
                     ? installQuery.data?.linux_cmd
@@ -1086,15 +1115,24 @@ export function ServersPage() {
                     });
                   }
                 }}
-                className="text-[var(--primary)] font-medium hover:underline disabled:opacity-40"
               >
-                {installCopied ? '已复制 ✓' : '复制命令'}
-              </button>
+                {installCopied ? (
+                  <>
+                    <Check className="h-3 w-3 text-[var(--success)]" />
+                    <span>已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>复制命令</span>
+                  </>
+                )}
+              </Button>
             </div>
             {installCopyErr && (
               <div className="text-[11px] text-[var(--error)]">{installCopyErr}</div>
             )}
-            <pre className="p-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all text-[var(--code-foreground)]">
+            <pre className="p-3 rounded-lg bg-card border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all text-[var(--code-foreground)]">
               {installQuery.isLoading
                 ? '正在生成一键安装命令...'
                 : installQuery.error

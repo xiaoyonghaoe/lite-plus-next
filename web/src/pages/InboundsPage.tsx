@@ -1,5 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  Check,
+  Copy,
+  Dices,
+  GripVertical,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Shuffle,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
   useCerts,
   useCheckInboundMutation,
   useCreateVirtualInboundMutation,
@@ -25,12 +41,24 @@ import type {
   RealityScanTargetResult,
   VirtualInboundItem,
 } from '../api/types';
-import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
-import { Modal } from '../components/ui/Modal';
-import { NumberInput } from '../components/ui/NumberInput';
-import { Pill } from '../components/ui/Pill';
-import { Switch } from '../components/ui/Switch';
-import { copyText, formatDateTime } from '../lib/format';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/card';
+import { EmptyState, FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
+import { Input, Textarea } from '@/components/ui/input';
+import { Modal } from '@/components/ui/Modal';
+import { NumberInput } from '@/components/ui/NumberInput';
+import { Pill } from '@/components/ui/Pill';
+import { AppSelect } from '@/components/ui/select';
+import { Switch } from '@/components/ui/Switch';
+import { copyText, formatDateTime, randomPort } from '../lib/format';
 import {
   ALL_PROTOCOLS,
   evaluateInboundCapabilities,
@@ -55,7 +83,9 @@ import {
   type SsNetwork,
   type TuicCongestionControl,
 } from '../lib/inboundRules';
-import { randomPort } from '../lib/format';
+
+const NUMBER_INPUT_CLASS =
+  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 tabular-nums';
 
 type ModalTab = 'basic' | 'transport' | 'security' | 'sniff' | 'advanced';
 
@@ -1162,50 +1192,45 @@ export function InboundsPage() {
     <section className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold">入站管理 · 虚拟入站 · 防火墙联动</h2>
-          <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+          <h2 className="text-sm font-semibold tracking-tight">入站管理 · 虚拟入站 · 防火墙联动</h2>
+          <p className="text-xs text-muted-foreground mt-0.5">
             双内核（sing-box + Xray）· 同节点端口防撞车 · 按住行首手柄拖拽排序
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索入站 / 虚拟入站 / 地址..."
-            className="w-48 px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-          />
-          <select
+          <div className="relative w-52">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索入站 / 虚拟入站 / 地址..."
+              className="bg-card pl-8"
+            />
+          </div>
+          <AppSelect
             value={nodeFilter}
-            onChange={(e) => setNodeFilter(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-          >
-            <option value="all">全部节点</option>
-            {servers.map((s) => (
-              <option key={s.uuid} value={s.uuid}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-          <select
+            onValueChange={setNodeFilter}
+            ariaLabel="按节点筛选入站"
+            className="w-36"
+            options={[
+              { value: 'all', label: '全部节点' },
+              ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+            ]}
+          />
+          <AppSelect
             value={protoFilter}
-            onChange={(e) => setProtoFilter(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-          >
-            <option value="all">全部协议</option>
-            {ALL_PROTOCOLS.map((p) => (
-              <option key={p} value={p}>
-                {PROTO_DISPLAY[p]}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={openNew}
-            className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-          >
-            + 新建入站
-          </button>
+            onValueChange={setProtoFilter}
+            ariaLabel="按协议筛选入站"
+            className="w-32"
+            options={[
+              { value: 'all', label: '全部协议' },
+              ...ALL_PROTOCOLS.map((p) => ({ value: p, label: PROTO_DISPLAY[p] })),
+            ]}
+          />
+          <Button onClick={openNew}>
+            <Plus className="h-3.5 w-3.5" />
+            新建入站
+          </Button>
         </div>
       </div>
 
@@ -1220,31 +1245,31 @@ export function InboundsPage() {
 
       {/* Compact Inbound KPI Bar (1:1 Prototype) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">物理入站 / 启用</div>
-          <div className="mt-1 text-xl font-bold tabular-nums">
+        <Card className="p-3.5">
+          <div className="text-muted-foreground">物理入站 / 启用</div>
+          <div className="mt-1 text-xl font-bold tabular-nums tracking-tight">
             {inbounds.length}{' '}
             <span className="text-xs font-normal text-[var(--success)]">/ {enabledCount} 启用</span>
           </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">虚拟入站总数</div>
-          <div className="mt-1 text-xl font-bold tabular-nums text-[var(--primary)]">
+        </Card>
+        <Card className="p-3.5">
+          <div className="text-muted-foreground">虚拟入站总数</div>
+          <div className="mt-1 text-xl font-bold tabular-nums tracking-tight text-foreground">
             {totalVirtual}
           </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">防火墙联动规则</div>
+        </Card>
+        <Card className="p-3.5">
+          <div className="text-muted-foreground">防火墙联动规则</div>
           <div className="mt-1 text-sm font-semibold text-[var(--success)] tabular-nums">
             {fwLinked}/{inbounds.length} 已同步 nftables ✓
           </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">内核分布</div>
+        </Card>
+        <Card className="p-3.5">
+          <div className="text-muted-foreground">内核分布</div>
           <div className="mt-1 text-sm font-semibold tabular-nums">
             sing-box {sbCount} · Xray {xrayCount}
           </div>
-        </div>
+        </Card>
       </div>
 
       {inboundsQuery.isLoading ? (
@@ -1254,327 +1279,284 @@ export function InboundsPage() {
           title="没有匹配的入站配置"
           description="支持 9 种代理协议、双内核自动裁剪与不可变虚拟入站 ID"
           action={
-            <button
-              type="button"
-              onClick={openNew}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              + 新建入站
-            </button>
+            <Button onClick={openNew}>
+              <Plus className="h-3.5 w-3.5" />
+              新建入站
+            </Button>
           }
         />
       ) : (
-        <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse min-w-[960px]">
-              <thead>
-                <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th className="py-3 px-2 font-medium w-12 text-center" title="按住手柄拖拽排序">
-                    排序
-                  </th>
-                  <th className="py-3 px-3 font-medium w-36">入站名称</th>
-                  <th className="py-3 px-3 font-medium">节点</th>
-                  <th className="py-3 px-3 font-medium">协议</th>
-                  <th className="py-3 px-3 font-medium">绑定</th>
-                  <th className="py-3 px-4 font-medium">防火墙 &amp; 并发限流</th>
-                  <th className="py-3 px-4 font-medium">安全模式 / 回落</th>
-                  <th className="py-3 px-4 font-medium">执行状态</th>
-                  <th className="py-3 px-3 font-medium w-16 text-center">启用</th>
-                  <th className="py-3 px-4 font-medium text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--card-border)]">
-                {filtered.map((inb) => {
-                  const secVariant =
-                    inb.security === 'reality'
-                      ? 'primary'
-                      : inb.security === 'tls'
-                        ? 'success'
-                        : 'muted';
-                  const secLabel =
-                    inb.security === 'reality'
-                      ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : ''}`
-                      : inb.security === 'tls'
-                        ? inb.settings.fallback ||
-                          inb.settings.masquerade ||
-                          inb.settings.fallback_enabled
-                          ? 'TLS · 明文回落 :8080'
-                          : 'TLS'
-                        : 'NONE';
-                  const supportsTcpLimit =
-                    inb.protocol !== 'hysteria2' &&
-                    inb.protocol !== 'tuic' &&
-                    !(inb.protocol === 'shadowsocks' && inb.settings.ss_network === 'udp');
-                  const syncStatus = inb.sync_status ?? 'pending';
-                  const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' =
-                    syncStatus === 'synced'
+        <Card className="overflow-hidden">
+          <Table className="min-w-[960px]">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="px-2 w-12 text-center" title="按住手柄拖拽排序">
+                  排序
+                </TableHead>
+                <TableHead className="px-3 w-36">入站名称</TableHead>
+                <TableHead className="px-3">节点</TableHead>
+                <TableHead className="px-3">协议</TableHead>
+                <TableHead className="px-3">绑定</TableHead>
+                <TableHead className="px-4">防火墙 &amp; 并发限流</TableHead>
+                <TableHead className="px-4">安全模式 / 回落</TableHead>
+                <TableHead className="px-4">执行状态</TableHead>
+                <TableHead className="px-3 w-16 text-center">启用</TableHead>
+                <TableHead className="px-4 text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.map((inb) => {
+                const secVariant =
+                  inb.security === 'reality'
+                    ? 'primary'
+                    : inb.security === 'tls'
                       ? 'success'
-                      : syncStatus === 'syncing'
-                        ? 'primary'
-                        : syncStatus === 'failed'
-                          ? 'error'
-                          : syncStatus === 'offline'
-                            ? 'muted'
-                            : 'warning';
-                  const syncLabel =
-                    syncStatus === 'synced'
-                      ? '已生效'
-                      : syncStatus === 'syncing'
-                        ? '执行中'
-                        : syncStatus === 'failed'
-                          ? '执行失败'
-                          : syncStatus === 'offline'
-                            ? '节点离线'
-                            : '待同步';
-                  const bindAddr = `${inb.listen || '0.0.0.0'}:${inb.port}`;
-                  const isDragging = dragInboundId === inb.id;
-                  const isDragOver = dragOverId === inb.id && dragInboundId !== inb.id;
+                      : 'muted';
+                const secLabel =
+                  inb.security === 'reality'
+                    ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : ''}`
+                    : inb.security === 'tls'
+                      ? inb.settings.fallback ||
+                        inb.settings.masquerade ||
+                        inb.settings.fallback_enabled
+                        ? 'TLS · 明文回落 :8080'
+                        : 'TLS'
+                      : 'NONE';
+                const supportsTcpLimit =
+                  inb.protocol !== 'hysteria2' &&
+                  inb.protocol !== 'tuic' &&
+                  !(inb.protocol === 'shadowsocks' && inb.settings.ss_network === 'udp');
+                const syncStatus = inb.sync_status ?? 'pending';
+                const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' =
+                  syncStatus === 'synced'
+                    ? 'success'
+                    : syncStatus === 'syncing'
+                      ? 'primary'
+                      : syncStatus === 'failed'
+                        ? 'error'
+                        : syncStatus === 'offline'
+                          ? 'muted'
+                          : 'warning';
+                const syncLabel =
+                  syncStatus === 'synced'
+                    ? '已生效'
+                    : syncStatus === 'syncing'
+                      ? '执行中'
+                      : syncStatus === 'failed'
+                        ? '执行失败'
+                        : syncStatus === 'offline'
+                          ? '节点离线'
+                          : '待同步';
+                const bindAddr = `${inb.listen || '0.0.0.0'}:${inb.port}`;
+                const isDragging = dragInboundId === inb.id;
+                const isDragOver = dragOverId === inb.id && dragInboundId !== inb.id;
 
-                  return (
-                    <tr
-                      key={inb.id}
-                      draggable={!reorderMutation.isPending}
-                      onDragStart={(e) => {
-                        setDragInboundId(inb.id);
-                        e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', inb.id);
-                      }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        if (dragOverId !== inb.id) setDragOverId(inb.id);
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverId === inb.id) setDragOverId(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const srcId = dragInboundId || e.dataTransfer.getData('text/plain');
-                        handleDropReorder(srcId, inb.id);
-                      }}
-                      onDragEnd={() => {
-                        setDragInboundId(null);
-                        setDragOverId(null);
-                      }}
-                      className={`group hover:bg-[var(--content)] transition ${
-                        inb.enabled ? '' : 'opacity-60'
-                      } ${isDragging ? 'opacity-40' : ''} ${
-                        isDragOver ? 'ring-2 ring-inset ring-[var(--primary)] bg-[var(--primary-soft)]' : ''
-                      }`}
-                    >
-                      <td className="py-2.5 px-2 text-center whitespace-nowrap">
-                        <span
-                          className="inline-flex items-center justify-center cursor-grab active:cursor-grabbing p-1 rounded text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition"
-                          title="按住拖拽排序"
-                        >
-                          <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
-                            <circle cx="5.5" cy="3.5" r="1.2" />
-                            <circle cx="10.5" cy="3.5" r="1.2" />
-                            <circle cx="5.5" cy="8" r="1.2" />
-                            <circle cx="10.5" cy="8" r="1.2" />
-                            <circle cx="5.5" cy="12.5" r="1.2" />
-                            <circle cx="10.5" cy="12.5" r="1.2" />
-                          </svg>
+                return (
+                  <TableRow
+                    key={inb.id}
+                    draggable={!reorderMutation.isPending}
+                    onDragStart={(e) => {
+                      setDragInboundId(inb.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', inb.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverId !== inb.id) setDragOverId(inb.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverId === inb.id) setDragOverId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const srcId = dragInboundId || e.dataTransfer.getData('text/plain');
+                      handleDropReorder(srcId, inb.id);
+                    }}
+                    onDragEnd={() => {
+                      setDragInboundId(null);
+                      setDragOverId(null);
+                    }}
+                    className={`group ${inb.enabled ? '' : 'opacity-60'} ${
+                      isDragging ? 'opacity-40' : ''
+                    } ${isDragOver ? 'ring-2 ring-inset ring-ring bg-accent/60' : ''}`}
+                  >
+                    <TableCell className="py-2.5 px-2 text-center whitespace-nowrap">
+                      <span
+                        className="inline-flex items-center justify-center cursor-grab active:cursor-grabbing p-1 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition"
+                        title="按住拖拽排序"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-3 px-3 max-w-[144px]">
+                      <div className="font-medium truncate" title={inb.name}>
+                        {inb.name}
+                      </div>
+                    </TableCell>
+                    <TableCell className="py-3 px-3 whitespace-nowrap font-medium">
+                      {inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid}
+                    </TableCell>
+                    <TableCell className="py-3 px-3 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted/60 border border-border font-mono text-[11px]">
+                        <span className="font-medium text-foreground">
+                          {PROTO_DISPLAY[inb.protocol]}
                         </span>
-                      </td>
-                      <td className="py-3 px-3 max-w-[144px]">
-                        <div className="font-medium truncate" title={inb.name}>
-                          {inb.name}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap font-medium">
-                        {inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--content)] border border-[var(--border)] font-mono text-[11px]">
-                          <span className="font-medium text-[var(--foreground)]">
-                            {PROTO_DISPLAY[inb.protocol]}
-                          </span>
-                          <span className="text-[var(--muted-foreground)]">/</span>
-                          <span className="text-[var(--muted-foreground)]">{inb.core}</span>
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap font-mono tabular-nums text-[var(--muted-foreground)]">
-                        {bindAddr}
-                      </td>
-                      <td className="py-3 px-4">
-                        {!inb.firewall_allow ? (
-                          <Pill variant="muted">
-                            未联动防火墙
-                            {supportsTcpLimit && inb.max_conns_per_ip > 0
+                        <span className="text-muted-foreground">/</span>
+                        <span className="text-muted-foreground">{inb.core}</span>
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-3 px-3 whitespace-nowrap font-mono tabular-nums text-muted-foreground">
+                      {bindAddr}
+                    </TableCell>
+                    <TableCell className="py-3 px-4">
+                      {!inb.firewall_allow ? (
+                        <Pill variant="muted">
+                          未联动防火墙
+                          {supportsTcpLimit && inb.max_conns_per_ip > 0
+                            ? ` · TCP限${inb.max_conns_per_ip}`
+                            : ''}
+                        </Pill>
+                      ) : inb.firewall_allow_nodes.length > 0 ? (
+                        <Pill variant="warning">
+                          仅放行{inb.firewall_allow_nodes.length}中转
+                          {supportsTcpLimit
+                            ? inb.max_conns_per_ip > 0
                               ? ` · TCP限${inb.max_conns_per_ip}`
-                              : ''}
-                          </Pill>
-                        ) : inb.firewall_allow_nodes.length > 0 ? (
-                          <Pill variant="warning">
-                            仅放行{inb.firewall_allow_nodes.length}中转
-                            {supportsTcpLimit
-                              ? inb.max_conns_per_ip > 0
-                                ? ` · TCP限${inb.max_conns_per_ip}`
-                                : ' · 不限流(0)'
-                              : ''}
-                          </Pill>
-                        ) : (
-                          <Pill variant="success">
-                            全公网放行
-                            {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
-                          </Pill>
-                        )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <Pill variant={secVariant}>{secLabel}</Pill>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            title={
-                              inb.sync_detail
-                                ? `${inb.sync_detail}${inb.synced_at ? ` · ${formatDateTime(inb.synced_at)}` : ''}`
-                                : syncLabel
-                            }
-                          >
-                            <Pill variant={syncVariant}>{syncLabel}</Pill>
-                          </span>
-                          {(syncStatus === 'failed' || syncStatus === 'pending') && (
-                            <button
-                              type="button"
-                              disabled={resyncMutation.isPending}
-                              onClick={() => void handleResync(inb)}
-                              className="px-1.5 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[10px] text-[var(--primary)] whitespace-nowrap disabled:opacity-50"
-                            >
-                              重试
-                            </button>
-                          )}
-                        </div>
-                        {syncStatus === 'failed' && inb.sync_detail && (
-                          <div
-                            className="text-[10px] text-[var(--error)] mt-0.5 max-w-[160px] truncate"
-                            title={inb.sync_detail}
-                          >
-                            {inb.sync_detail}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-center">
-                        <Switch
-                          checked={inb.enabled}
-                          onChange={(next) =>
-                            toggleMutation.mutate(
-                              { id: inb.id, enabled: next },
-                              {
-                                onSuccess: (res) => {
-                                  if (res.sync_status === 'synced') {
-                                    setNotice(`入站「${inb.name}」已${next ? '启用' : '停用'}并在节点生效 ✓`);
-                                  } else if (res.sync_status === 'failed') {
-                                    setErrorState(new Error(`入站「${inb.name}」节点执行失败：${res.sync_detail || ''}`));
-                                  }
-                                },
-                                onError: (err) => setErrorState(err),
-                              },
-                            )
+                              : ' · 不限流(0)'
+                            : ''}
+                        </Pill>
+                      ) : (
+                        <Pill variant="success">
+                          全公网放行
+                          {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
+                        </Pill>
+                      )}
+                    </TableCell>
+                    <TableCell className="py-3 px-4">
+                      <Pill variant={secVariant}>{secLabel}</Pill>
+                    </TableCell>
+                    <TableCell className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          title={
+                            inb.sync_detail
+                              ? `${inb.sync_detail}${inb.synced_at ? ` · ${formatDateTime(inb.synced_at)}` : ''}`
+                              : syncLabel
                           }
-                          ariaLabel={`切换入站 ${inb.name}`}
-                        />
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => void handleSelfCheck(inb)}
-                            title="连通性自检"
-                            aria-label={`自检 ${inb.name}`}
-                            className="p-1.5 rounded-md text-[var(--muted-foreground)] hover:text-[var(--primary)] hover:bg-[var(--card)] transition"
+                        >
+                          <Pill variant={syncVariant}>{syncLabel}</Pill>
+                        </span>
+                        {(syncStatus === 'failed' || syncStatus === 'pending') && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={resyncMutation.isPending}
+                            onClick={() => void handleResync(inb)}
+                            className="h-5 px-1.5 text-[10px]"
                           >
-                            <svg
-                              className="w-4 h-4"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-                            </svg>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(inb)}
-                            title="编辑"
-                            aria-label={`编辑 ${inb.name}`}
-                            className="p-1.5 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)] transition"
-                          >
-                            <svg
-                              className="w-4 h-4"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                              <path d="m15 5 4 4" />
-                            </svg>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
-                                )
-                              ) {
-                                deleteMutation.mutate(inb.id, {
-                                  onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
-                                  onError: (err) => setErrorState(err),
-                                });
-                              }
-                            }}
-                            title="删除"
-                            aria-label={`删除 ${inb.name}`}
-                            className="p-1.5 rounded-md text-[var(--error)] hover:bg-red-500/10 transition"
-                          >
-                            <svg
-                              className="w-4 h-4"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <path d="M3 6h18" />
-                              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-                              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-                            </svg>
-                          </button>
+                            <RefreshCw className="h-2.5 w-2.5" />
+                            重试
+                          </Button>
+                        )}
+                      </div>
+                      {syncStatus === 'failed' && inb.sync_detail && (
+                        <div
+                          className="text-[10px] text-[var(--error)] mt-0.5 max-w-[160px] truncate"
+                          title={inb.sync_detail}
+                        >
+                          {inb.sync_detail}
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="py-3 px-3 text-center">
+                      <Switch
+                        checked={inb.enabled}
+                        onChange={(next) =>
+                          toggleMutation.mutate(
+                            { id: inb.id, enabled: next },
+                            {
+                              onSuccess: (res) => {
+                                if (res.sync_status === 'synced') {
+                                  setNotice(`入站「${inb.name}」已${next ? '启用' : '停用'}并在节点生效 ✓`);
+                                } else if (res.sync_status === 'failed') {
+                                  setErrorState(new Error(`入站「${inb.name}」节点执行失败：${res.sync_detail || ''}`));
+                                }
+                              },
+                              onError: (err) => setErrorState(err),
+                            },
+                          )
+                        }
+                        ariaLabel={`切换入站 ${inb.name}`}
+                      />
+                    </TableCell>
+                    <TableCell className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => void handleSelfCheck(inb)}
+                          title="连通性自检"
+                          aria-label={`自检 ${inb.name}`}
+                        >
+                          <Activity className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => openEdit(inb)}
+                          title="编辑"
+                          aria-label={`编辑 ${inb.name}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
+                              )
+                            ) {
+                              deleteMutation.mutate(inb.id, {
+                                onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
+                                onError: (err) => setErrorState(err),
+                              });
+                            }
+                          }}
+                          title="删除"
+                          aria-label={`删除 ${inb.name}`}
+                          className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Card>
       )}
 
       {/* Bottom 3-Item Guardrail Strip (1:1 Prototype L606-610) */}
-      <div className="px-4 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+      <Card className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <span>
-          🛡️ <strong>权密分离</strong>：虚拟入站使用固定内部编号（
+          🛡️ <strong className="text-foreground">权密分离</strong>：虚拟入站使用固定内部编号（
           <code className="font-mono">#1/#2…</code>），改名不断网、不丢授权与路由
         </span>
         <span>
-          🔥 <strong>落地防误伤</strong>：白名单中转自动追加{' '}
+          🔥 <strong className="text-foreground">落地防误伤</strong>：白名单中转自动追加{' '}
           <code className="font-mono">[deny-others]</code> 并将 TCP 限流置 0
         </span>
         <span>
-          🎭 <strong>双回环自动匹配</strong>：REALITY → <code className="font-mono">:8443</code>
-          ；TLS 明文回落 → <code className="font-mono">:8080</code>
+          🎭 <strong className="text-foreground">双回环自动匹配</strong>：REALITY →{' '}
+          <code className="font-mono">:8443</code>；TLS 明文回落 →{' '}
+          <code className="font-mono">:8080</code>
         </span>
-      </div>
+      </Card>
 
       {/* Fixed-Height 5-Tab Inbound Editor Modal (.modal-lg) */}
       <Modal
@@ -1586,7 +1568,7 @@ export function InboundsPage() {
           if (!realityProbeModalOpen) setModalOpen(false);
         }}
         tabs={
-          <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs -mb-px">
+          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60 overflow-x-auto whitespace-nowrap text-xs">
             {visibleTabs.map((t) => {
               const active = activeTab === t.key;
               return (
@@ -1594,10 +1576,10 @@ export function InboundsPage() {
                   key={t.key}
                   type="button"
                   onClick={() => setActiveTab(t.key)}
-                  className={`px-3.5 py-2 border-b-2 transition whitespace-nowrap ${
+                  className={`rounded-md px-3 py-1.5 font-medium transition-all whitespace-nowrap ${
                     active
-                      ? 'border-[var(--primary)] text-[var(--primary)] font-semibold'
-                      : 'border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                      ? 'bg-card text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {t.label}
@@ -1606,39 +1588,28 @@ export function InboundsPage() {
             })}
           </div>
         }
+        footerLeft={
+          <span
+            className={`text-[11px] truncate ${
+              modalError || portConflict ? 'text-[var(--error)] font-medium' : 'text-muted-foreground'
+            }`}
+          >
+            {portConflict
+              ? '⚠️ 存在端口冲突，请修改监听端口'
+              : modalError
+                ? `⚠️ ${modalError instanceof Error ? modalError.message : '保存失败，请查看上方错误提示'}`
+                : '保存后将同步等待节点执行并回传生效状态，同时联动更新 nftables'}
+          </span>
+        }
         footer={
-          <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span
-              className={`text-[11px] ${
-                modalError || portConflict ? 'text-[var(--error)] font-medium' : 'text-[var(--muted-foreground)]'
-              }`}
-            >
-              {portConflict
-                ? '⚠️ 存在端口冲突，请修改监听端口'
-                : modalError
-                  ? `⚠️ ${modalError instanceof Error ? modalError.message : '保存失败，请查看上方错误提示'}`
-                  : '保存后将同步等待节点执行并回传生效状态，同时联动更新 nftables'}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={upsertMutation.isPending}
-                onClick={() => void handleSave()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-              >
-                {upsertMutation.isPending && (
-                  <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
-                )}
-                {upsertMutation.isPending ? '保存并下发...' : '保存并下发节点'}
-              </button>
-            </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => setModalOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={upsertMutation.isPending} onClick={() => void handleSave()}>
+              {upsertMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {upsertMutation.isPending ? '保存并下发...' : '保存并下发节点'}
+            </Button>
           </div>
         }
       >
@@ -1653,16 +1624,16 @@ export function InboundsPage() {
         {activeTab === 'basic' && (
           <div className="space-y-3.5">
             {/* Section 1: Core Identity */}
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
-              <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-[var(--card-border)]">
+            <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">
+              <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-border">
                 <div>
                   <div className="font-semibold">基础配置与核心协议</div>
-                  <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
                     关闭开关后不再下发至节点，但保留历史配置与防火墙记录
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-[11px] text-[var(--muted-foreground)]">启用入站</span>
+                  <span className="text-[11px] text-muted-foreground">启用入站</span>
                   <Switch
                     checked={draft.enabled}
                     onChange={(next) => setDraft({ ...draft, enabled: next })}
@@ -1673,38 +1644,37 @@ export function InboundsPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
                 <label className="sm:col-span-4 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">
+                  <span className="block text-muted-foreground">
                     入站备注名 <span className="text-[var(--error)]">*</span>
                   </span>
-                  <input
-                    type="text"
+                  <Input
                     value={draft.name}
                     onChange={(e) => {
                       setDraft({ ...draft, name: e.target.value });
                       if (modalError) setModalError(null);
                     }}
                     placeholder="如：美国 -ps1"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                   />
                 </label>
                 <label className="sm:col-span-2 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">订阅排序（越小越靠前）</span>
+                  <span className="block text-muted-foreground">订阅排序（越小越靠前）</span>
                   <NumberInput
                     min={0}
                     value={draft.sort_index}
                     onChange={(v) => setDraft({ ...draft, sort_index: v })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                    className={NUMBER_INPUT_CLASS}
                   />
                 </label>
 
-                <label className="sm:col-span-4 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">
+                <div className="sm:col-span-4 space-y-1">
+                  <span className="block text-muted-foreground">
                     所属服务器 <span className="text-[var(--error)]">*</span>
                   </span>
-                  <select
+                  <AppSelect
                     value={draft.node_uuid}
-                    onChange={(e) => {
-                      const nextNode = e.target.value;
+                    ariaLabel="选择所属服务器"
+                    className="bg-background"
+                    onValueChange={(nextNode) => {
                       setDraft((prev) => ({
                         ...prev,
                         node_uuid: nextNode,
@@ -1714,77 +1684,73 @@ export function InboundsPage() {
                       }));
                       if (modalError) setModalError(null);
                     }}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value="">请选择节点</option>
-                    {servers.map((s) => {
-                      const hasV4 = hasUsableReportedIp(s.ipv4);
-                      const hasV6 = hasUsableReportedIp(s.ipv6);
-                      const stackLabel =
-                        hasV4 && hasV6
-                          ? '双栈'
-                          : hasV6
-                            ? '仅 IPv6'
-                            : hasV4
-                              ? '仅 IPv4'
-                              : '无公网IP';
-                      return (
-                        <option key={s.uuid} value={s.uuid}>
-                          {s.name} ({stackLabel})
-                        </option>
-                      );
-                    })}
-                  </select>
-                </label>
+                    options={[
+                      { value: '', label: '请选择节点' },
+                      ...servers.map((s) => {
+                        const hasV4 = hasUsableReportedIp(s.ipv4);
+                        const hasV6 = hasUsableReportedIp(s.ipv6);
+                        const stackLabel =
+                          hasV4 && hasV6
+                            ? '双栈'
+                            : hasV6
+                              ? '仅 IPv6'
+                              : hasV4
+                                ? '仅 IPv4'
+                                : '无公网IP';
+                        return { value: s.uuid, label: `${s.name} (${stackLabel})` };
+                      }),
+                    ]}
+                  />
+                </div>
                 <div className="sm:col-span-2 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">监听端口</span>
+                  <span className="block text-muted-foreground">监听端口</span>
                   <div className="flex gap-1.5">
                     <NumberInput
                       min={1}
                       max={65535}
                       value={draft.port}
                       onChange={(v) => setDraft({ ...draft, port: v })}
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                      className={NUMBER_INPUT_CLASS}
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="outline"
+                      size="icon"
                       onClick={() => setDraft({ ...draft, port: randomPort() })}
                       title="随机生成可用端口 (10000~65000)"
-                      className="shrink-0 px-2.5 py-2 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] bg-[var(--card)]"
+                      aria-label="随机生成可用端口"
+                      className="h-8 w-8 shrink-0"
                     >
-                      🔀
-                    </button>
+                      <Shuffle className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                 </div>
 
-                <label className="sm:col-span-3 space-y-1">
-                  <span className="text-[var(--muted-foreground)]">代理协议</span>
-                  <select
+                <div className="sm:col-span-3 space-y-1">
+                  <span className="block text-muted-foreground">代理协议</span>
+                  <AppSelect
                     value={draft.protocol}
-                    onChange={(e) => handleProtocolChange(e.target.value as ProxyProtocol)}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    {ALL_PROTOCOLS.map((p) => (
-                      <option key={p} value={p}>
-                        {PROTO_DISPLAY[p]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="sm:col-span-3 space-y-1">
-                  <span className="text-[var(--muted-foreground)] flex items-center justify-between gap-1">
+                    onValueChange={(val) => handleProtocolChange(val as ProxyProtocol)}
+                    ariaLabel="选择代理协议"
+                    className="bg-background"
+                    options={ALL_PROTOCOLS.map((p) => ({ value: p, label: PROTO_DISPLAY[p] }))}
+                  />
+                </div>
+                <div className="sm:col-span-3 space-y-1">
+                  <span className="text-muted-foreground flex items-center justify-between gap-1">
                     <span>运行内核</span>
-                    <span className="text-[11px] text-[var(--primary)]">
+                    <span className="text-[11px] font-medium text-foreground">
                       {cap.supportedCores.length === 1
                         ? `仅 ${cap.supportedCores[0]} 支持`
                         : '支持双内核'}
                     </span>
                   </span>
-                  <select
+                  <AppSelect
                     value={draft.core}
                     disabled={cap.supportedCores.length === 1}
-                    onChange={(e) => {
-                      const nextCore = e.target.value as ProxyCore;
+                    ariaLabel="选择运行内核"
+                    className="bg-background"
+                    onValueChange={(val) => {
+                      const nextCore = val as ProxyCore;
                       const nextTransports = getSupportedTransports(draft.protocol, nextCore);
                       setDraft({
                         ...draft,
@@ -1794,28 +1760,26 @@ export function InboundsPage() {
                           : (nextTransports[0] ?? 'tcp'),
                       });
                     }}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    {cap.supportedCores.map((c) => (
-                      <option key={c} value={c}>
-                        {c === 'xray' ? 'Xray' : c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={cap.supportedCores.map((c) => ({
+                      value: c,
+                      label: c === 'xray' ? 'Xray' : c,
+                    }))}
+                  />
+                </div>
               </div>
 
               {/* Protocol-Specific Dynamic Box: Shadowsocks */}
               {draft.protocol === 'shadowsocks' && (
-                <div className="pt-3 border-t border-[var(--card-border)] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">
+                <div className="pt-3 border-t border-border grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">
                       SS 加密方式（多用户 EIH 安全集合）
                     </span>
-                    <select
+                    <AppSelect
                       value={draft.ss_method}
-                      onChange={(e) => {
-                        const method = e.target.value;
+                      ariaLabel="选择 SS 加密方式"
+                      className="bg-background font-mono"
+                      onValueChange={(method) => {
                         const byteLen = getSs2022KeyByteLength(method);
                         setDraft((prev) => ({
                           ...prev,
@@ -1826,32 +1790,28 @@ export function InboundsPage() {
                               : '',
                         }));
                       }}
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-                    >
-                      {SS_2022_MULTIUSER_CIPHERS.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">监听网络 (ss_network)</span>
-                    <select
+                      options={SS_2022_MULTIUSER_CIPHERS.map((c) => ({ value: c, label: c }))}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">监听网络 (ss_network)</span>
+                    <AppSelect
                       value={draft.ss_network}
-                      onChange={(e) =>
-                        setDraft({ ...draft, ss_network: e.target.value as SsNetwork })
+                      ariaLabel="选择 SS 监听网络"
+                      className="bg-background"
+                      onValueChange={(val) =>
+                        setDraft({ ...draft, ss_network: val as SsNetwork })
                       }
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      <option value="tcp,udp">tcp,udp (双协议推荐)</option>
-                      <option value="tcp">仅 tcp</option>
-                      <option value="udp">仅 udp</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: 'tcp,udp', label: 'tcp,udp (双协议推荐)' },
+                        { value: 'tcp', label: '仅 tcp' },
+                        { value: 'udp', label: '仅 udp' },
+                      ]}
+                    />
+                  </div>
                   <div className="sm:col-span-2 space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[var(--muted-foreground)]">
+                      <span className="text-muted-foreground">
                         服务端主密钥 (ss_server_key · {getSs2022KeyByteLength(draft.ss_method)}B Base64)
                       </span>
                       {draft.id && (
@@ -1863,8 +1823,7 @@ export function InboundsPage() {
                       )}
                     </div>
                     <div className="flex items-center gap-2">
-                      <input
-                        type="text"
+                      <Input
                         value={draft.ss_server_key}
                         onChange={(e) => {
                           setDraft({ ...draft, ss_server_key: e.target.value });
@@ -1875,10 +1834,11 @@ export function InboundsPage() {
                             ? '留空保持现有服务端密钥'
                             : `留空由后端自动生成，或自定义/随机生成 ${getSs2022KeyByteLength(draft.ss_method)}B Base64 密钥`
                         }
-                        className="flex-1 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        className="flex-1 font-mono"
                       />
-                      <button
-                        type="button"
+                      <Button
+                        variant="outline"
+                        className="shrink-0"
                         onClick={() =>
                           setDraft({
                             ...draft,
@@ -1887,10 +1847,10 @@ export function InboundsPage() {
                             ),
                           })
                         }
-                        className="shrink-0 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
                       >
-                        🎲 随机密钥 ({getSs2022KeyByteLength(draft.ss_method)}B)
-                      </button>
+                        <Dices className="h-3.5 w-3.5" />
+                        随机密钥 ({getSs2022KeyByteLength(draft.ss_method)}B)
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -1898,7 +1858,7 @@ export function InboundsPage() {
 
               {/* Protocol-Specific Dynamic Box: HTTP / SOCKS Multi-Account Editor */}
               {(draft.protocol === 'http' || draft.protocol === 'socks') && (
-                <div className="pt-3 border-t border-[var(--card-border)] space-y-2.5">
+                <div className="pt-3 border-t border-border space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">静态认证账号（HTTP &amp; SOCKS 均支持多账号）</span>
@@ -1915,8 +1875,9 @@ export function InboundsPage() {
                     </div>
                     <div className="flex items-center gap-1.5">
                       {draft.id && draft.accounts_dirty && (
-                        <button
-                          type="button"
+                        <Button
+                          variant="outline"
+                          size="sm"
                           onClick={() =>
                             setDraft((prev) => ({
                               ...prev,
@@ -1924,80 +1885,83 @@ export function InboundsPage() {
                               accounts_dirty: false,
                             }))
                           }
-                          className="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[11px]"
                         >
                           取消修改
-                        </button>
+                        </Button>
                       )}
-                      <button
-                        type="button"
+                      <Button
+                        variant="outline"
+                        size="sm"
                         onClick={() => handleAddAccountRow(true)}
-                        className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
                       >
-                        🎲 随机新增
-                      </button>
-                      <button
-                        type="button"
+                        <Dices className="h-3 w-3" />
+                        随机新增
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         onClick={() => handleAddAccountRow(false)}
-                        className="px-2.5 py-1 rounded-lg border border-[var(--primary)] text-[var(--primary)] bg-[var(--card)] hover:opacity-85"
                       >
-                        + 添加账号
-                      </button>
+                        <Plus className="h-3 w-3" />
+                        添加账号
+                      </Button>
                     </div>
                   </div>
                   {draft.accounts.length === 0 ? (
-                    <div className="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)]">
+                    <div className="p-2.5 rounded-lg bg-card border border-border text-[11px] text-muted-foreground">
                       {draft.id
-                        ? '当前未修改静态账号，保存将原样保留服务端已存储的账号凭证；点击上方「+ 添加账号」或「🎲 随机新增」可显式重置账号列表。'
+                        ? '当前未修改静态账号，保存将原样保留服务端已存储的账号凭证；点击上方「添加账号」或「随机新增」可显式重置账号列表。'
                         : '留空保存时后端将自动生成 1 个随机静态账号，或点击上方按钮手动添加多个账号。'}
                     </div>
                   ) : (
                     <div className="space-y-2">
                       {draft.accounts.map((acct, idx) => (
                         <div key={idx} className="flex items-center gap-2">
-                          <input
-                            type="text"
+                          <Input
                             value={acct.user}
                             onChange={(e) => handleUpdateAccountRow(idx, 'user', e.target.value)}
                             placeholder={`用户名 #${idx + 1}`}
-                            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                            className="flex-1 min-w-0 font-mono"
                           />
-                          <input
-                            type="text"
+                          <Input
                             value={acct.pass}
                             onChange={(e) => handleUpdateAccountRow(idx, 'pass', e.target.value)}
                             placeholder="密码"
-                            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                            className="flex-1 min-w-0 font-mono"
                           />
-                          <button
-                            type="button"
+                          <Button
+                            variant="outline"
+                            size="icon"
                             onClick={() => handleRandomizeAccountRow(idx)}
                             title="随机生成该行账密"
-                            className="shrink-0 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                            aria-label="随机生成该行账密"
+                            className="h-8 w-8 shrink-0"
                           >
-                            🎲
-                          </button>
-                          <button
-                            type="button"
+                            <Dices className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="icon"
                             onClick={() => handleRemoveAccountRow(idx)}
                             title="删除该账号"
-                            className="shrink-0 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--error)] text-[var(--error)]"
+                            aria-label="删除该账号"
+                            className="h-8 w-8 shrink-0 text-destructive hover:bg-destructive/10"
                           >
-                            ✕
-                          </button>
+                            <X className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
                       ))}
                     </div>
                   )}
                   {cap.showAllowTransparent && (
-                    <label className="flex items-center gap-2 text-[var(--muted-foreground)] cursor-pointer">
+                    <label className="flex items-center gap-2 text-muted-foreground cursor-pointer">
                       <input
                         type="checkbox"
                         checked={draft.allow_transparent}
                         onChange={(e) =>
                           setDraft({ ...draft, allow_transparent: e.target.checked })
                         }
-                        className="accent-[var(--primary)]"
+                        className="accent-primary"
                       />
                       允许透明代理 (allow_transparent，仅 HTTP + Xray)
                     </label>
@@ -2007,70 +1971,70 @@ export function InboundsPage() {
             </div>
 
             {/* Section 2: Listen & Subscription Share Address */}
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold">监听地址与订阅分享地址</span>
-                <span className="text-[11px] text-[var(--muted-foreground)]">
+                <span className="text-[11px] text-muted-foreground">
                   节点模式优先级：自定义域名 &gt; 节点域名 &gt; 证书域名 &gt; 节点 IP
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">监听网卡地址</span>
-                  <input
-                    type="text"
+                  <span className="block text-muted-foreground">监听网卡地址</span>
+                  <Input
                     value={draft.listen}
                     onChange={(e) => setDraft({ ...draft, listen: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    className="font-mono"
                   />
                 </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">分享地址策略</span>
-                  <select
+                <div className="space-y-1">
+                  <span className="block text-muted-foreground">分享地址策略</span>
+                  <AppSelect
                     value={draft.share_strategy}
-                    onChange={(e) =>
+                    ariaLabel="选择分享地址策略"
+                    className="bg-background"
+                    onValueChange={(val) =>
                       setDraft({
                         ...draft,
-                        share_strategy: e.target.value as InboundItem['share_strategy'],
+                        share_strategy: val as InboundItem['share_strategy'],
                       })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value="node">节点默认（优先域名 / 证书 / IP）</option>
-                    <option value="listen">使用监听地址</option>
-                    <option value="other">其他（自定义公开地址与端口）</option>
-                    <option value="none">不加入订阅（如纯落地机）</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: 'node', label: '节点默认（优先域名 / 证书 / IP）' },
+                      { value: 'listen', label: '使用监听地址' },
+                      { value: 'other', label: '其他（自定义公开地址与端口）' },
+                      { value: 'none', label: '不加入订阅（如纯落地机）' },
+                    ]}
+                  />
+                </div>
               </div>
               {draft.share_strategy === 'other' ? (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <label className="sm:col-span-2 space-y-1">
-                    <span className="text-[var(--muted-foreground)]">
+                    <span className="block text-muted-foreground">
                       公开地址（写进订阅给客户端连接） <span className="text-[var(--error)]">*</span>
                     </span>
-                    <input
-                      type="text"
+                    <Input
                       value={draft.public_host}
                       onChange={(e) => setDraft({ ...draft, public_host: e.target.value })}
                       placeholder="例如 cdn.example.com 或中转入口 IP"
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
                   <label className="sm:col-span-1 space-y-1">
-                    <span className="text-[var(--muted-foreground)]">公开端口（0=同监听）</span>
+                    <span className="block text-muted-foreground">公开端口（0=同监听）</span>
                     <NumberInput
                       min={0}
                       max={65535}
                       value={draft.public_port}
                       onChange={(v) => setDraft({ ...draft, public_port: v })}
                       placeholder="留空同监听端口"
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                      className={NUMBER_INPUT_CLASS}
                     />
                   </label>
                 </div>
               ) : draft.share_strategy !== 'none' ? (
-                <div className="text-[11px] text-[var(--muted-foreground)]">
+                <div className="text-[11px] text-muted-foreground">
                   订阅将自动使用
                   {draft.share_strategy === 'listen'
                     ? `监听地址（${draft.listen && draft.listen !== '0.0.0.0' && draft.listen !== '::' ? draft.listen : selectedServer?.ipv4 || selectedServer?.ipv6 || '节点 IP'}:${draft.port}）`
@@ -2081,21 +2045,21 @@ export function InboundsPage() {
             </div>
 
             {/* Section 3: Virtual Inbounds (List ABOVE Add Input + Solid Primary Button) */}
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-2.5">
+            <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-semibold">虚拟入站（支持中文 · 就地改名不断网）</span>
-                  <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
                     同一物理端口可拆出多个分流入口（如「日本流媒体」「AI 专线」）；编号（如{' '}
                     <code className="font-mono">#1</code>）是内部固定标识而非版本号，点{' '}
-                    <strong>✏️ 改名</strong> 仅改展示名不断网
+                    <strong className="text-foreground">改名</strong> 仅改展示名不断网
                   </div>
                 </div>
-                <span className="px-2 py-0.5 rounded-full pill-primary shrink-0">权密分离</span>
+                <Pill variant="primary">权密分离</Pill>
               </div>
 
               {draft.virtual_inbounds.length > 0 && (
-                <div className="divide-y divide-[var(--card-border)] rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                <div className="divide-y divide-border rounded-lg border border-border bg-card overflow-hidden">
                   {draft.virtual_inbounds.map((v) => (
                     <div key={v.id} className="px-3 py-2 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -2104,8 +2068,7 @@ export function InboundsPage() {
                         </Pill>
                         {editingVirtId === v.id ? (
                           <div className="flex items-center gap-1.5 flex-1">
-                            <input
-                              type="text"
+                            <Input
                               value={editingVirtVal}
                               onChange={(e) => setEditingVirtVal(e.target.value)}
                               onKeyDown={(e) => {
@@ -2114,47 +2077,49 @@ export function InboundsPage() {
                                   void handleCommitVirtRename(v.id);
                                 }
                               }}
-                              className="flex-1 px-2 py-1 rounded border border-[var(--primary)] bg-[var(--background)]"
+                              className="flex-1 h-7"
                             />
-                            <button
-                              type="button"
+                            <Button
+                              size="xs"
                               disabled={renameVirtMutation.isPending}
                               onClick={() => void handleCommitVirtRename(v.id)}
-                              className="px-2 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px]"
                             >
                               确定
-                            </button>
-                            <button
-                              type="button"
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="xs"
                               onClick={() => setEditingVirtId(null)}
-                              className="px-2 py-1 rounded border border-[var(--border)] text-[11px]"
                             >
                               取消
-                            </button>
+                            </Button>
                           </div>
                         ) : (
                           <span className="font-medium truncate">{v.name}</span>
                         )}
                       </div>
                       {editingVirtId !== v.id && (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            variant="outline"
+                            size="xs"
                             onClick={() => {
                               setEditingVirtId(v.id);
                               setEditingVirtVal(v.name);
                             }}
-                            className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[11px]"
                           >
-                            ✏️ 改名
-                          </button>
-                          <button
-                            type="button"
+                            <Pencil className="h-3 w-3" />
+                            改名
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="xs"
                             onClick={() => setPendingDeleteVirt(v)}
-                            className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)] text-[11px]"
+                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
                           >
+                            <Trash2 className="h-3 w-3" />
                             删除
-                          </button>
+                          </Button>
                         </div>
                       )}
                     </div>
@@ -2172,28 +2137,23 @@ export function InboundsPage() {
                     ？将级联回收其用户授权与独立凭证。
                   </span>
                   <div className="flex gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setPendingDeleteVirt(null)}
-                      className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)]"
-                    >
+                    <Button variant="outline" size="xs" onClick={() => setPendingDeleteVirt(null)}>
                       取消
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="xs"
                       disabled={deleteVirtMutation.isPending}
                       onClick={() => void handleConfirmDeleteVirt()}
-                      className="px-2 py-1 rounded bg-[var(--error)] text-white"
                     >
                       确认删除
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
 
               <div className="flex gap-2 pt-1">
-                <input
-                  type="text"
+                <Input
                   value={newVirtName}
                   onChange={(e) => setNewVirtName(e.target.value)}
                   onKeyDown={(e) => {
@@ -2203,27 +2163,27 @@ export function InboundsPage() {
                     }
                   }}
                   placeholder="输入新虚拟入站名称（如：新加坡家宽），按回车添加"
-                  className="flex-1 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+                  className="flex-1"
                 />
-                <button
-                  type="button"
+                <Button
+                  className="shrink-0"
                   disabled={createVirtMutation.isPending}
                   onClick={() => void handleAddVirt()}
-                  className="shrink-0 px-3.5 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
                 >
-                  + 添加虚拟入站
-                </button>
+                  <Plus className="h-3.5 w-3.5" />
+                  添加虚拟入站
+                </Button>
               </div>
               {virtErr && <div className="text-[11px] text-[var(--error)]">{virtErr}</div>}
               {virtOk && <div className="text-[11px] text-[var(--success)]">{virtOk}</div>}
             </div>
 
             {/* Section 4: Firewall Linkage & Single-IP TCP Conn Limit */}
-            <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+            <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="font-semibold">防火墙联动 · 同时放行该端口</div>
-                  <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
                     按高级配置的地址栈自动同步 nftables，关闭或删除入站时自动清理规则
                   </div>
                 </div>
@@ -2242,10 +2202,10 @@ export function InboundsPage() {
               )}
 
               {draft.firewall_allow && (
-                <div className="space-y-2 pt-2.5 border-t border-[var(--card-border)]">
+                <div className="space-y-2 pt-2.5 border-t border-border">
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="font-medium">仅放行指定中转节点（留空 = 面向全公网）</span>
-                    <span className="text-[11px] text-[var(--muted-foreground)]">
+                    <span className="text-[11px] text-muted-foreground">
                       勾选后自动追加 <code className="font-mono">[deny-others]</code>
                     </span>
                   </div>
@@ -2259,10 +2219,10 @@ export function InboundsPage() {
                             key={s.uuid}
                             type="button"
                             onClick={() => handleToggleAllowNode(s.uuid)}
-                            className={`px-2.5 py-1 rounded-lg border text-[11px] transition ${
+                            className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
                               active
                                 ? 'pill-primary font-medium'
-                                : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
+                                : 'border-border bg-card text-foreground hover:bg-accent'
                             }`}
                           >
                             {active ? '✓ ' : '+ '}
@@ -2274,19 +2234,17 @@ export function InboundsPage() {
                 </div>
               )}
 
-              <div className="pt-2.5 border-t border-[var(--card-border)]">
+              <div className="pt-2.5 border-t border-border">
                 {cap.supportsTcpConnLimit ? (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
                     <div className="sm:col-span-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">单 IP 最大 TCP 并发连接数</span>
                         {cap.autoZeroConnLimitHint && (
-                          <span className="px-2 py-0.5 rounded pill-success text-[11px]">
-                            白名单落地模式 · 已自动设 0
-                          </span>
+                          <Pill variant="success">白名单落地模式 · 已自动设 0</Pill>
                         )}
                       </div>
-                      <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
                         独立于防火墙联动生效；默认 50，填 0 不限制（不拦 UDP）；白名单落地模式自动置 0 防误伤中转。
                       </div>
                     </div>
@@ -2299,11 +2257,11 @@ export function InboundsPage() {
                           max_conns_per_ip: Math.max(0, v),
                         })
                       }
-                      className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] tabular-nums"
+                      className={NUMBER_INPUT_CLASS}
                     />
                   </div>
                 ) : (
-                  <div className="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)]">
+                  <div className="p-2.5 rounded-lg bg-card border border-border text-[11px] text-muted-foreground">
                     当前协议仅监听 UDP，单 IP TCP 并发连接数限制不适用（已自动隐藏）。
                   </div>
                 )}
@@ -2315,7 +2273,7 @@ export function InboundsPage() {
         {/* TAB 2: TRANSPORT */}
         {activeTab === 'transport' && (
           <div className="space-y-4">
-            <div className="p-3 rounded-xl soft-primary-box text-[var(--foreground)]">
+            <div className="p-3 rounded-xl soft-primary-box text-foreground">
               当前协议 <strong>{PROTO_DISPLAY[draft.protocol]}</strong>（内核{' '}
               <code className="font-mono">{draft.core}</code>）支持传输层：
               <strong className="font-mono ml-1">{cap.supportedTransports.join(' / ')}</strong>
@@ -2323,13 +2281,15 @@ export function InboundsPage() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">传输协议 (Transport)</span>
-                <select
+              <div className="space-y-1">
+                <span className="block text-muted-foreground">传输协议 (Transport)</span>
+                <AppSelect
                   value={draft.transport}
                   disabled={cap.supportedTransports.length === 1}
-                  onChange={(e) => {
-                    const t = e.target.value as InboundTransport;
+                  ariaLabel="选择传输协议"
+                  className="bg-background"
+                  onValueChange={(val) => {
+                    const t = val as InboundTransport;
                     const secs = getSupportedSecurities(draft.protocol, t);
                     setDraft({
                       ...draft,
@@ -2337,11 +2297,10 @@ export function InboundsPage() {
                       security: secs.includes(draft.security) ? draft.security : (secs[0] ?? 'none'),
                     });
                   }}
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                >
-                  {cap.supportedTransports.map((t) => (
-                    <option key={t} value={t}>
-                      {t === 'tcp'
+                  options={cap.supportedTransports.map((t) => ({
+                    value: t,
+                    label:
+                      t === 'tcp'
                         ? 'TCP / RAW (默认)'
                         : t === 'ws'
                           ? 'WebSocket (ws)'
@@ -2351,25 +2310,23 @@ export function InboundsPage() {
                               ? 'HTTPUpgrade'
                               : t === 'xhttp'
                                 ? 'XHTTP / SplitHTTP (Xray 专属)'
-                                : 'QUIC (UDP)'}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                                : 'QUIC (UDP)',
+                  }))}
+                />
+              </div>
 
               {draft.protocol === 'anytls' && (
                 <div className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">
+                  <span className="block text-muted-foreground">
                     AnyTLS Keepalive（Shadowrocket 专属）
                   </span>
-                  <input
-                    type="text"
+                  <Input
                     value={draft.anytls_keepalive}
                     onChange={(e) => setDraft({ ...draft, anytls_keepalive: e.target.value })}
                     placeholder="30,30,0"
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    className="font-mono"
                   />
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                  <div className="text-[11px] text-muted-foreground">
                     格式：idle_session_check,timeout,min_idle（默认 30,30,0）
                   </div>
                 </div>
@@ -2378,56 +2335,58 @@ export function InboundsPage() {
 
             {/* AnyTLS Padding Scheme */}
             {draft.protocol === 'anytls' && (
-              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-1.5">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/40 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">填充方案 (padding_scheme)</span>
-                  <span className="text-[11px] text-[var(--muted-foreground)]">
+                  <span className="text-[11px] text-muted-foreground">
                     每行一条规则，留空使用内核默认方案
                   </span>
                 </div>
-                <textarea
+                <Textarea
                   rows={3}
                   value={draft.padding_scheme}
                   onChange={(e) => setDraft({ ...draft, padding_scheme: e.target.value })}
                   placeholder={'stop=8\n0=30-30\n1=100-400'}
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)] resize-y"
+                  className="font-mono resize-y"
                 />
               </div>
             )}
 
             {/* Hysteria2 Bandwidth & Obfs */}
             {draft.protocol === 'hysteria2' && (
-              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/40 space-y-3">
                 <div className="font-medium">Hysteria2 带宽与混淆参数</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">上行带宽上限 (up_mbps，0=不限)</span>
+                    <span className="block text-muted-foreground">上行带宽上限 (up_mbps，0=不限)</span>
                     <NumberInput
                       min={0}
                       value={draft.up_mbps}
                       onChange={(v) =>
                         setDraft({ ...draft, up_mbps: Math.max(0, v) })
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                      className={NUMBER_INPUT_CLASS}
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">下行带宽上限 (down_mbps，0=不限)</span>
+                    <span className="block text-muted-foreground">下行带宽上限 (down_mbps，0=不限)</span>
                     <NumberInput
                       min={0}
                       value={draft.down_mbps}
                       onChange={(v) =>
                         setDraft({ ...draft, down_mbps: Math.max(0, v) })
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                      className={NUMBER_INPUT_CLASS}
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">混淆类型 (obfs_type)</span>
-                    <select
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">混淆类型 (obfs_type)</span>
+                    <AppSelect
                       value={draft.obfs_type}
-                      onChange={(e) => {
-                        const nextType = e.target.value as Hysteria2ObfsType;
+                      ariaLabel="选择 Hysteria2 混淆类型"
+                      className="bg-background"
+                      onValueChange={(val) => {
+                        const nextType = val as Hysteria2ObfsType;
                         setDraft((prev) => ({
                           ...prev,
                           obfs_type: nextType,
@@ -2437,33 +2396,34 @@ export function InboundsPage() {
                               : '',
                         }));
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      <option value="">无混淆 (默认)</option>
-                      <option value="salamander">salamander</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: '', label: '无混淆 (默认)' },
+                        { value: 'salamander', label: 'salamander' },
+                      ]}
+                    />
+                  </div>
                   {draft.obfs_type === 'salamander' && (
                     <div className="space-y-1">
-                      <span className="text-[var(--muted-foreground)]">
+                      <span className="block text-muted-foreground">
                         混淆密码 (obfs_password) <span className="text-[var(--error)]">*</span>
                       </span>
                       <div className="flex gap-1.5">
-                        <input
-                          type="text"
+                        <Input
                           value={draft.obfs_password}
                           onChange={(e) => setDraft({ ...draft, obfs_password: e.target.value })}
                           placeholder="输入或随机生成混淆密码"
-                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                          className="flex-1 min-w-0 font-mono"
                         />
-                        <button
-                          type="button"
+                        <Button
+                          variant="outline"
+                          size="icon"
                           onClick={() => setDraft({ ...draft, obfs_password: randomAlphaNum(16) })}
                           title="随机生成混淆密码"
-                          className="shrink-0 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
+                          aria-label="随机生成混淆密码"
+                          className="h-8 w-8 shrink-0"
                         >
-                          🎲
-                        </button>
+                          <Dices className="h-3.5 w-3.5" />
+                        </Button>
                       </div>
                     </div>
                   )}
@@ -2473,43 +2433,41 @@ export function InboundsPage() {
 
             {/* TUIC Congestion Control / 0-RTT / Heartbeat */}
             {draft.protocol === 'tuic' && (
-              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/40 space-y-3">
                 <div className="font-medium">TUIC 拥塞控制与心跳参数</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">拥塞控制 (congestion_control)</span>
-                    <select
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">拥塞控制 (congestion_control)</span>
+                    <AppSelect
                       value={draft.congestion_control}
-                      onChange={(e) =>
+                      ariaLabel="选择 TUIC 拥塞控制"
+                      className="bg-background font-mono"
+                      onValueChange={(val) =>
                         setDraft({
                           ...draft,
-                          congestion_control: e.target.value as TuicCongestionControl,
+                          congestion_control: val as TuicCongestionControl,
                         })
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-                    >
-                      {TUIC_CONGESTION_CONTROLS.map((cc) => (
-                        <option key={cc} value={cc}>
-                          {cc === 'bbr' ? 'bbr (推荐)' : cc}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      options={TUIC_CONGESTION_CONTROLS.map((cc) => ({
+                        value: cc,
+                        label: cc === 'bbr' ? 'bbr (推荐)' : cc,
+                      }))}
+                    />
+                  </div>
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">心跳间隔 (heartbeat)</span>
-                    <input
-                      type="text"
+                    <span className="block text-muted-foreground">心跳间隔 (heartbeat)</span>
+                    <Input
                       value={draft.heartbeat}
                       onChange={(e) => setDraft({ ...draft, heartbeat: e.target.value })}
                       placeholder="10s（留空使用内核默认）"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
                 </div>
-                <div className="pt-2 border-t border-[var(--card-border)] flex items-center justify-between gap-3">
+                <div className="pt-2 border-t border-border flex items-center justify-between gap-3">
                   <div>
                     <div className="font-medium">启用 0-RTT 握手 (zero_rtt_handshake)</div>
-                    <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                    <div className="text-[11px] text-muted-foreground mt-0.5">
                       降低弱网重连首包延迟，按需开启
                     </div>
                   </div>
@@ -2527,28 +2485,29 @@ export function InboundsPage() {
               (draft.protocol === 'vless' ||
                 draft.protocol === 'vmess' ||
                 draft.protocol === 'trojan') && (
-                <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">TCP 伪装头 (tcp_header)</span>
-                    <select
+                <div className="p-3.5 rounded-xl border border-border bg-muted/40 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">TCP 伪装头 (tcp_header)</span>
+                    <AppSelect
                       value={draft.tcp_header}
-                      onChange={(e) =>
-                        setDraft({ ...draft, tcp_header: e.target.value as 'none' | 'http' })
+                      ariaLabel="选择 TCP 伪装头"
+                      className="bg-background"
+                      onValueChange={(val) =>
+                        setDraft({ ...draft, tcp_header: val as 'none' | 'http' })
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      <option value="none">none (无伪装)</option>
-                      <option value="http">http (HTTP 伪装头)</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: 'none', label: 'none (无伪装)' },
+                        { value: 'http', label: 'http (HTTP 伪装头)' },
+                      ]}
+                    />
+                  </div>
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">伪装 Host (可选)</span>
-                    <input
-                      type="text"
+                    <span className="block text-muted-foreground">伪装 Host (可选)</span>
+                    <Input
                       value={draft.tcp_host}
                       onChange={(e) => setDraft({ ...draft, tcp_host: e.target.value })}
                       placeholder="留空自动跟随 SNI"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
                 </div>
@@ -2558,24 +2517,22 @@ export function InboundsPage() {
             {(draft.transport === 'ws' ||
               draft.transport === 'httpupgrade' ||
               draft.transport === 'xhttp') && (
-              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/40 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">路径 (Path)</span>
-                  <input
-                    type="text"
+                  <span className="block text-muted-foreground">路径 (Path)</span>
+                  <Input
                     value={draft.transport === 'ws' ? draft.ws_path : draft.http_path}
                     onChange={(e) =>
                       draft.transport === 'ws'
                         ? setDraft({ ...draft, ws_path: e.target.value })
                         : setDraft({ ...draft, http_path: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    className="font-mono"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">Host 伪装域名</span>
-                  <input
-                    type="text"
+                  <span className="block text-muted-foreground">Host 伪装域名</span>
+                  <Input
                     value={draft.transport === 'ws' ? draft.ws_host : draft.http_host}
                     onChange={(e) =>
                       draft.transport === 'ws'
@@ -2583,42 +2540,43 @@ export function InboundsPage() {
                         : setDraft({ ...draft, http_host: e.target.value })
                     }
                     placeholder="例如 cdn.example.com"
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    className="font-mono"
                   />
                 </label>
                 {draft.transport === 'xhttp' && (
-                  <label className="sm:col-span-2 space-y-1">
-                    <span className="text-[var(--muted-foreground)]">XHTTP 模式 (http_mode)</span>
-                    <select
+                  <div className="sm:col-span-2 space-y-1">
+                    <span className="block text-muted-foreground">XHTTP 模式 (http_mode)</span>
+                    <AppSelect
                       value={draft.http_mode}
-                      onChange={(e) =>
+                      ariaLabel="选择 XHTTP 模式"
+                      className="bg-background"
+                      onValueChange={(val) =>
                         setDraft({
                           ...draft,
-                          http_mode: e.target.value as InboundDraft['http_mode'],
+                          http_mode: val as InboundDraft['http_mode'],
                         })
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      <option value="auto">auto</option>
-                      <option value="packet-up">packet-up</option>
-                      <option value="stream-up">stream-up</option>
-                      <option value="stream-one">stream-one</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: 'auto', label: 'auto' },
+                        { value: 'packet-up', label: 'packet-up' },
+                        { value: 'stream-up', label: 'stream-up' },
+                        { value: 'stream-one', label: 'stream-one' },
+                      ]}
+                    />
+                  </div>
                 )}
               </div>
             )}
 
             {/* gRPC */}
             {draft.transport === 'grpc' && (
-              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/40 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">gRPC ServiceName</span>
-                  <input
-                    type="text"
+                  <span className="block text-muted-foreground">gRPC ServiceName</span>
+                  <Input
                     value={draft.grpc_service}
                     onChange={(e) => setDraft({ ...draft, grpc_service: e.target.value })}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                    className="font-mono"
                   />
                 </label>
                 <label className="flex items-center gap-2 pt-5 cursor-pointer">
@@ -2626,7 +2584,7 @@ export function InboundsPage() {
                     type="checkbox"
                     checked={draft.grpc_multi}
                     onChange={(e) => setDraft({ ...draft, grpc_multi: e.target.checked })}
-                    className="accent-[var(--primary)]"
+                    className="accent-primary"
                   />
                   启用 MultiMode (grpc_multi)
                 </label>
@@ -2634,10 +2592,10 @@ export function InboundsPage() {
             )}
 
             {cap.showUdpFragment && (
-              <div className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/40 flex items-center justify-between gap-3">
                 <div>
                   <div className="font-medium">UDP 分片 (udp_fragment)</div>
-                  <div className="text-[var(--muted-foreground)] mt-0.5">
+                  <div className="text-muted-foreground mt-0.5">
                     当前 sing-box UDP 协议支持开启分片转发
                   </div>
                 </div>
@@ -2654,7 +2612,7 @@ export function InboundsPage() {
         {/* TAB 3: SECURITY */}
         {activeTab === 'security' && (
           <div className="space-y-4">
-            <div className="p-3 rounded-xl soft-primary-box text-[var(--foreground)]">
+            <div className="p-3 rounded-xl soft-primary-box text-foreground">
               当前协议 <strong>{PROTO_DISPLAY[draft.protocol]}</strong>（
               <code className="font-mono">{draft.transport}</code> ·{' '}
               <code className="font-mono">{draft.core}</code>）允许安全层：
@@ -2669,56 +2627,56 @@ export function InboundsPage() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">传输层安全 (Security)</span>
-                <select
+              <div className="space-y-1">
+                <span className="block text-muted-foreground">传输层安全 (Security)</span>
+                <AppSelect
                   value={draft.security}
-                  onChange={(e) => handleSecurityChange(e.target.value as InboundSecurity)}
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                >
-                  {cap.supportedSecurities.map((s) => (
-                    <option key={s} value={s}>
-                      {s === 'tls'
+                  ariaLabel="选择传输层安全"
+                  className="bg-background"
+                  onValueChange={(val) => handleSecurityChange(val as InboundSecurity)}
+                  options={cap.supportedSecurities.map((s) => ({
+                    value: s,
+                    label:
+                      s === 'tls'
                         ? 'TLS (证书加密)'
                         : s === 'reality'
                           ? 'REALITY (免证书伪装)'
-                          : 'none (明文)'}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                          : 'none (明文)',
+                  }))}
+                />
+              </div>
 
               {cap.showFlowField && (
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">
+                <div className="space-y-1">
+                  <span className="block text-muted-foreground">
                     VLESS Flow（仅 VLESS + TCP + TLS/REALITY 显示）
                   </span>
-                  <select
+                  <AppSelect
                     value={draft.flow}
-                    onChange={(e) => setDraft({ ...draft, flow: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
-                  >
-                    {cap.allowedFlows.map((f) => (
-                      <option key={f || 'empty'} value={f}>
-                        {f || '无 (手动关闭 Flow)'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    ariaLabel="选择 VLESS Flow"
+                    className="bg-background font-mono"
+                    onValueChange={(val) => setDraft({ ...draft, flow: val })}
+                    options={cap.allowedFlows.map((f) => ({
+                      value: f,
+                      label: f || '无 (手动关闭 Flow)',
+                    }))}
+                  />
+                </div>
               )}
             </div>
 
             {draft.security === 'tls' && (
-              <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+              <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[var(--muted-foreground)]">
+                  <div className="space-y-1 sm:col-span-2">
+                    <span className="block text-muted-foreground">
                       绑定证书（无需 Linux root） <span className="text-[var(--error)]">*</span>
                     </span>
-                    <select
+                    <AppSelect
                       value={draft.cert_id}
-                      onChange={(e) => {
-                        const cid = e.target.value;
+                      ariaLabel="选择绑定证书"
+                      className="bg-background"
+                      onValueChange={(cid) => {
                         const found = certs.find((c) => c.id === cid);
                         const domain = found ? found.share_domain || found.domain : '';
                         setDraft({
@@ -2729,59 +2687,55 @@ export function InboundsPage() {
                         });
                         if (modalError) setModalError(null);
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      <option value="">请选择证书（TLS 必填）</option>
-                      {certs.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          [{c.mode}] {c.share_domain || c.domain}
-                        </option>
-                      ))}
-                    </select>
+                      options={[
+                        { value: '', label: '请选择证书（TLS 必填）' },
+                        ...certs.map((c) => ({
+                          value: c.id,
+                          label: `[${c.mode}] ${c.share_domain || c.domain}`,
+                        })),
+                      ]}
+                    />
                     {certs.length === 0 && (
                       <div className="text-[11px] text-[var(--warning)]">
                         当前暂无可用证书，请先在「证书与伪装站」页面签发或导入证书。
                       </div>
                     )}
-                  </label>
+                  </div>
                   <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[var(--muted-foreground)]">TLS 域名 (tls_domain)</span>
-                    <input
-                      type="text"
+                    <span className="block text-muted-foreground">TLS 域名 (tls_domain)</span>
+                    <Input
                       value={draft.tls_domain}
                       onChange={(e) => setDraft({ ...draft, tls_domain: e.target.value })}
                       placeholder="hk.example.com"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">SNI</span>
-                    <input
-                      type="text"
+                    <span className="block text-muted-foreground">SNI</span>
+                    <Input
                       value={draft.sni}
                       onChange={(e) => setDraft({ ...draft, sni: e.target.value })}
                       placeholder="留空跟随 TLS 域名"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">ALPN (逗号分隔)</span>
-                    <input
-                      type="text"
+                    <span className="block text-muted-foreground">ALPN (逗号分隔)</span>
+                    <Input
                       value={draft.alpn}
                       onChange={(e) => setDraft({ ...draft, alpn: e.target.value })}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
                 </div>
 
                 {cap.fallbackMode === 'http_8080' ? (
-                  <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-3">
+                  <div className="pt-3 border-t border-border flex items-center justify-between gap-3">
                     <div>
                       <div className="font-medium">
                         启用本机伪装站明文回落 (<code className="font-mono">127.0.0.1:8080</code>)
                       </div>
-                      <div className="text-[var(--muted-foreground)] mt-0.5">
+                      <div className="text-muted-foreground mt-0.5">
                         {cap.fallbackTargetHint}
                       </div>
                     </div>
@@ -2798,7 +2752,7 @@ export function InboundsPage() {
                     />
                   </div>
                 ) : (
-                  <div className="pt-2 border-t border-[var(--border)] text-[11px] text-[var(--muted-foreground)]">
+                  <div className="pt-2 border-t border-border text-[11px] text-muted-foreground">
                     ℹ️ 当前协议在普通 TLS 模式下不支持回落伪装站（AnyTLS 如需回落本机伪装站或偷域名，请将上方安全模式切为{' '}
                     <strong>REALITY</strong>）。
                   </div>
@@ -2810,15 +2764,15 @@ export function InboundsPage() {
               <div className="p-4 rounded-xl soft-primary-box space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">REALITY 偷域名 / 本机伪装站回落</span>
-                  <span className="text-[11px] text-[var(--muted-foreground)]">
+                  <span className="text-[11px] text-muted-foreground">
                     强制要求目标支持 <code className="font-mono">TLS 1.3 + h2</code>
                   </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[var(--muted-foreground)]">本机已部署伪装站：</span>
+                  <span className="text-muted-foreground">本机已部署伪装站：</span>
                   {nodeDecoys.length === 0 ? (
-                    <span className="text-[11px] text-[var(--muted-foreground)]">
+                    <span className="text-[11px] text-muted-foreground">
                       当前节点暂无本机伪装站，点击下方「探测」测试任意域名或从 CatEacc 推荐池优选
                     </span>
                   ) : (
@@ -2834,7 +2788,7 @@ export function InboundsPage() {
                           });
                           setRealityAutofillMsg(`已填入本机伪装站 ${d.domain} (127.0.0.1:8443)`);
                         }}
-                        className="px-2 py-0.5 rounded-full pill-success text-[11px] hover:opacity-85"
+                        className="px-2 py-0.5 rounded-md pill-success text-[11px] hover:opacity-85 transition"
                       >
                         🎭 {d.domain} (:8443)
                       </button>
@@ -2844,12 +2798,11 @@ export function InboundsPage() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1 sm:col-span-2">
-                    <span className="text-[var(--muted-foreground)]">
+                    <span className="block text-muted-foreground">
                       偷域名 / 回落目标 (reality_dest)
                     </span>
                     <div className="flex gap-1.5">
-                      <input
-                        type="text"
+                      <Input
                         value={draft.reality_dest}
                         onChange={(e) => setDraft({ ...draft, reality_dest: e.target.value })}
                         onKeyDown={(e) => {
@@ -2859,93 +2812,95 @@ export function InboundsPage() {
                           }
                         }}
                         placeholder="如 www.kernel.org:443，或点击右侧「探测」实时检测/挑选推荐站点"
-                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        className="flex-1 font-mono"
                       />
-                      <button
-                        type="button"
+                      <Button
+                        className="shrink-0"
                         disabled={!draft.node_uuid}
                         onClick={() => openRealityProbeModal(draft.reality_dest)}
-                        className="shrink-0 px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 disabled:opacity-50"
                       >
-                        🔍 探测
-                      </button>
+                        <Search className="h-3.5 w-3.5" />
+                        探测
+                      </Button>
                     </div>
-                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                    <div className="text-[11px] text-muted-foreground">
                       {realityAutofillMsg ||
                         '点击「探测」打开 REALITY 探测弹窗：支持自定义网址实时检测 TLS 1.3 / h2 / SAN，或从 CatEacc 推荐池一键优选。'}
                     </div>
                   </div>
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">SNI (Server Names，逗号分隔)</span>
-                    <input
-                      type="text"
+                    <span className="block text-muted-foreground">SNI (Server Names，逗号分隔)</span>
+                    <Input
                       value={draft.reality_sni}
                       onChange={(e) => setDraft({ ...draft, reality_sni: e.target.value })}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">uTLS 指纹 (Fingerprint)</span>
-                    <select
-                      value={draft.reality_fingerprint}
-                      onChange={(e) => setDraft({ ...draft, reality_fingerprint: e.target.value })}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      {UTLS_FINGERPRINTS.map((fp) => (
-                        <option key={fp} value={fp}>
-                          {fp === 'edge' ? 'edge (默认)' : fp}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
                   <div className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">ShortID</span>
+                    <span className="block text-muted-foreground">uTLS 指纹 (Fingerprint)</span>
+                    <AppSelect
+                      value={draft.reality_fingerprint}
+                      ariaLabel="选择 uTLS 指纹"
+                      className="bg-background"
+                      onValueChange={(val) => setDraft({ ...draft, reality_fingerprint: val })}
+                      options={UTLS_FINGERPRINTS.map((fp) => ({
+                        value: fp,
+                        label: fp === 'edge' ? 'edge (默认)' : fp,
+                      }))}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">ShortID</span>
                     <div className="flex gap-1.5">
-                      <input
-                        type="text"
+                      <Input
                         value={draft.reality_short_id}
                         onChange={(e) => setDraft({ ...draft, reality_short_id: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        className="flex-1 font-mono"
                       />
-                      <button
-                        type="button"
+                      <Button
+                        variant="outline"
+                        size="icon"
                         onClick={() => setDraft({ ...draft, reality_short_id: randomHex(8) })}
-                        className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
                         title="随机生成 ShortID"
+                        aria-label="随机生成 ShortID"
+                        className="h-8 w-8 shrink-0"
                       >
-                        🎲
-                      </button>
+                        <Dices className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   </div>
                   <label className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">SpiderX</span>
-                    <input
-                      type="text"
+                    <span className="block text-muted-foreground">SpiderX</span>
+                    <Input
                       value={draft.reality_spider_x}
                       onChange={(e) => setDraft({ ...draft, reality_spider_x: e.target.value })}
                       placeholder="/"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                      className="font-mono"
                     />
                   </label>
                   {draft.id && draft.reality_public_key && (
                     <div className="space-y-1 sm:col-span-2">
-                      <span className="text-[var(--muted-foreground)]">
+                      <span className="block text-muted-foreground">
                         REALITY 公钥 (reality_public_key · 只读)
                       </span>
                       <div className="flex gap-1.5">
-                        <input
-                          type="text"
+                        <Input
                           readOnly
                           value={draft.reality_public_key}
-                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--muted-foreground)] select-all"
+                          className="flex-1 min-w-0 bg-card font-mono text-muted-foreground select-all"
                         />
-                        <button
-                          type="button"
+                        <Button
+                          variant="outline"
+                          className="shrink-0"
                           onClick={() => void handleCopyRealityPubKey()}
-                          className="shrink-0 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
                         >
-                          {copiedPubKey ? '已复制 ✓' : '📋 复制公钥'}
-                        </button>
+                          {copiedPubKey ? (
+                            <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedPubKey ? '已复制' : '复制公钥'}
+                        </Button>
                       </div>
                     </div>
                   )}
@@ -2957,11 +2912,11 @@ export function InboundsPage() {
 
         {/* TAB 4: SNIFFING (Single Outer Card + 3 Checkbox Chips + Lock Badge) */}
         {activeTab === 'sniff' && (
-          <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-4">
+          <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="font-semibold">启用流量嗅探 (Sniffing)</div>
-                <div className="text-[var(--muted-foreground)] mt-0.5">
+                <div className="text-muted-foreground mt-0.5">
                   从 TLS SNI / HTTP Host / QUIC 中还原真实域名用于路由分流与域名统计
                 </div>
               </div>
@@ -2972,19 +2927,19 @@ export function InboundsPage() {
               />
             </div>
 
-            <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
+            <div className="space-y-1.5 pt-2 border-t border-border">
               <div className="font-medium">目标覆写协议 (dest_override)</div>
               <div className="flex flex-wrap gap-2">
                 {(['http', 'tls', 'quic'] as const).map((proto) => (
                   <label
                     key={proto}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] cursor-pointer font-mono"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border bg-card cursor-pointer font-mono hover:bg-accent transition"
                   >
                     <input
                       type="checkbox"
                       checked={destOverrideSet.has(proto)}
                       onChange={() => toggleDestOverride(proto)}
-                      className="accent-[var(--primary)]"
+                      className="accent-primary"
                     />
                     {proto}
                   </label>
@@ -2992,17 +2947,15 @@ export function InboundsPage() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] gap-3">
+            <div className="flex items-center justify-between pt-2 border-t border-border gap-3">
               <div>
                 <div className="font-medium flex flex-wrap items-center gap-2">
                   <span>仅用于路由 (route_only)</span>
                   {cap.forceSniffRouteOnly && (
-                    <span className="px-2 py-0.5 rounded pill-primary text-[11px]">
-                      REALITY / Vision 已自动强制开启
-                    </span>
+                    <Pill variant="primary">REALITY / Vision 已自动强制开启</Pill>
                   )}
                 </div>
-                <div className="text-[var(--muted-foreground)] mt-0.5">
+                <div className="text-muted-foreground mt-0.5">
                   只用嗅探域名匹配路由规则，不篡改实际拨号目标 IP
                 </div>
               </div>
@@ -3018,10 +2971,10 @@ export function InboundsPage() {
 
         {/* TAB 5: ADVANCED (Pure IP Stack Only · 2-Line Left-Aligned Cards) */}
         {activeTab === 'advanced' && (
-          <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-3">
+          <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">
             <div>
               <div className="font-semibold">监听地址栈 (IP Stack)</div>
-              <div className="text-[var(--muted-foreground)] mt-0.5">
+              <div className="text-muted-foreground mt-0.5">
                 保存前自动核验所选节点是否具备对应公网 IPv4 / IPv6；Agent 自动折叠双栈重叠套接字
               </div>
             </div>
@@ -3042,13 +2995,13 @@ export function InboundsPage() {
                     className={`p-3 rounded-xl border text-left transition ${
                       active
                         ? 'pill-primary font-semibold flex-col items-start'
-                        : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
+                        : 'border-border bg-card hover:bg-accent'
                     }`}
                   >
                     <div>{title}</div>
                     <div
                       className={`font-mono font-normal mt-0.5 ${
-                        active ? 'opacity-80' : 'text-[var(--muted-foreground)]'
+                        active ? 'opacity-80' : 'text-muted-foreground'
                       }`}
                     >
                       {addr}
@@ -3083,7 +3036,7 @@ export function InboundsPage() {
         }
         onClose={() => setRealityProbeModalOpen(false)}
         footerLeft={
-          <span className="text-[11px] text-[var(--muted-foreground)]">
+          <span className="text-[11px] text-muted-foreground">
             {sniCatalogQuery.data?.synced_at
               ? `CatEacc 推荐池 · 每 ${sniCatalogQuery.data.sync_interval_hours ?? 24}h 自动同步 · 上次 ${formatDateTime(sniCatalogQuery.data.synced_at)}`
               : 'CatEacc 推荐池 · 每 24h 自动同步（内置基线）'}
@@ -3091,16 +3044,11 @@ export function InboundsPage() {
         }
         footer={
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setRealityProbeModalOpen(false)}
-              className="px-4 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--content)]"
-            >
+            <Button variant="outline" onClick={() => setRealityProbeModalOpen(false)}>
               关闭
-            </button>
+            </Button>
             {realityProbeRes?.ok && probeTargetTested && (
-              <button
-                type="button"
+              <Button
                 onClick={() => {
                   applyRealityTarget(
                     probeTargetTested,
@@ -3109,10 +3057,10 @@ export function InboundsPage() {
                   );
                   setRealityProbeModalOpen(false);
                 }}
-                className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
               >
-                ✅ 应用此目标并带出 SNI
-              </button>
+                <Check className="h-3.5 w-3.5" />
+                应用此目标并带出 SNI
+              </Button>
             )}
           </div>
         }
@@ -3126,14 +3074,13 @@ export function InboundsPage() {
           {/* 3x-ui style target input + instant probe */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[var(--foreground)]">自定义网址 / 域名探测</span>
-              <span className="text-[11px] text-[var(--muted-foreground)]">
+              <span className="font-semibold text-foreground">自定义网址 / 域名探测</span>
+              <span className="text-[11px] text-muted-foreground">
                 支持粘贴完整网址（自动清洗路径并补全 <code className="font-mono">:443</code>）
               </span>
             </div>
-            <div className="flex gap-2.5">
-              <input
-                type="text"
+            <div className="flex gap-2">
+              <Input
                 value={probeInput}
                 onChange={(e) => setProbeInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -3143,28 +3090,33 @@ export function InboundsPage() {
                   }
                 }}
                 placeholder="输入任意网址或域名，如 www.kernel.org / https://www.apple.com"
-                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[var(--content)] border border-[var(--border)] font-mono text-xs text-[var(--foreground)]"
+                className="flex-1 min-w-0 font-mono h-9"
               />
-              <button
-                type="button"
+              <Button
+                size="lg"
+                className="shrink-0 text-xs px-4"
                 disabled={realityProbeMutation.isPending || !draft.node_uuid}
                 onClick={() => void handleRealityProbe()}
-                className="shrink-0 px-5 py-2.5 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
               >
-                {realityProbeMutation.isPending ? '⏳ 探测中...' : '⚡ 开始探测'}
-              </button>
+                {realityProbeMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+                {realityProbeMutation.isPending ? '探测中...' : '开始探测'}
+              </Button>
             </div>
           </div>
 
           {/* 3x-ui style probe result card */}
           {realityProbeRes && (
             <div
-              className={`p-4 rounded-xl border space-y-3.5 ${
+              className={`p-4 rounded-xl border space-y-3.5 bg-muted/40 ${
                 realityProbeRes.ok && realityProbeRes.alpn === 'h2'
-                  ? 'border-[var(--success)] bg-[var(--content)]'
+                  ? 'border-[var(--success)]'
                   : realityProbeRes.ok
-                    ? 'border-[var(--warning)] bg-[var(--content)]'
-                    : 'border-[var(--error)] bg-[var(--content)]'
+                    ? 'border-[var(--warning)]'
+                    : 'border-[var(--error)]'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3187,8 +3139,8 @@ export function InboundsPage() {
                   <span className="font-mono font-semibold text-sm">{probeTargetTested}</span>
                 </div>
                 {realityProbeRes.ok && (
-                  <button
-                    type="button"
+                  <Button
+                    size="sm"
                     onClick={() => {
                       applyRealityTarget(
                         probeTargetTested,
@@ -3197,24 +3149,24 @@ export function InboundsPage() {
                       );
                       setRealityProbeModalOpen(false);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 whitespace-nowrap"
                   >
+                    <Check className="h-3 w-3" />
                     应用目标 + SNI
-                  </button>
+                  </Button>
                 )}
               </div>
 
               {realityProbeRes.ok ? (
                 <>
                   <div className="grid grid-cols-3 gap-3">
-                    <div className="px-3.5 py-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
-                      <div className="text-[11px] text-[var(--muted-foreground)]">TLS 版本</div>
+                    <div className="px-3.5 py-2.5 rounded-lg bg-card border border-border">
+                      <div className="text-[11px] text-muted-foreground">TLS 版本</div>
                       <div className="font-mono font-semibold text-sm mt-1 text-[var(--success)]">
                         {realityProbeRes.tls_version || (realityProbeRes.tls13 ? 'TLS 1.3' : '未知')}
                       </div>
                     </div>
-                    <div className="px-3.5 py-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
-                      <div className="text-[11px] text-[var(--muted-foreground)]">ALPN 协议</div>
+                    <div className="px-3.5 py-2.5 rounded-lg bg-card border border-border">
+                      <div className="text-[11px] text-muted-foreground">ALPN 协议</div>
                       <div
                         className={`font-mono font-semibold text-sm mt-1 ${
                           realityProbeRes.alpn === 'h2'
@@ -3225,8 +3177,8 @@ export function InboundsPage() {
                         {realityProbeRes.alpn || 'none'}
                       </div>
                     </div>
-                    <div className="px-3.5 py-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
-                      <div className="text-[11px] text-[var(--muted-foreground)]">节点握手延迟</div>
+                    <div className="px-3.5 py-2.5 rounded-lg bg-card border border-border">
+                      <div className="text-[11px] text-muted-foreground">节点握手延迟</div>
                       <div className="font-mono font-semibold text-sm mt-1 tabular-nums">
                         {realityProbeRes.rtt_ms} ms
                       </div>
@@ -3235,9 +3187,9 @@ export function InboundsPage() {
 
                   {realityProbeRes.san.length > 0 && (
                     <div className="space-y-2">
-                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                      <div className="text-[11px] text-muted-foreground">
                         证书 SAN 域名（点击可切换填入的 SNI，当前选中：
-                        <code className="font-mono text-[var(--foreground)] font-medium ml-1">
+                        <code className="font-mono text-foreground font-medium ml-1">
                           {probeSelectedSni || normalizeRealityTarget(probeTargetTested).host}
                         </code>
                         ）
@@ -3251,10 +3203,10 @@ export function InboundsPage() {
                               key={san}
                               type="button"
                               onClick={() => setProbeSelectedSni(cleanSan)}
-                              className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border transition ${
+                              className={`px-2.5 py-1 rounded-md font-mono text-[11px] border transition ${
                                 active
                                   ? 'pill-primary'
-                                  : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'
+                                  : 'border-border bg-card hover:bg-accent'
                               }`}
                             >
                               {san}
@@ -3266,7 +3218,7 @@ export function InboundsPage() {
                   )}
                 </>
               ) : (
-                <div className="px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] text-xs text-[var(--error)] font-mono break-all">
+                <div className="px-3 py-2 rounded-lg bg-card border border-border text-xs text-[var(--error)] font-mono break-all">
                   {realityProbeRes.error || 'TLS 1.3 握手失败，该域名不能用于 REALITY'}
                 </div>
               )}
@@ -3277,7 +3229,7 @@ export function InboundsPage() {
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-[var(--foreground)]">
+                <span className="font-semibold text-foreground">
                   CatEacc 非 CF 优选 SNI 推荐池
                 </span>
                 <Pill variant={sniCatalogQuery.data?.from_remote ? 'success' : 'muted'}>
@@ -3285,8 +3237,9 @@ export function InboundsPage() {
                 </Pill>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="sm"
                   disabled={refreshSniCatalogMutation.isPending}
                   onClick={() => {
                     setProbeModalError(null);
@@ -3294,12 +3247,15 @@ export function InboundsPage() {
                       onError: (err) => setProbeModalError(err),
                     });
                   }}
-                  className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs whitespace-nowrap disabled:opacity-50"
                 >
-                  {refreshSniCatalogMutation.isPending ? '⏳ 拉取中...' : '↻ 刷新推荐池'}
-                </button>
-                <button
-                  type="button"
+                  <RefreshCw
+                    className={`h-3 w-3 ${refreshSniCatalogMutation.isPending ? 'animate-spin' : ''}`}
+                  />
+                  {refreshSniCatalogMutation.isPending ? '拉取中...' : '刷新推荐池'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={realityBatchProbeMutation.isPending || !draft.node_uuid}
                   onClick={() => {
                     const grp = (sniCatalogQuery.data?.groups ?? []).find(
@@ -3307,10 +3263,14 @@ export function InboundsPage() {
                     );
                     void handleRealityGroupSpeedtest((grp?.items ?? []).map((x) => x.domain));
                   }}
-                  className="px-3 py-1.5 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-soft)] text-xs font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  {realityBatchProbeMutation.isPending ? '⏳ 测速中...' : '⚡ 并发测速本组'}
-                </button>
+                  {realityBatchProbeMutation.isPending ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Zap className="h-3 w-3" />
+                  )}
+                  {realityBatchProbeMutation.isPending ? '测速中...' : '并发测速本组'}
+                </Button>
               </div>
             </div>
 
@@ -3323,44 +3283,42 @@ export function InboundsPage() {
                     const active = grp.code === activeSniRegion;
                     const shortLabel = grp.code === 'GLOBAL' ? '全球通用' : grp.label.replace(/\s*\([A-Z]{2}\)$/, '');
                     return (
-                      <button
+                      <Button
                         key={grp.code}
-                        type="button"
+                        variant={active ? 'default' : 'outline'}
+                        size="sm"
                         onClick={() => setActiveSniRegion(grp.code)}
-                        className={`px-3 py-1.5 rounded-lg text-xs border transition whitespace-nowrap ${
-                          active
-                            ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)] font-medium'
-                            : 'bg-[var(--content)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]'
-                        }`}
                       >
                         {shortLabel}
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
 
-                <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--card)]">
-                  <table className="w-full text-xs text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                        <th className="py-2.5 px-4 font-medium">推荐域名</th>
-                        <th className="py-2.5 px-4 font-medium">站点说明</th>
-                        <th className="py-2.5 px-4 font-medium">节点实测</th>
-                        <th className="py-2.5 px-4 font-medium text-right">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--card-border)]">
+                <Card className="overflow-hidden">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead className="px-4">推荐域名</TableHead>
+                        <TableHead className="px-4">站点说明</TableHead>
+                        <TableHead className="px-4">节点实测</TableHead>
+                        <TableHead className="px-4 text-right">操作</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
                       {((sniCatalogQuery.data?.groups ?? []).find((g) => g.code === activeSniRegion)
                         ?.items ?? []
                       ).map((item) => {
                         const scan = realityScanMap[item.domain.toLowerCase()];
                         return (
-                          <tr key={item.domain} className="hover:bg-[var(--content)]">
-                            <td className="py-2.5 px-4 font-mono font-medium">{item.domain}</td>
-                            <td className="py-2.5 px-4 text-[var(--muted-foreground)]">
+                          <TableRow key={item.domain}>
+                            <TableCell className="py-2.5 px-4 font-mono font-medium">
+                              {item.domain}
+                            </TableCell>
+                            <TableCell className="py-2.5 px-4 text-muted-foreground">
                               {item.desc}
-                            </td>
-                            <td className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">
+                            </TableCell>
+                            <TableCell className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">
                               {scan ? (
                                 scan.ok ? (
                                   <span
@@ -3378,21 +3336,22 @@ export function InboundsPage() {
                                   </span>
                                 )
                               ) : (
-                                <span className="text-[var(--muted-foreground)]">--</span>
+                                <span className="text-muted-foreground">--</span>
                               )}
-                            </td>
-                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-2">
-                                <button
-                                  type="button"
+                            </TableCell>
+                            <TableCell className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
+                                  variant="outline"
+                                  size="xs"
                                   disabled={realityProbeMutation.isPending || !draft.node_uuid}
                                   onClick={() => void handleRealityProbe(item.domain)}
-                                  className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] disabled:opacity-50"
                                 >
                                   探测
-                                </button>
-                                <button
-                                  type="button"
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
                                   onClick={() => {
                                     applyRealityTarget(
                                       item.domain,
@@ -3403,18 +3362,17 @@ export function InboundsPage() {
                                     );
                                     setRealityProbeModalOpen(false);
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-[var(--primary-soft)] text-[var(--primary)] hover:opacity-85 font-medium"
                                 >
                                   选用
-                                </button>
+                                </Button>
                               </div>
-                            </td>
-                          </tr>
+                            </TableCell>
+                          </TableRow>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
+                    </TableBody>
+                  </Table>
+                </Card>
               </>
             )}
           </div>

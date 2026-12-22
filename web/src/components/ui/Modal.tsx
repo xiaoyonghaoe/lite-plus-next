@@ -1,4 +1,7 @@
-import { useEffect, type ReactNode } from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import { X } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { cn } from '@/lib/utils';
 
 export type ModalSize = 'lg' | 'md' | 'sm';
 
@@ -21,7 +24,7 @@ const sizeClassMap: Record<ModalSize, string> = {
 };
 
 /**
- * Rock-solid fixed-height centered modal (.modal-lg / .modal-md / .modal-sm).
+ * Accessible Radix Dialog-backed centered fixed-height modal (.modal-lg / .modal-md / .modal-sm).
  * Header, optional Tabs, and Footer stay locked with shrink-0; only body scrolls.
  */
 export function Modal({
@@ -35,83 +38,67 @@ export function Modal({
   footerLeft,
   children,
 }: ModalProps) {
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
-  if (!open) {
-    return null;
-  }
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      onClick={onClose}
+    <DialogPrimitive.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
     >
-      <div
-        className={`${sizeClassMap[size]} rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl text-xs`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="shrink-0 px-6 py-4 border-b border-[var(--border)] flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h3
-              className={`${
-                size === 'lg' ? 'text-base' : 'text-sm'
-              } font-semibold tracking-tight truncate`}
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 modal-backdrop data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
+        <DialogPrimitive.Content
+          aria-describedby={subtitle ? undefined : undefined}
+          className={cn(
+            sizeClassMap[size],
+            'fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-card text-card-foreground shadow-xl text-xs outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
+          )}
+        >
+          {/* Fixed Header */}
+          <div className="px-5 py-3.5 border-b border-border flex items-start justify-between gap-3 shrink-0">
+            <div className="min-w-0">
+              <DialogPrimitive.Title className="font-semibold text-sm tracking-tight truncate">
+                {title}
+              </DialogPrimitive.Title>
+              {subtitle ? (
+                <DialogPrimitive.Description className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                  {subtitle}
+                </DialogPrimitive.Description>
+              ) : (
+                <DialogPrimitive.Description className="sr-only">
+                  {title}
+                </DialogPrimitive.Description>
+              )}
+            </div>
+            <DialogPrimitive.Close
+              aria-label="关闭弹窗"
+              className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground transition shrink-0"
             >
-              {title}
-            </h3>
-            {subtitle && (
-              <p className="text-xs text-[var(--muted-foreground)] mt-0.5 truncate">{subtitle}</p>
-            )}
+              <X className="h-4 w-4" />
+            </DialogPrimitive.Close>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭弹框"
-            className="p-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--content)] text-xs text-[var(--foreground)] shrink-0 transition"
-          >
-            ✕
-          </button>
-        </div>
 
-        {tabs && (
-          <div className="shrink-0 px-6 pt-1.5 border-b border-[var(--border)] bg-[var(--card)] flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs">
-            {tabs}
+          {/* Optional Fixed Tab Bar */}
+          {tabs && (
+            <div className="px-5 pt-2.5 pb-2 border-b border-border shrink-0 overflow-x-auto bg-muted/35">
+              {tabs}
+            </div>
+          )}
+
+          {/* Scrollable Body */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4 scrollbar-thin">
+            {children}
           </div>
-        )}
 
-        <div className="flex-1 overflow-y-auto scrollbar-thin px-6 py-5 space-y-4">{children}</div>
-
-        {(footer || footerLeft) && (
-          <div
-            className={`shrink-0 px-6 py-3.5 border-t border-[var(--border)] bg-[var(--card)] flex items-center gap-2 ${
-              footerLeft ? 'justify-between' : 'justify-end'
-            }`}
-          >
-            {footerLeft ? (
-              <>
-                <div className="min-w-0 text-xs">{footerLeft}</div>
-                <div className="flex items-center gap-2 shrink-0">{footer}</div>
-              </>
-            ) : (
-              footer
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+          {/* Optional Fixed Footer */}
+          {(footer || footerLeft) && (
+            <div className="px-5 py-3 border-t border-border bg-muted/35 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">{footerLeft}</div>
+              <div className="flex items-center gap-2 shrink-0">{footer}</div>
+            </div>
+          )}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }

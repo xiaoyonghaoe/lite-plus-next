@@ -1,8 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
-import { formatApiError } from '../../lib/format';
+import { Loader2 } from 'lucide-react';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { toast } from 'sonner';
+import { formatApiError } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import { Pill, type PillVariant } from './Pill';
 
+/**
+ * Declarative Sonner Toast bridge: whenever `error` or `success` changes to a non-empty value,
+ * displays a compact floating shadcn/ui Sonner toast that auto-dismisses smoothly without shifting layout.
+ */
 export function FeedbackBanner({
   error,
   success,
@@ -19,119 +25,32 @@ export function FeedbackBanner({
   const text = isErr ? formatApiError(error) : (success ?? '');
   const messageKey = hasMessage ? `${isErr ? 'e' : 's'}:${text}` : '';
 
-  const [dismissedKey, setDismissedKey] = useState<string>('');
-  const [leaving, setLeaving] = useState(false);
-  const [paused, setPaused] = useState(false);
+  const lastShownKeyRef = useRef<string>('');
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
 
-  // Reset local dismiss/leave state whenever the message changes or clears.
   useEffect(() => {
-    setLeaving(false);
     if (!messageKey) {
-      setDismissedKey('');
+      lastShownKeyRef.current = '';
+      return;
     }
-  }, [messageKey]);
+    if (lastShownKeyRef.current === messageKey) return;
+    lastShownKeyRef.current = messageKey;
 
-  const visible = Boolean(messageKey) && dismissedKey !== messageKey;
-
-  useEffect(() => {
-    if (!visible || paused) return;
-    const ms = durationMs ?? (isErr ? 4000 : 2800);
-    let hideTimer: number | undefined;
-    const fadeTimer = window.setTimeout(() => {
-      setLeaving(true);
-      hideTimer = window.setTimeout(() => {
-        setDismissedKey(messageKey);
-        setLeaving(false);
-        onDismissRef.current?.();
-      }, 200);
-    }, ms);
-    return () => {
-      window.clearTimeout(fadeTimer);
-      if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+    const ms = durationMs ?? (isErr ? 4200 : 2800);
+    const opts = {
+      duration: ms,
+      onAutoClose: () => onDismissRef.current?.(),
+      onDismiss: () => onDismissRef.current?.(),
     };
-  }, [visible, paused, durationMs, isErr, messageKey]);
+    if (isErr) {
+      toast.error(text, opts);
+    } else {
+      toast.success(text, opts);
+    }
+  }, [messageKey, isErr, text, durationMs]);
 
-  if (!visible) return null;
-
-  const handleClose = () => {
-    setDismissedKey(messageKey);
-    setLeaving(false);
-    onDismissRef.current?.();
-  };
-
-  const toastNode = (
-    <div
-      className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] pointer-events-none px-4 w-full flex justify-center"
-      role={isErr ? 'alert' : 'status'}
-      aria-live={isErr ? 'assertive' : 'polite'}
-    >
-      <div
-        onMouseEnter={() => setPaused(true)}
-        onMouseLeave={() => setPaused(false)}
-        className={`pointer-events-auto inline-flex items-center gap-2 max-w-[420px] px-3.5 py-2 rounded-xl border shadow-lg text-xs backdrop-blur-md transition-all duration-200 ${
-          leaving ? 'opacity-0 -translate-y-1.5 scale-95' : 'toast-pop-in opacity-100 translate-y-0 scale-100'
-        } ${
-          isErr
-            ? 'border-[color-mix(in_srgb,var(--error)_45%,var(--border))] bg-[color-mix(in_srgb,var(--error)_10%,var(--card))] text-[var(--error)]'
-            : 'border-[color-mix(in_srgb,var(--success)_45%,var(--border))] bg-[color-mix(in_srgb,var(--success)_10%,var(--card))] text-[var(--success)]'
-        }`}
-      >
-        {isErr ? (
-          <svg
-            className="w-3.5 h-3.5 shrink-0"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <circle cx="12" cy="12" r="10" />
-            <line x1="12" y1="8" x2="12" y2="12" />
-            <line x1="12" y1="16" x2="12.01" y2="16" />
-          </svg>
-        ) : (
-          <svg
-            className="w-3.5 h-3.5 shrink-0"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <circle cx="12" cy="12" r="10" />
-            <path d="m9 12 2 2 4-4" />
-          </svg>
-        )}
-        <span className="font-medium leading-snug break-words">{text}</span>
-        <button
-          type="button"
-          onClick={handleClose}
-          className="shrink-0 p-0.5 rounded opacity-60 hover:opacity-100 transition"
-          aria-label="关闭提示"
-        >
-          <svg
-            className="w-3 h-3"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-          >
-            <path d="M18 6 6 18M6 6l12 12" />
-          </svg>
-        </button>
-      </div>
-    </div>
-  );
-
-  if (typeof document !== 'undefined') {
-    return createPortal(toastNode, document.body);
-  }
-  return toastNode;
+  return null;
 }
 
 export function KpiCard({
@@ -153,29 +72,31 @@ export function KpiCard({
 }) {
   const accentColor =
     accent === 'primary'
-      ? 'text-[var(--primary)]'
+      ? 'text-foreground'
       : accent === 'success'
         ? 'text-[var(--success)]'
         : accent === 'warning'
           ? 'text-[var(--warning)]'
           : accent === 'error'
             ? 'text-[var(--error)]'
-            : 'text-[var(--foreground)]';
+            : 'text-foreground';
 
   return (
-    <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-col justify-between">
+    <div className="p-4 rounded-xl bg-card border border-border shadow-sm flex flex-col justify-between">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-[var(--muted-foreground)]">{label}</span>
+        <span className="text-xs font-medium text-muted-foreground">{label}</span>
         {badge && <Pill variant={badgeVariant}>{badge}</Pill>}
       </div>
       <div
-        className={`mt-1 ${
-          valueClassName ?? 'text-xl font-bold tracking-tight'
-        } tabular-nums ${accentColor}`}
+        className={cn(
+          'mt-1.5 tabular-nums',
+          valueClassName ?? 'text-xl font-bold tracking-tight',
+          accentColor,
+        )}
       >
         {value}
       </div>
-      {sub && <div className="mt-1 text-[11px] text-[var(--muted-foreground)] truncate">{sub}</div>}
+      {sub && <div className="mt-1 text-[11px] text-muted-foreground truncate">{sub}</div>}
     </div>
   );
 }
@@ -190,9 +111,9 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="p-8 rounded-xl bg-[var(--card)] border border-dashed border-[var(--border)] text-center space-y-2 text-xs">
-      <div className="font-semibold text-[var(--foreground)]">{title}</div>
-      {description && <div className="text-[var(--muted-foreground)]">{description}</div>}
+    <div className="p-10 rounded-xl bg-card border border-dashed border-border text-center space-y-2 text-xs">
+      <div className="text-sm font-semibold text-foreground">{title}</div>
+      {description && <div className="text-muted-foreground max-w-md mx-auto">{description}</div>}
       {action && <div className="pt-2">{action}</div>}
     </div>
   );
@@ -200,8 +121,9 @@ export function EmptyState({
 
 export function LoadingBar({ text = '正在加载数据...' }: { text?: string }) {
   return (
-    <div className="p-6 rounded-xl bg-[var(--card)] border border-[var(--card-border)] text-center text-xs text-[var(--muted-foreground)]">
-      {text}
+    <div className="p-8 rounded-xl bg-card border border-border flex items-center justify-center gap-2 text-xs text-muted-foreground shadow-sm">
+      <Loader2 className="h-4 w-4 animate-spin" />
+      <span>{text}</span>
     </div>
   );
 }
@@ -224,8 +146,8 @@ export function PageTabs<T extends string>({
   right?: ReactNode;
 }) {
   return (
-    <div className="border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
-      <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap -mb-px">
+    <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 overflow-x-auto whitespace-nowrap border border-border/60">
         {tabs.map((tab) => {
           const isActive = tab.key === active;
           return (
@@ -233,11 +155,12 @@ export function PageTabs<T extends string>({
               key={tab.key}
               type="button"
               onClick={() => onChange(tab.key)}
-              className={`px-4 py-2.5 border-b-2 transition flex items-center gap-1.5 ${
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
                 isActive
-                  ? 'border-[var(--primary)] text-[var(--primary)] font-semibold'
-                  : 'border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-              }`}
+                  ? 'bg-card text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
             >
               <span>{tab.label}</span>
               {tab.badge && (
@@ -249,7 +172,7 @@ export function PageTabs<T extends string>({
           );
         })}
       </div>
-      {right && <div className="pb-2 flex flex-wrap items-center gap-2">{right}</div>}
+      {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
     </div>
   );
 }

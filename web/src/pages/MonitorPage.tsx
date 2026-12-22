@@ -1,4 +1,20 @@
+import {
+  Activity,
+  Check,
+  Globe,
+  Loader2,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  Server,
+  Trash2,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input, Label } from '@/components/ui/input';
+import { AppSelect, type SelectOption } from '@/components/ui/select';
 import {
   useDeleteMonitorTargetMutation,
   useMonitorTargets,
@@ -19,6 +35,9 @@ import { searchZstaticTargets } from '../lib/zstaticcdn';
 type MonitorKind = 'latency' | 'return_route';
 type ViewMode = 'server' | 'target';
 
+const NUMBER_INPUT_CLASS =
+  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
+
 const EXPECTED_ROUTE_PRESETS = [
   'CN2 GIA',
   'CN2 GT',
@@ -31,6 +50,28 @@ const EXPECTED_ROUTE_PRESETS = [
   'CMI',
   'CMNET',
 ] as const;
+
+const LATENCY_MODE_OPTIONS: readonly SelectOption[] = [
+  { value: 'tcping', label: 'tcping（推荐，绕过禁 ICMP）' },
+  { value: 'icmp', label: 'icmp (Ping)' },
+  { value: 'httping', label: 'httping' },
+];
+
+const RETURN_ROUTE_MODE_OPTIONS: readonly SelectOption[] = [
+  { value: 'traceroute', label: 'traceroute (ICMP/ICMPv6)' },
+];
+
+const IP_VERSION_OPTIONS: readonly SelectOption[] = [
+  { value: '4', label: 'IPv4' },
+  { value: '6', label: 'IPv6' },
+];
+
+const ISP_OPTIONS: readonly SelectOption[] = [
+  { value: 'telecom', label: '中国电信 (telecom)' },
+  { value: 'unicom', label: '中国联通 (unicom)' },
+  { value: 'mobile', label: '中国移动 (mobile)' },
+  { value: 'other', label: '其他 / BGP (other)' },
+];
 
 function regionFlag(region?: string): string {
   const raw = (region || '').trim();
@@ -91,6 +132,14 @@ export function MonitorPage() {
   const pingMutation = useRunPingMutation();
   const traceMutation = useRunTracerouteMutation();
   const [probingKey, setProbingKey] = useState<string | null>(null);
+
+  const expectedRouteOptions = useMemo<SelectOption[]>(() => {
+    const base = EXPECTED_ROUTE_PRESETS.map((r) => ({ value: r, label: r }));
+    if (draft.expected_route && !base.some((o) => o.value === draft.expected_route)) {
+      return [...base, { value: draft.expected_route, label: draft.expected_route }];
+    }
+    return base;
+  }, [draft.expected_route]);
 
   const handleInstantProbe = async (
     target: MonitorTargetItem,
@@ -312,37 +361,36 @@ export function MonitorPage() {
         onChange={setKind}
         right={
           <>
-            <div className="flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
               <button
                 type="button"
                 onClick={() => setViewMode('server')}
-                className={`px-2.5 py-1 rounded-md transition ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all ${
                   viewMode === 'server'
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                    : 'text-[var(--muted-foreground)]'
+                    ? 'bg-card text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                🖥️ 服务器视图
+                <Server className="h-3.5 w-3.5" />
+                <span>服务器视图</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('target')}
-                className={`px-2.5 py-1 rounded-md transition ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all ${
                   viewMode === 'target'
-                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                    : 'text-[var(--muted-foreground)]'
+                    ? 'bg-card text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                📡 监控节点视图
+                <Globe className="h-3.5 w-3.5" />
+                <span>监控节点视图</span>
               </button>
             </div>
-            <button
-              type="button"
-              onClick={openNew}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-            >
-              + 新增监控目标
-            </button>
+            <Button onClick={openNew}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增监控目标</span>
+            </Button>
           </>
         }
       />
@@ -357,51 +405,46 @@ export function MonitorPage() {
       />
 
       {/* Top Summary Strip with plain primary counter */}
-      <div className="px-4 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="text-[var(--muted-foreground)]">
+      <Card className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+          <Activity className="h-3.5 w-3.5 shrink-0 text-foreground" />
           {kind === 'latency' ? (
-            <>
-              ⚙️ <strong>监听绑定配置</strong>：点击标签即时切换哪些服务器监听哪些延迟目标（变更自动通过 WSS 下发探针）
-            </>
+            <span>
+              <strong className="text-foreground">监听绑定配置</strong>：点击标签即时切换哪些服务器监听哪些延迟目标（变更自动通过 WSS 下发探针）
+            </span>
           ) : (
-            <>
-              ⚙️ <strong>回程任务配置</strong>：配置每台服务器需要追踪的回程目标与期望线路（切线仅通知 1 次、恢复通知 1 次）
-            </>
+            <span>
+              <strong className="text-foreground">回程任务配置</strong>：配置每台服务器需要追踪的回程目标与期望线路（切线仅通知 1 次、恢复通知 1 次）
+            </span>
           )}
         </span>
-        <span className="text-[11px] font-medium text-[var(--primary)] tabular-nums">
+        <span className="text-[11px] font-medium text-foreground tabular-nums">
           {targets.length} 个{kind === 'latency' ? '延迟' : '回程'}目标 · {servers.length} 台服务器
         </span>
-      </div>
+      </Card>
 
       {targetsQuery.isLoading ? (
         <LoadingBar text="正在加载监控绑定配置..." />
       ) : targets.length === 0 ? (
         <EmptyState
           title="暂无监控目标"
-          description="点击右上角「+ 新增监控目标」，支持中文检索 zstaticcdn.com（例如输入「北京电信」自动带出 bj-ct-v4.ip.zstaticcdn.com:80）"
+          description="点击右上角「新增监控目标」，支持中文检索 zstaticcdn.com（例如输入「北京电信」自动带出 bj-ct-v4.ip.zstaticcdn.com:80）"
           action={
-            <button
-              type="button"
-              onClick={openNew}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              + 新增监控目标
-            </button>
+            <Button onClick={openNew}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增监控目标</span>
+            </Button>
           }
         />
       ) : viewMode === 'server' ? (
-        /* Server View: 1:1 Prototype Card Header + Unified Split-Chips (preserving live RTT/route & ⚡ instant probe) */
+        /* Server View: Card Header + Unified Split-Chips (preserving live RTT/route & instant probe) */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {servers.map((srv) => {
             const flag = regionFlag(srv.region_override || srv.region);
             const boundCount = targets.filter((t) => t.bound_node_uuids.includes(srv.uuid)).length;
             return (
-              <div
-                key={srv.uuid}
-                className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+              <Card key={srv.uuid} className="p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border">
                   <div className="min-w-0">
                     <div className="font-semibold text-sm truncate flex items-center gap-1.5">
                       <span>
@@ -414,26 +457,26 @@ export function MonitorPage() {
                         title={srv.online ? '在线' : '离线'}
                       />
                     </div>
-                    <div className="text-[11px] font-mono text-[var(--muted-foreground)] mt-0.5 tabular-nums">
+                    <div className="text-[11px] font-mono text-muted-foreground mt-0.5 tabular-nums">
                       {srv.ipv4 || srv.uuid.slice(0, 8)} · 已监听 {boundCount}/{targets.length} 个目标
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0 text-[11px]">
-                    <button
-                      type="button"
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, true)}
-                      className="text-[var(--primary)] hover:underline"
+                      className="text-foreground"
                     >
                       全选
-                    </button>
-                    <span className="text-[var(--border)]">|</span>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       onClick={() => void handleBatchServer(srv.uuid, false)}
-                      className="text-[var(--muted-foreground)] hover:underline"
                     >
                       清空
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -451,10 +494,10 @@ export function MonitorPage() {
                     return (
                       <div
                         key={t.id}
-                        className={`inline-flex items-center rounded-lg border overflow-hidden transition ${
+                        className={`inline-flex items-center rounded-lg border overflow-hidden transition-colors ${
                           bound
                             ? 'pill-primary font-medium'
-                            : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'
+                            : 'border-border bg-muted/40 text-muted-foreground hover:border-foreground/30 hover:text-foreground'
                         }`}
                       >
                         <button
@@ -463,7 +506,11 @@ export function MonitorPage() {
                           title={t.target}
                           className="px-2.5 py-1.5 flex items-center gap-1.5 tabular-nums"
                         >
-                          <span>{bound ? '✓' : '+'}</span>
+                          {bound ? (
+                            <Check className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <Plus className="h-3 w-3 shrink-0" />
+                          )}
                           <span>{t.name}</span>
                           <span className="font-mono text-[10px] opacity-70 uppercase">
                             {t.mode}
@@ -477,15 +524,16 @@ export function MonitorPage() {
                             type="button"
                             onClick={() => void handleToggleCnReachability(t, srv.uuid)}
                             title="切换大陆可达性联合判定"
-                            className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] ${
+                            className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] inline-flex items-center gap-0.5 ${
                               (t.cn_reachability_nodes ?? []).includes(srv.uuid)
                                 ? 'font-semibold text-[var(--success)]'
                                 : 'opacity-65 hover:opacity-100'
                             }`}
                           >
-                            {(t.cn_reachability_nodes ?? []).includes(srv.uuid)
-                              ? '大陆可达✓'
-                              : '大陆可达'}
+                            <span>大陆可达</span>
+                            {(t.cn_reachability_nodes ?? []).includes(srv.uuid) && (
+                              <Check className="h-2.5 w-2.5" />
+                            )}
                           </button>
                         )}
                         {bound && srv.online && (
@@ -494,24 +542,28 @@ export function MonitorPage() {
                             disabled={probingKey === probeKey}
                             onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
                             title="立即执行一次探测"
-                            className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 text-[10px] disabled:opacity-40"
+                            className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 disabled:opacity-40 inline-flex items-center"
                           >
-                            {probingKey === probeKey ? '…' : '⚡'}
+                            {probingKey === probeKey ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Play className="h-3 w-3" />
+                            )}
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => openEdit(t)}
                           title={`编辑 / 改名目标 ${t.name}`}
-                          className="px-1.5 py-1.5 border-l border-current/15 opacity-70 hover:opacity-100 text-[10px]"
+                          className="px-1.5 py-1.5 border-l border-current/15 opacity-70 hover:opacity-100 inline-flex items-center"
                         >
-                          ✏️
+                          <Pencil className="h-3 w-3" />
                         </button>
                       </div>
                     );
                   })}
                 </div>
-              </div>
+              </Card>
             );
           })}
         </div>
@@ -519,49 +571,43 @@ export function MonitorPage() {
         /* Target Node View */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {targets.map((t) => (
-            <div
-              key={t.id}
-              className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3"
-            >
-              <div className="flex items-start justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+            <Card key={t.id} className="p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-border">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-semibold text-sm">{t.name}</span>
-                    <span className="px-1.5 py-0.5 rounded pill-primary text-[10px] font-mono uppercase">
+                    <Pill variant="primary" className="text-[10px] font-mono uppercase px-1.5 py-0">
                       {t.mode} · {t.interval_sec}s
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded pill-muted text-[10px] font-mono">
+                    </Pill>
+                    <Pill variant="muted" className="text-[10px] font-mono px-1.5 py-0">
                       IPv{t.ip_version}
-                    </span>
+                    </Pill>
                     {t.expected_route && (
-                      <span className="px-1.5 py-0.5 rounded pill-success text-[10px]">
+                      <Pill variant="success" className="text-[10px] px-1.5 py-0">
                         期望: {t.expected_route}
-                      </span>
+                      </Pill>
                     )}
                   </div>
-                  <div className="font-mono text-[11px] text-[var(--muted-foreground)] mt-0.5 truncate">
+                  <div className="font-mono text-[11px] text-muted-foreground mt-0.5 truncate">
                     {t.target}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0 text-[11px]">
-                  <button
-                    type="button"
+                <div className="flex items-center gap-1 shrink-0">
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     onClick={() => void handleBatchTarget(t, true)}
-                    className="text-[var(--primary)] hover:underline"
+                    className="text-foreground"
                   >
                     全选
-                  </button>
-                  <span className="text-[var(--border)]">|</span>
-                  <button
-                    type="button"
-                    onClick={() => openEdit(t)}
-                    className="text-[var(--primary)] hover:underline"
-                  >
-                    编辑
-                  </button>
-                  <span className="text-[var(--border)]">|</span>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button variant="ghost" size="xs" onClick={() => openEdit(t)}>
+                    <Pencil className="h-3 w-3" />
+                    <span>编辑</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     onClick={() => {
                       if (window.confirm(`确认移除监控目标「${t.name}」？`)) {
                         deleteMutation.mutate(t.id, {
@@ -570,10 +616,11 @@ export function MonitorPage() {
                         });
                       }
                     }}
-                    className="text-[var(--error)] hover:underline"
+                    className="text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
                   >
-                    删除
-                  </button>
+                    <Trash2 className="h-3 w-3" />
+                    <span>删除</span>
+                  </Button>
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -592,10 +639,10 @@ export function MonitorPage() {
                   return (
                     <div
                       key={srv.uuid}
-                      className={`inline-flex items-center rounded-lg border overflow-hidden transition ${
+                      className={`inline-flex items-center rounded-lg border overflow-hidden transition-colors ${
                         bound
                           ? 'pill-primary font-medium'
-                          : 'border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'
+                          : 'border-border bg-muted/40 text-muted-foreground hover:border-foreground/30 hover:text-foreground'
                       }`}
                     >
                       <button
@@ -603,7 +650,11 @@ export function MonitorPage() {
                         onClick={() => void handleToggleBinding(t, srv.uuid)}
                         className="px-2.5 py-1.5 flex items-center gap-1.5 tabular-nums"
                       >
-                        <span>{bound ? '✓' : '+'}</span>
+                        {bound ? (
+                          <Check className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Plus className="h-3 w-3 shrink-0" />
+                        )}
                         <span>
                           {flag} {srv.name}
                         </span>
@@ -616,15 +667,16 @@ export function MonitorPage() {
                           type="button"
                           onClick={() => void handleToggleCnReachability(t, srv.uuid)}
                           title="切换大陆可达性联合判定"
-                          className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] ${
+                          className={`px-1.5 py-1.5 border-l border-current/15 text-[10px] inline-flex items-center gap-0.5 ${
                             (t.cn_reachability_nodes ?? []).includes(srv.uuid)
                               ? 'font-semibold text-[var(--success)]'
                               : 'opacity-65 hover:opacity-100'
                           }`}
                         >
-                          {(t.cn_reachability_nodes ?? []).includes(srv.uuid)
-                            ? '大陆可达✓'
-                            : '大陆可达'}
+                          <span>大陆可达</span>
+                          {(t.cn_reachability_nodes ?? []).includes(srv.uuid) && (
+                            <Check className="h-2.5 w-2.5" />
+                          )}
                         </button>
                       )}
                       {bound && srv.online && (
@@ -633,16 +685,20 @@ export function MonitorPage() {
                           disabled={probingKey === probeKey}
                           onClick={() => void handleInstantProbe(t, srv.uuid, srv.name)}
                           title="立即执行一次探测"
-                          className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 text-[10px] disabled:opacity-40"
+                          className="px-1.5 py-1.5 border-l border-current/15 opacity-75 hover:opacity-100 disabled:opacity-40 inline-flex items-center"
                         >
-                          {probingKey === probeKey ? '…' : '⚡'}
+                          {probingKey === probeKey ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Play className="h-3 w-3" />
+                          )}
                         </button>
                       )}
                     </div>
                   );
                 })}
               </div>
-            </div>
+            </Card>
           ))}
         </div>
       )}
@@ -656,33 +712,33 @@ export function MonitorPage() {
         onClose={() => setModalOpen(false)}
         footer={
           <div className="w-full flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setModalOpen(false)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+            <Button variant="outline" onClick={() => setModalOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
               disabled={upsertMutation.isPending || !draft.name.trim() || !draft.target.trim()}
               onClick={() => void handleSaveTarget()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
             >
               保存监控目标
-            </button>
+            </Button>
           </div>
         }
       >
-        <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2.5">
-          <div className="font-semibold">🔍 zstaticcdn.com 全国 31 省市三网一键检索</div>
-          <input
-            type="text"
-            value={zQuery}
-            onChange={(e) => setZQuery(e.target.value)}
-            placeholder="输入省市+运营商，如「北京电信」「上海联通」「深圳移动 v6」..."
-            className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-          />
+        <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2.5">
+          <div className="font-semibold flex items-center gap-1.5">
+            <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>zstaticcdn.com 全国 31 省市三网一键检索</span>
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="text"
+              value={zQuery}
+              onChange={(e) => setZQuery(e.target.value)}
+              placeholder="输入省市+运营商，如「北京电信」「上海联通」「深圳移动 v6」..."
+              className="pl-8"
+            />
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto scrollbar-thin">
             {zSuggestions.map((item) => (
               <button
@@ -698,7 +754,7 @@ export function MonitorPage() {
                     isp: item.isp,
                   }))
                 }
-                className="p-2 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-left transition"
+                className="p-2 rounded-lg border border-border bg-card hover:border-foreground/40 text-left transition-colors"
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="font-semibold">{item.label}</span>
@@ -706,7 +762,7 @@ export function MonitorPage() {
                     tcping :80
                   </Pill>
                 </div>
-                <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate mt-0.5">
+                <div className="font-mono text-[10px] text-muted-foreground truncate mt-0.5">
                   {item.target}
                 </div>
               </button>
@@ -715,98 +771,73 @@ export function MonitorPage() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">目标展示名称 *</span>
-            <input
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">目标展示名称 *</Label>
+            <Input
               type="text"
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
               placeholder="北京电信"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
             />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">探测地址 (Host / IP:Port) *</span>
-            <input
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">探测地址 (Host / IP:Port) *</Label>
+            <Input
               type="text"
               value={draft.target}
               onChange={(e) => setDraft({ ...draft, target: e.target.value })}
               placeholder="bj-ct-v4.ip.zstaticcdn.com:80"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+              className="font-mono"
             />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">探测模式</span>
-            <select
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">探测模式</Label>
+            <AppSelect
               value={draft.mode}
-              onChange={(e) =>
-                setDraft({ ...draft, mode: e.target.value as MonitorTargetItem['mode'] })
-              }
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              {draft.kind === 'latency' ? (
-                <>
-                  <option value="tcping">tcping（推荐，绕过禁 ICMP）</option>
-                  <option value="icmp">icmp (Ping)</option>
-                  <option value="httping">httping</option>
-                </>
-              ) : (
-                <option value="traceroute">traceroute (ICMP/ICMPv6)</option>
-              )}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">探测间隔 (秒)</span>
+              onValueChange={(v) => setDraft({ ...draft, mode: v as MonitorTargetItem['mode'] })}
+              options={draft.kind === 'latency' ? LATENCY_MODE_OPTIONS : RETURN_ROUTE_MODE_OPTIONS}
+              ariaLabel="探测模式"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">探测间隔 (秒)</Label>
             <NumberInput
               min={15}
               value={draft.interval_sec}
               onChange={(v) => setDraft({ ...draft, interval_sec: v })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+              className={`${NUMBER_INPUT_CLASS} font-mono`}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">IP 协议栈 (ip_version)</span>
-            <select
-              value={draft.ip_version}
-              onChange={(e) =>
-                setDraft({ ...draft, ip_version: Number(e.target.value) === 6 ? 6 : 4 })
-              }
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value={4}>IPv4</option>
-              <option value={6}>IPv6</option>
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">运营商标签 (isp)</span>
-            <select
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">IP 协议栈 (ip_version)</Label>
+            <AppSelect
+              value={String(draft.ip_version)}
+              onValueChange={(v) => setDraft({ ...draft, ip_version: Number(v) === 6 ? 6 : 4 })}
+              options={IP_VERSION_OPTIONS}
+              ariaLabel="IP 协议栈"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">运营商标签 (isp)</Label>
+            <AppSelect
               value={draft.isp}
-              onChange={(e) => setDraft({ ...draft, isp: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="telecom">中国电信 (telecom)</option>
-              <option value="unicom">中国联通 (unicom)</option>
-              <option value="mobile">中国移动 (mobile)</option>
-              <option value="other">其他 / BGP (other)</option>
-            </select>
-          </label>
+              onValueChange={(v) => setDraft({ ...draft, isp: v })}
+              options={ISP_OPTIONS}
+              ariaLabel="运营商标签"
+            />
+          </div>
           {draft.kind === 'return_route' && (
-            <label className="space-y-1 sm:col-span-2">
-              <span className="text-[var(--muted-foreground)]">期望基准回程线路</span>
-              <select
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label className="text-muted-foreground">期望基准回程线路</Label>
+              <AppSelect
                 value={draft.expected_route}
-                onChange={(e) => setDraft({ ...draft, expected_route: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                {EXPECTED_ROUTE_PRESETS.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onValueChange={(v) => setDraft({ ...draft, expected_route: v })}
+                options={expectedRouteOptions}
+                ariaLabel="期望基准回程线路"
+              />
+            </div>
           )}
-          <div className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+          <div className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-muted/40 border border-border">
             <span>新接入服务器自动挂载此目标</span>
             <Switch
               checked={draft.kind === 'latency' ? draft.default_on : draft.apply_to_new}

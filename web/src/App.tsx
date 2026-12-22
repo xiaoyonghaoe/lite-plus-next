@@ -1,9 +1,12 @@
-import { lazy, Suspense, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Loader2 } from 'lucide-react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Toaster } from 'sonner';
 import { authKeys, useInstallStatus, useMe } from './api/auth';
 import { setUnauthorizedHandler } from './api/client';
 import { LoadingBar } from './components/ui/Feedback';
+import { TooltipProvider } from './components/ui/overlays';
 import { AppShell } from './layouts/AppShell';
 import { InstallPage } from './pages/InstallPage';
 import { LoginPage } from './pages/LoginPage';
@@ -70,8 +73,9 @@ function RootGate() {
 
   if (installQuery.isLoading || (installed === true && meQuery.isLoading)) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--background)] text-[var(--muted-foreground)] text-xs">
-        正在加载控制面状态...
+      <div className="min-h-screen flex items-center justify-center gap-2 bg-background text-muted-foreground text-xs">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        <span>正在加载控制面状态...</span>
       </div>
     );
   }
@@ -123,8 +127,18 @@ function RootGate() {
 
 export function App() {
   return (
-    <BrowserRouter>
-      <RootGate />
-    </BrowserRouter>
+    <TooltipProvider delayDuration={200}>
+      <BrowserRouter>
+        <RootGate />
+        <Toaster
+          position="top-center"
+          richColors
+          closeButton
+          toastOptions={{
+            className: 'text-xs font-sans',
+          }}
+        />
+      </BrowserRouter>
+    </TooltipProvider>
   );
 }

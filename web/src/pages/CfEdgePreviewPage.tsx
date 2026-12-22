@@ -1,4 +1,9 @@
+import { Cloud, KeyRound, LayoutGrid, List, Shield } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input, Label } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import {
   useCfEdgeConfig,
   useDashboardSummary,
@@ -222,9 +227,10 @@ export function CfEdgePreviewPage() {
   return (
     <section className="space-y-4 text-xs">
       {/* Dual-Mode Isolation Switcher Bar (Admin-only preview control) */}
-      <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3">
+      <Card className="p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5">
           <div className="font-semibold flex items-center gap-2">
+            <Cloud className="h-4 w-4 text-muted-foreground" />
             <span>Cloudflare Pages 边缘双页面隔离预览</span>
             <Pill variant={mode === 'public' ? 'success' : 'warning'}>
               {mode === 'public'
@@ -232,44 +238,46 @@ export function CfEdgePreviewPage() {
                 : `页面 B：/${adminUuid} (2FA 管理)`}
             </Pill>
           </div>
-          <div className="text-[11px] text-[var(--muted-foreground)]">
+          <div className="text-[11px] text-muted-foreground">
             {mode === 'public'
               ? '生产版根路径 `/` 严格不渲染任何 SSH 按钮、不泄露 admin UUID、仅读取 PUBLIC_KV（隐藏节点与公网 IP 已自动脱敏）'
               : '隐藏 UUID 路径经 CF Pages Functions 服务端比对 SSH_SECRET_KV，额外展示 SSH 2FA 临时开关；错路径一律 404'}
           </div>
         </div>
-        <div className="flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--content)]">
+        <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60">
           <button
             type="button"
             onClick={() => setMode('public')}
-            className={`px-3 py-1.5 rounded-md font-medium transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition ${
               mode === 'public'
-                ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                : 'text-[var(--muted-foreground)]'
+                ? 'bg-card text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            🌐 公开探针 (/)
+            <Cloud className="h-3.5 w-3.5" />
+            <span>公开探针 (/)</span>
           </button>
           <button
             type="button"
             onClick={() => setMode('admin')}
-            className={`px-3 py-1.5 rounded-md font-medium transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition ${
               mode === 'admin'
-                ? 'bg-[var(--warning)] text-white'
-                : 'text-[var(--muted-foreground)]'
+                ? 'bg-[var(--warning)] text-white shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            🔐 管理探针 (/&lt;uuid&gt;)
+            <Shield className="h-3.5 w-3.5" />
+            <span>管理探针 (/&lt;uuid&gt;)</span>
           </button>
         </div>
-      </div>
+      </Card>
 
       <FeedbackBanner error={serversQuery.error || edgeQuery.error || summaryQuery.error} />
 
       {/* Simulated CF Pages Browser Shell */}
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] overflow-hidden shadow-sm">
+      <div className="rounded-2xl border border-border bg-background overflow-hidden shadow-sm">
         {/* Lite-Theme Top Header Bar (Search + Sync only; Sort & Layout live in Filter Bar below Hero) */}
-        <div className="px-4 sm:px-6 py-3 bg-[var(--card)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 sm:px-6 py-3 bg-card border-b border-border flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="grid grid-cols-2 gap-0.5 w-6 h-6 shrink-0">
               <span className="rounded-[3px] bg-[var(--foreground)]" />
@@ -279,27 +287,23 @@ export function CfEdgePreviewPage() {
             </div>
             <div className="text-sm font-bold tracking-tight flex items-center gap-2 flex-wrap">
               <span>Lite-Plus</span>
-              <span
-                className={`text-xs font-normal px-2 py-0.5 rounded-full font-mono ${
-                  mode === 'public' ? 'pill-success' : 'pill-warning'
-                }`}
-              >
+              <Pill variant={mode === 'public' ? 'success' : 'warning'} className="font-mono font-normal">
                 {mode === 'public'
                   ? `${baseDomain.replace(/^https?:\/\//, '')}/ · KV ${edge?.probe_push_interval_min ?? 3}分钟快照`
                   : `${baseDomain.replace(/^https?:\/\//, '')}/${adminUuid}`}
-              </span>
+              </Pill>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <input
+            <Input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索服务器名称 / 地区..."
-              className="w-44 sm:w-52 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
+              className="w-44 sm:w-52"
             />
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] tabular-nums">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-card text-muted-foreground tabular-nums">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
               <span>上次同步 {syncClock} · 严格脱敏</span>
             </span>
@@ -437,7 +441,7 @@ export function CfEdgePreviewPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] cursor-pointer select-none">
+              <label className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-card text-muted-foreground shadow-sm cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={showBilling}
@@ -446,39 +450,43 @@ export function CfEdgePreviewPage() {
                 />
                 <span>显示月费估算</span>
               </label>
-              <select
+              <AppSelect
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                className="px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                <option value="default">默认排序</option>
-                <option value="online">在线优先</option>
-                <option value="cpu">CPU 从高到低</option>
-                <option value="latency">延迟从低到高</option>
-                <option value="traffic">流量使用率从高到低</option>
-              </select>
-              <div className="flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                onValueChange={(v) => setSortBy(v as typeof sortBy)}
+                ariaLabel="服务器排序方式"
+                className="w-40"
+                options={[
+                  { value: 'default', label: '默认排序' },
+                  { value: 'online', label: '在线优先' },
+                  { value: 'cpu', label: 'CPU 从高到低' },
+                  { value: 'latency', label: '延迟从低到高' },
+                  { value: 'traffic', label: '流量使用率从高到低' },
+                ]}
+              />
+              <div className="inline-flex items-center rounded-lg bg-muted p-0.5 border border-border/60">
                 <button
                   type="button"
                   onClick={() => setLayout('grid')}
-                  className={`px-2.5 py-1 rounded-md transition ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs transition ${
                     layout === 'grid'
-                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                      : 'text-[var(--muted-foreground)]'
+                      ? 'bg-card text-foreground shadow-sm font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  卡片
+                  <LayoutGrid className="h-3 w-3" />
+                  <span>卡片</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setLayout('list')}
-                  className={`px-2.5 py-1 rounded-md transition ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs transition ${
                     layout === 'list'
-                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                      : 'text-[var(--muted-foreground)]'
+                      ? 'bg-card text-foreground shadow-sm font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  列表
+                  <List className="h-3 w-3" />
+                  <span>列表</span>
                 </button>
               </div>
             </div>
@@ -540,18 +548,18 @@ export function CfEdgePreviewPage() {
                         {s.online ? '● 在线' : '● 离线'}
                       </span>
                       {mode === 'admin' && (
-                        <button
-                          type="button"
+                        <Button
+                          size="xs"
                           onClick={(e) => {
                             e.stopPropagation();
                             setKnockServer(s);
                             setKnockFeedback(null);
                             setKnockError(null);
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-[11px]"
                         >
-                          🔐 SSH 2FA
-                        </button>
+                          <KeyRound className="h-3 w-3" />
+                          <span>SSH 2FA</span>
+                        </Button>
                       )}
                     </div>
                   </div>
@@ -888,23 +896,23 @@ export function CfEdgePreviewPage() {
                       {/* ONLY rendered in Admin Probe Mode (`/<probe_admin_uuid>`); NEVER rendered on `/` */}
                       {mode === 'admin' && (
                         <div
-                          className="pt-2.5 border-t border-dashed border-[var(--border)] flex items-center justify-between gap-2"
+                          className="pt-2.5 border-t border-dashed border-border flex items-center justify-between gap-2"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <Pill variant={s.ssh_whitelist_enabled ? 'primary' : 'muted'}>
                             {s.ssh_whitelist_enabled ? 'SSH 收紧中' : 'SSH 未收紧'}
                           </Pill>
-                          <button
-                            type="button"
+                          <Button
+                            size="xs"
                             onClick={() => {
                               setKnockServer(s);
                               setKnockFeedback(null);
                               setKnockError(null);
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-[11px]"
                           >
-                            🔐 2FA 开启 / 关闭 SSH
-                          </button>
+                            <KeyRound className="h-3 w-3" />
+                            <span>2FA 开启 / 关闭 SSH</span>
+                          </Button>
                         </div>
                       )}
                     </div>
@@ -930,34 +938,24 @@ export function CfEdgePreviewPage() {
         title={`节点脱敏详情 · ${detailServer?.name ?? ''}`}
         subtitle="公开边缘视图仅展示脱敏规格与流量进度，不含真实 IP 或密钥"
         onClose={() => setDetailServer(null)}
-        footer={
-          <div className="w-full flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => setDetailServer(null)}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              关闭
-            </button>
-          </div>
-        }
+        footer={<Button onClick={() => setDetailServer(null)}>关闭</Button>}
       >
         {detailServer && (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2.5">
-              <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
-                <div className="text-[var(--muted-foreground)]">地区</div>
+              <div className="p-3 rounded-lg bg-muted/45 border border-border">
+                <div className="text-muted-foreground">地区</div>
                 <div className="font-semibold mt-0.5">
                   {detailServer.region_override || detailServer.region || 'Global'}
                 </div>
               </div>
-              <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
-                <div className="text-[var(--muted-foreground)]">标称带宽</div>
+              <div className="p-3 rounded-lg bg-muted/45 border border-border">
+                <div className="text-muted-foreground">标称带宽</div>
                 <div className="font-semibold mt-0.5">{detailServer.bandwidth_text || '--'}</div>
               </div>
             </div>
-            <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
-              <div className="text-[var(--muted-foreground)]">本月已用 / 限额</div>
+            <div className="p-3 rounded-lg bg-muted/45 border border-border">
+              <div className="text-muted-foreground">本月已用 / 限额</div>
               <div className="font-mono font-semibold mt-0.5">
                 {formatBytes(detailServer.month_used_bytes ?? 0)} /{' '}
                 {detailServer.traffic_limit_bytes > 0
@@ -966,7 +964,7 @@ export function CfEdgePreviewPage() {
               </div>
             </div>
             {detailServer.public_remark && (
-              <div className="text-[var(--muted-foreground)]">
+              <div className="text-muted-foreground">
                 公开备注：{detailServer.public_remark}
               </div>
             )}
@@ -981,64 +979,60 @@ export function CfEdgePreviewPage() {
         title={`主控直连临时开关 SSH · ${knockServer?.name ?? ''}`}
         subtitle="面板内预览使用当前管理员会话直接调用真实 SSH 临时放行接口（CF 边缘生产页通过 TOTP POST /api/ssh/knock 触发）"
         onClose={() => setKnockServer(null)}
+        footerLeft={
+          <Button
+            variant="destructive"
+            disabled={sshTempMutation.isPending}
+            onClick={() => void handleAdminPreviewSsh('close')}
+          >
+            立即关闭 SSH
+          </Button>
+        }
         footer={
-          <div className="w-full flex items-center justify-between gap-2">
-            <button
-              type="button"
+          <>
+            <Button variant="outline" onClick={() => setKnockServer(null)}>
+              关闭
+            </Button>
+            <Button
               disabled={sshTempMutation.isPending}
-              onClick={() => void handleAdminPreviewSsh('close')}
-              className="px-3 py-2 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium disabled:opacity-50"
+              onClick={() => void handleAdminPreviewSsh('open')}
             >
-              立即关闭 SSH
-            </button>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setKnockServer(null)}
-                className="px-3 py-2 rounded-lg border border-[var(--border)]"
-              >
-                关闭
-              </button>
-              <button
-                type="button"
-                disabled={sshTempMutation.isPending}
-                onClick={() => void handleAdminPreviewSsh('open')}
-                className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-              >
-                {sshTempMutation.isPending ? '下发中...' : '临时开启 SSH'}
-              </button>
-            </div>
-          </div>
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>{sshTempMutation.isPending ? '下发中...' : '临时开启 SSH'}</span>
+            </Button>
+          </>
         }
       >
         <div className="space-y-3">
-          <div className="p-2.5 rounded-lg bg-[var(--content)] border border-[var(--card-border)] text-[11px] text-[var(--muted-foreground)]">
+          <div className="p-2.5 rounded-lg bg-muted/45 border border-border text-[11px] text-muted-foreground">
             当前处于<strong>主控后台管理会话</strong>，操作将真实下发至{' '}
             <code className="font-mono">POST /api/v1/firewall/ssh/nodes/{'{uuid}'}/temp</code>。
           </div>
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">放行范围</span>
-            <select
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">放行范围</Label>
+            <AppSelect
               value={knockScope}
-              onChange={(e) => setKnockScope(e.target.value as 'my_ip' | 'all')}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="my_ip">仅放行当前访问 IP (my_ip)</option>
-              <option value="all">临时对全公网放行 (all)</option>
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">自动关闭时长 (TTL)</span>
-            <select
-              value={knockTtlSec}
-              onChange={(e) => setKnockTtlSec(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value={900}>15 分钟</option>
-              <option value={1800}>30 分钟（推荐）</option>
-              <option value={7200}>2 小时</option>
-            </select>
-          </label>
+              onValueChange={(v) => setKnockScope(v as 'my_ip' | 'all')}
+              ariaLabel="放行范围"
+              options={[
+                { value: 'my_ip', label: '仅放行当前访问 IP (my_ip)' },
+                { value: 'all', label: '临时对全公网放行 (all)' },
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">自动关闭时长 (TTL)</Label>
+            <AppSelect
+              value={String(knockTtlSec)}
+              onValueChange={(v) => setKnockTtlSec(Number(v))}
+              ariaLabel="自动关闭时长"
+              options={[
+                { value: '900', label: '15 分钟' },
+                { value: '1800', label: '30 分钟（推荐）' },
+                { value: '7200', label: '2 小时' },
+              ]}
+            />
+          </div>
           <FeedbackBanner
             error={knockError}
             success={knockFeedback}

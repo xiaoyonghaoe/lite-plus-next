@@ -1,4 +1,25 @@
+import {
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/card';
+import { Input, Label } from '@/components/ui/input';
+import { AppSelect } from '@/components/ui/select';
 import {
   useBillingRecords,
   useBillingRenewalPlan,
@@ -504,41 +525,38 @@ export function BillingPage() {
         onChange={setTab}
         right={
           <>
-            <div className="flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+            <div className="inline-flex items-center rounded-lg bg-muted p-0.5 border border-border/60">
               {(['CNY', 'USD'] as const).map((c) => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setCurrency(c)}
-                  className={`px-2.5 py-1 rounded-md transition ${
+                  className={`px-2.5 py-1 rounded-md text-xs transition ${
                     currency === c
-                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                      : 'text-[var(--muted-foreground)]'
+                      ? 'bg-card text-foreground shadow-sm font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {c === 'CNY' ? 'CNY ¥' : 'USD $'}
                 </button>
               ))}
             </div>
-            <button
-              type="button"
+            <Button
+              variant="outline"
               disabled={refreshFxMutation.isPending}
               onClick={() => void handleRefreshFx()}
               title="点击从 Frankfurter 立即刷新最新汇率"
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] whitespace-nowrap tabular-nums disabled:opacity-50"
+              className="hidden sm:inline-flex text-muted-foreground hover:text-foreground tabular-nums"
             >
               <span>1 USD = {usdToCny.toFixed(2)} CNY</span>
-              <span className="text-[var(--primary)]">
-                {refreshFxMutation.isPending ? '…' : '↻'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAddOpen(true)}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition whitespace-nowrap"
-            >
-              + 新增消费记录
-            </button>
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-primary ${refreshFxMutation.isPending ? 'animate-spin' : ''}`}
+              />
+            </Button>
+            <Button onClick={() => setAddOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增消费记录</span>
+            </Button>
           </>
         }
       />
@@ -557,11 +575,11 @@ export function BillingPage() {
         <div className="space-y-3.5">
           {/* Top Row: Left 5-col Unified Summary Card | Right 7-col Interactive Calendar */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-stretch">
-            <div className="md:col-span-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] p-4 flex flex-col justify-between gap-3.5">
+            <Card className="md:col-span-5 p-4 flex flex-col justify-between gap-3.5">
               {/* Hero Spend Header */}
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="text-xs text-[var(--muted-foreground)]">
+                  <div className="text-xs text-muted-foreground">
                     {calMode === 'month'
                       ? `${calYear}年 实付消费总额`
                       : `${calYear}年${calMonth}月 实付消费`}
@@ -570,28 +588,28 @@ export function BillingPage() {
                     {formatMicros(kpiPaidDisplayMicros, currency)}
                   </div>
                 </div>
-                <span className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--card-border)] text-[11px] text-[var(--muted-foreground)] tabular-nums whitespace-nowrap">
+                <span className="px-2 py-1 rounded-lg bg-muted/60 border border-border text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">
                   原币种 {formatMicros(kpiPaidUsdMicros, 'USD')}
                 </span>
               </div>
 
               {/* 3-Column Compact Metric Strip */}
-              <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[var(--content)] border border-[var(--card-border)]">
+              <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-muted/45 border border-border">
                 <div className="px-1">
-                  <div className="text-[11px] text-[var(--muted-foreground)]">周期入账</div>
+                  <div className="text-[11px] text-muted-foreground">周期入账</div>
                   <div className="mt-0.5 text-sm font-bold tabular-nums">{kpiPaidRows.length} 笔</div>
-                  <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)] truncate">
+                  <div className="mt-0.5 text-[10px] text-muted-foreground truncate">
                     续费 {kpiPaidRows.length - kpiExtraCount} · 附加 {kpiExtraCount}
                   </div>
                 </div>
-                <div className="px-2 border-x border-[var(--card-border)]">
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                <div className="px-2 border-x border-border">
+                  <div className="text-[11px] text-muted-foreground">
                     {calMode === 'month' ? '月均消费' : '当月日均'}
                   </div>
                   <div className="mt-0.5 text-sm font-bold tabular-nums">
                     {formatMicros(avgDisplayMicros, currency)}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)] truncate">
+                  <div className="mt-0.5 text-[10px] text-muted-foreground truncate">
                     {calMode === 'month'
                       ? activePaidMonthsCount > 0
                         ? `${activePaidMonthsCount} 个消费月`
@@ -600,34 +618,34 @@ export function BillingPage() {
                   </div>
                 </div>
                 <div className="px-1">
-                  <div className="text-[11px] text-[var(--muted-foreground)]">周期待续</div>
+                  <div className="text-[11px] text-muted-foreground">周期待续</div>
                   <div
                     className={`mt-0.5 text-sm font-bold tabular-nums ${
                       kpiUpcomingDisplayMicros > 0
                         ? 'text-[var(--warning)]'
-                        : 'text-[var(--muted-foreground)]'
+                        : 'text-muted-foreground'
                     }`}
                   >
                     {formatMicros(kpiUpcomingDisplayMicros, currency)}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)] truncate">
+                  <div className="mt-0.5 text-[10px] text-muted-foreground truncate">
                     {kpiUpcomingRows.length > 0 ? `${kpiUpcomingRows.length} 笔待续费` : '无待续条目'}
                   </div>
                 </div>
               </div>
 
               {/* Dynamic Expense Breakdown (By Type + Top Servers) */}
-              <div className="space-y-3 pt-1 border-t border-[var(--card-border)]">
+              <div className="space-y-3 pt-1 border-t border-border">
                 {kpiPaidRows.length === 0 ? (
-                  <div className="py-6 text-center text-[11px] text-[var(--muted-foreground)]">
+                  <div className="py-6 text-center text-[11px] text-muted-foreground">
                     当前周期暂无实付消费构成数据
                   </div>
                 ) : (
                   <>
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="font-medium text-[var(--muted-foreground)]">费用类型构成</span>
-                        <div className="flex flex-wrap items-center gap-2.5 text-[10px] text-[var(--muted-foreground)] tabular-nums">
+                        <span className="font-medium text-muted-foreground">费用类型构成</span>
+                        <div className="flex flex-wrap items-center gap-2.5 text-[10px] text-muted-foreground tabular-nums">
                           {typeBreakdown.map((b) => (
                             <span key={b.key} className="inline-flex items-center gap-1">
                               <span
@@ -643,7 +661,7 @@ export function BillingPage() {
                           ))}
                         </div>
                       </div>
-                      <div className="h-2 rounded-full bg-[var(--content)] overflow-hidden flex gap-0.5">
+                      <div className="h-2 rounded-full bg-muted overflow-hidden flex gap-0.5">
                         {typeBreakdown.map((b) => (
                           <div
                             key={b.key}
@@ -663,7 +681,7 @@ export function BillingPage() {
                     </div>
 
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                         <span className="font-medium">服务器支出排行</span>
                         <span className="text-[10px]">按实付折算</span>
                       </div>
@@ -680,14 +698,14 @@ export function BillingPage() {
                                 <span className="truncate">{srvName}</span>
                                 <span className="tabular-nums font-medium shrink-0">
                                   {formatMicros(amt, currency)}{' '}
-                                  <span className="text-[10px] font-normal text-[var(--muted-foreground)]">
+                                  <span className="text-[10px] font-normal text-muted-foreground">
                                     ({sharePct}%)
                                   </span>
                                 </span>
                               </div>
-                              <div className="h-1.5 rounded-full bg-[var(--content)] overflow-hidden">
+                              <div className="h-1.5 rounded-full bg-muted overflow-hidden">
                                 <div
-                                  className="h-full rounded-full bg-[var(--primary)]/75"
+                                  className="h-full rounded-full bg-primary/75"
                                   style={{ width: `${relPct}%` }}
                                 />
                               </div>
@@ -699,14 +717,15 @@ export function BillingPage() {
                   </>
                 )}
               </div>
-            </div>
+            </Card>
 
             {/* Right 7 Cols: Soft Light-Gray Interactive Calendar (Month / Day Switchable) */}
-            <div className="md:col-span-7 rounded-xl bg-[var(--card)] border border-[var(--card-border)] p-4 flex flex-col justify-between">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+            <Card className="md:col-span-7 p-4 flex flex-col justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-1.5 text-xs">
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
+                    size="icon"
                     onClick={() => {
                       if (calMode === 'month') {
                         setCalYear((y) => y - 1);
@@ -718,16 +737,17 @@ export function BillingPage() {
                         setSelectedDay(null);
                       }
                     }}
-                    className="w-7 h-7 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] flex items-center justify-center text-sm"
                     title="上一周期"
+                    aria-label="上一周期"
                   >
-                    ‹
-                  </button>
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </Button>
                   <span className="font-semibold tabular-nums min-w-[84px] text-center">
                     {calMode === 'month' ? `${calYear}年` : `${calYear}年${calMonth}月`}
                   </span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
+                    size="icon"
                     onClick={() => {
                       if (calMode === 'month') {
                         setCalYear((y) => y + 1);
@@ -739,36 +759,37 @@ export function BillingPage() {
                         setSelectedDay(null);
                       }
                     }}
-                    className="w-7 h-7 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] flex items-center justify-center text-sm"
                     title="下一周期"
+                    aria-label="下一周期"
                   >
-                    ›
-                  </button>
-                  <button
-                    type="button"
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
                     onClick={() => {
                       setCalYear(now.getFullYear());
                       setCalMonth(now.getMonth() + 1);
                       setSelectedMonth(null);
                       setSelectedDay(null);
                     }}
-                    className="ml-1 px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    className="ml-1 text-muted-foreground hover:text-foreground"
                   >
                     回到当前
-                  </button>
+                  </Button>
                 </div>
 
-                <div className="flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--content)] text-[11px]">
+                <div className="inline-flex items-center rounded-lg bg-muted p-0.5 border border-border/60 text-[11px]">
                   <button
                     type="button"
                     onClick={() => {
                       setCalMode('month');
                       setSelectedDay(null);
                     }}
-                    className={`px-2.5 py-1 rounded-md ${
+                    className={`px-2.5 py-1 rounded-md transition ${
                       calMode === 'month'
-                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        ? 'bg-card text-foreground shadow-sm font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     月视图
@@ -781,10 +802,10 @@ export function BillingPage() {
                       }
                       setCalMode('day');
                     }}
-                    className={`px-2.5 py-1 rounded-md ${
+                    className={`px-2.5 py-1 rounded-md transition ${
                       calMode === 'day'
-                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        ? 'bg-card text-foreground shadow-sm font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     日视图
@@ -925,7 +946,7 @@ export function BillingPage() {
                 )}
               </div>
 
-              <div className="mt-3 pt-2.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+              <div className="mt-3 pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                 <div className="flex items-center gap-3">
                   <span className="inline-flex items-center gap-1">
                     <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
@@ -942,146 +963,140 @@ export function BillingPage() {
                     : '点日期筛选当日明细 · 再点恢复整月'}
                 </span>
               </div>
-            </div>
+            </Card>
           </div>
 
           {/* Bottom Full-Width Row: Synchronized Historical Expense List */}
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden flex flex-col">
-            <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <Card className="overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="text-xs font-semibold">消费明细列表</span>
-                <span className="px-2 py-0.5 rounded-full text-[11px] pill-primary">
-                  {listScopeInfo.label}
-                </span>
+                <Pill variant="primary">{listScopeInfo.label}</Pill>
                 {listScopeInfo.showReset && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
+                    size="xs"
                     onClick={() => {
                       setSelectedMonth(null);
                       setSelectedDay(null);
                     }}
-                    className="px-2 py-0.5 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    className="text-muted-foreground hover:text-foreground"
                   >
                     {listScopeInfo.resetLabel}
-                  </button>
+                  </Button>
                 )}
                 {listScopeInfo.showDrill && selectedMonth !== null && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="xs"
                     onClick={() => {
                       setCalMonth(selectedMonth);
                       setCalMode('day');
                       setSelectedDay(null);
                     }}
-                    className="px-2 py-0.5 rounded-md border border-[var(--primary)]/40 text-[var(--primary)] text-[11px] hover:bg-[var(--primary-soft)]"
                   >
-                    切到该月日视图 →
-                  </button>
+                    <span>切到该月日视图</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </Button>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <select
+              <div className="flex flex-wrap items-center gap-2">
+                <AppSelect
                   value={typeFilter}
-                  onChange={(e) => setTypeFilter(e.target.value)}
-                  className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)]"
-                >
-                  <option value="all">全部类型</option>
-                  <option value="renewal">周期续费</option>
-                  <option value="ip_change">更换 IP</option>
-                  <option value="traffic_reset">流量重置</option>
-                  <option value="one_time">一次性 / 其他</option>
-                  <option value="upcoming">待续费</option>
-                </select>
-                <select
+                  onValueChange={setTypeFilter}
+                  ariaLabel="按费用类型筛选"
+                  className="w-32"
+                  options={[
+                    { value: 'all', label: '全部类型' },
+                    { value: 'renewal', label: '周期续费' },
+                    { value: 'ip_change', label: '更换 IP' },
+                    { value: 'traffic_reset', label: '流量重置' },
+                    { value: 'one_time', label: '一次性 / 其他' },
+                    { value: 'upcoming', label: '待续费' },
+                  ]}
+                />
+                <AppSelect
                   value={serverFilter}
-                  onChange={(e) => setServerFilter(e.target.value)}
-                  className="px-2 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)]"
-                >
-                  <option value="all">全部服务器</option>
-                  {servers.map((s) => (
-                    <option key={s.uuid} value={s.uuid}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={setServerFilter}
+                  ariaLabel="按服务器筛选"
+                  className="w-40"
+                  options={[
+                    { value: 'all', label: '全部服务器' },
+                    ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+                  ]}
+                />
               </div>
             </div>
 
             <div className="overflow-x-auto max-h-[420px] overflow-y-auto scrollbar-thin">
-              <table className="w-full text-xs text-left border-collapse min-w-[660px]">
-                <thead className="sticky top-0 z-10">
-                  <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                    <th className="py-2.5 px-3.5 font-medium">消费日期</th>
-                    <th className="py-2.5 px-3 font-medium">服务器</th>
-                    <th className="py-2.5 px-3 font-medium">类型与备注</th>
-                    <th className="py-2.5 px-3 font-medium text-right">原币种</th>
-                    <th className="py-2.5 px-3 font-medium text-right">折算金额</th>
-                    <th className="py-2.5 px-3 font-medium text-right">状态</th>
-                    <th className="py-2.5 px-3.5 font-medium text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--card-border)]">
+              <table className="w-full caption-bottom text-xs text-left border-collapse min-w-[660px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="px-3.5">消费日期</TableHead>
+                    <TableHead>服务器</TableHead>
+                    <TableHead>类型与备注</TableHead>
+                    <TableHead className="text-right">原币种</TableHead>
+                    <TableHead className="text-right">折算金额</TableHead>
+                    <TableHead className="text-right">状态</TableHead>
+                    <TableHead className="px-3.5 text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {filteredListRows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={7}
-                        className="py-10 text-center text-[var(--muted-foreground)]"
-                      >
-                        当前筛选范围内暂无消费记录 · 可点右上角「+ 新增消费记录」录入或点击日历查看其他日期
-                      </td>
-                    </tr>
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
+                        当前筛选范围内暂无消费记录 · 可点右上角「新增消费记录」录入或点击日历查看其他日期
+                      </TableCell>
+                    </TableRow>
                   ) : (
                     filteredListRows.map((r) => {
                       const isUp = r.status === 'upcoming';
-                      const typePillClass = r.type === 'renewal' ? 'pill-muted' : 'pill-primary';
                       const converted = resolveLedgerDisplayMicros(r, currency, fxRates);
                       return (
-                        <tr key={r.id} className="hover:bg-[var(--content)]/60 transition">
-                          <td className="py-2.5 px-3.5 font-mono tabular-nums whitespace-nowrap text-[var(--muted-foreground)]">
+                        <TableRow key={r.id}>
+                          <TableCell className="px-3.5 font-mono tabular-nums whitespace-nowrap text-muted-foreground">
                             {r.date}
-                          </td>
-                          <td className="py-2.5 px-3 font-medium whitespace-nowrap">
+                          </TableCell>
+                          <TableCell className="font-medium whitespace-nowrap">
                             {r.serverName}
-                          </td>
-                          <td className="py-2.5 px-3">
+                          </TableCell>
+                          <TableCell>
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] ${typePillClass}`}>
+                              <Pill variant={r.type === 'renewal' ? 'muted' : 'primary'}>
                                 {r.category}
-                              </span>
+                              </Pill>
                               {r.note && (
-                                <span className="text-[11px] text-[var(--muted-foreground)]">
-                                  {r.note}
-                                </span>
+                                <span className="text-[11px] text-muted-foreground">{r.note}</span>
                               )}
                             </div>
-                          </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap text-[var(--muted-foreground)]">
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums whitespace-nowrap text-muted-foreground">
                             {formatMicros(r.amountMicros, r.currency)}
-                          </td>
-                          <td
-                            className={`py-2.5 px-3 text-right tabular-nums font-semibold whitespace-nowrap ${
+                          </TableCell>
+                          <TableCell
+                            className={`text-right tabular-nums font-semibold whitespace-nowrap ${
                               isUp ? 'text-[var(--warning)]' : ''
                             }`}
                           >
                             {formatMicros(converted, currency)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          </TableCell>
+                          <TableCell className="text-right whitespace-nowrap">
                             {isUp ? (
-                              <span className="px-2 py-0.5 rounded-full text-[11px] pill-warning">
-                                待续费
-                              </span>
+                              <Pill variant="warning">待续费</Pill>
                             ) : (
-                              <span className="px-2 py-0.5 rounded-full text-[11px] pill-success">
-                                ✓ 已入账
-                              </span>
+                              <Pill variant="success" className="gap-1">
+                                <Check className="h-3 w-3" />
+                                已入账
+                              </Pill>
                             )}
-                          </td>
-                          <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                          </TableCell>
+                          <TableCell className="px-3.5 text-right whitespace-nowrap">
                             {isUp ? (
-                              <span className="text-[11px] text-[var(--muted-foreground)]">—</span>
+                              <span className="text-[11px] text-muted-foreground">—</span>
                             ) : (
-                              <button
-                                type="button"
+                              <Button
+                                variant="ghost"
+                                size="xs"
                                 onClick={() => {
                                   if (
                                     window.confirm(
@@ -1094,25 +1109,25 @@ export function BillingPage() {
                                     });
                                   }
                                 }}
-                                className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] hover:text-[var(--error)] text-[11px] transition"
+                                className="text-destructive hover:text-destructive hover:bg-destructive/10"
                                 title="退款或误录时直接删除该记账"
                               >
-                                删除
-                              </button>
+                                <Trash2 className="h-3 w-3" />
+                                <span>删除</span>
+                              </Button>
                             )}
-                          </td>
-                        </tr>
+                          </TableCell>
+                        </TableRow>
                       );
                     })
                   )}
-                </tbody>
+                </TableBody>
               </table>
             </div>
 
-            <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--content)]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-[var(--muted-foreground)]">
-                共 <strong className="text-[var(--foreground)]">{filteredListRows.length}</strong>{' '}
-                条记录
+            <div className="px-4 py-2.5 border-t border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-muted-foreground">
+                共 <strong className="text-foreground">{filteredListRows.length}</strong> 条记录
                 {filteredUpcomingDisplayMicros > 0
                   ? ` · 含待续费 ${formatMicros(filteredUpcomingDisplayMicros, currency)}`
                   : ''}
@@ -1122,12 +1137,12 @@ export function BillingPage() {
                 <span className="text-[var(--primary)]">
                   {formatMicros(filteredPaidDisplayMicros, currency)}
                 </span>{' '}
-                <span className="text-[11px] font-normal text-[var(--muted-foreground)]">
+                <span className="text-[11px] font-normal text-muted-foreground">
                   ({formatMicros(filteredPaidUsdMicros, 'USD')})
                 </span>
               </span>
             </div>
-          </div>
+          </Card>
         </div>
       )}
 
@@ -1136,101 +1151,93 @@ export function BillingPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[var(--muted-foreground)]">目标续费月：</span>
+              <span className="text-muted-foreground">目标续费月：</span>
               {calcMonthOptions.slice(0, 3).map((m, idx) => (
-                <button
+                <Button
                   key={m}
-                  type="button"
+                  variant={calcMonth === m ? 'default' : 'outline'}
+                  size="sm"
                   onClick={() => setCalcMonth(m)}
-                  className={`px-2.5 py-1 rounded-lg border transition ${
-                    calcMonth === m
-                      ? 'bg-[var(--primary)] border-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                      : 'border-[var(--border)] bg-[var(--card)]'
-                  }`}
                 >
                   {m} {idx === 0 ? '本月' : idx === 1 ? '下月' : '下下月'}
-                </button>
+                </Button>
               ))}
-              <select
+              <AppSelect
                 value={calcMonth}
-                onChange={(e) => setCalcMonth(e.target.value)}
-                className="px-2.5 py-1 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono"
-              >
-                {calcMonthOptions.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setCalcMonth}
+                ariaLabel="选择目标续费月"
+                className="w-28 font-mono"
+                options={calcMonthOptions.map((m) => ({ value: m, label: m }))}
+              />
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={updateSelectionsMutation.isPending || renewalItems.length === 0}
                 onClick={() =>
                   void handlePersistSelections(
                     renewalItems.map((i) => ({ server_uuid: i.server_uuid, selected: true })),
                   )
                 }
-                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] disabled:opacity-50"
               >
                 全选续费
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={updateSelectionsMutation.isPending || renewalItems.length === 0}
                 onClick={() =>
                   void handlePersistSelections(
                     renewalItems.map((i) => ({ server_uuid: i.server_uuid, selected: false })),
                   )
                 }
-                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] disabled:opacity-50"
               >
                 全部跳过
-              </button>
+              </Button>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 tabular-nums">
-            <div className="p-4 rounded-xl soft-primary-box">
-              <div className="text-xs text-[var(--muted-foreground)]">勾选后应付总额</div>
+            <Card className="p-4 soft-primary-box">
+              <div className="text-xs text-muted-foreground">勾选后应付总额</div>
               <div className="mt-1.5 text-2xl font-bold text-[var(--primary)]">
                 {formatMicros(renewalPlan?.payable_total_micros ?? 0, currency)}
               </div>
-              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
+              <div className="mt-1 text-xs text-muted-foreground">
                 {renewalPlan?.selected_count ?? 0} 台勾选续费
               </div>
-            </div>
-            <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="text-xs text-[var(--muted-foreground)]">当月全量续费总额</div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-xs text-muted-foreground">当月全量续费总额</div>
               <div className="mt-1.5 text-2xl font-bold">
                 {formatMicros(renewalPlan?.full_total_micros ?? 0, currency)}
               </div>
-              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
+              <div className="mt-1 text-xs text-muted-foreground">
                 共 {renewalPlan?.total_count ?? renewalItems.length} 台到期
               </div>
-            </div>
-            <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="text-xs text-[var(--muted-foreground)]">跳过不续费已节省</div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-xs text-muted-foreground">跳过不续费已节省</div>
               <div className="mt-1.5 text-2xl font-bold text-[var(--success)]">
                 {formatMicros(renewalPlan?.saved_total_micros ?? 0, currency)}
               </div>
-              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
+              <div className="mt-1 text-xs text-muted-foreground">
                 已取消 {(renewalPlan?.total_count ?? renewalItems.length) - (renewalPlan?.selected_count ?? 0)} 台
               </div>
-            </div>
-            <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="text-xs text-[var(--muted-foreground)]">原币种实付汇总</div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-xs text-muted-foreground">原币种实付汇总</div>
               <div className="mt-1.5 text-xl font-bold tabular-nums">
                 {Object.entries(renewalPlan?.original_currency_totals ?? {})
                   .filter(([, amt]) => amt > 0)
                   .map(([cur, amt]) => formatMicros(amt, cur))
                   .join(' + ') || '$0.00'}
               </div>
-              <div className="mt-1 text-xs text-[var(--muted-foreground)]">
+              <div className="mt-1 text-xs text-muted-foreground">
                 精确微元计算 · 勾选状态服务端持久化
               </div>
-            </div>
+            </Card>
           </div>
 
           {renewalPlanQuery.isLoading ? (
@@ -1241,82 +1248,75 @@ export function BillingPage() {
               description="可切换其他月份查看月末截断顺延结果"
             />
           ) : (
-            <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[740px] tabular-nums">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-3 px-4 w-10">续费</th>
-                      <th className="py-3 px-4 font-medium">服务器</th>
-                      <th className="py-3 px-4 font-medium">周期原价</th>
-                      <th className="py-3 px-4 font-medium">到期 / 顺延日</th>
-                      <th className="py-3 px-4 font-medium">每 T 流量单价 (CNY)</th>
-                      <th className="py-3 px-4 font-medium">折算实付</th>
-                      <th className="py-3 px-4 font-medium">续费决策</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--card-border)]">
-                    {renewalItems.map((item) => {
-                      const checked = item.selected;
-                      return (
-                        <tr
-                          key={item.server_uuid}
-                          className={`hover:bg-[var(--content)] transition ${
-                            checked ? '' : 'opacity-60'
-                          }`}
-                        >
-                          <td className="py-3 px-4">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={updateSelectionsMutation.isPending}
-                              onChange={() =>
-                                void handlePersistSelections([
-                                  { server_uuid: item.server_uuid, selected: !checked },
-                                ])
-                              }
-                              className="accent-[var(--primary)]"
-                            />
-                          </td>
-                          <td className="py-3 px-4 font-semibold whitespace-nowrap">
-                            {item.server_name}
-                            {item.renewal_count > 1 && (
-                              <Pill variant="primary" className="ml-1.5">
-                                ×{item.renewal_count}
-                              </Pill>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            {formatMicros(item.total_native_micros, item.currency)}
-                          </td>
-                          <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            {(item.renewal_dates ?? []).join(', ')}
-                          </td>
-                          <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            {item.price_per_tb_cny_micros != null
-                              ? `¥${(item.price_per_tb_cny_micros / MICROS_PER_UNIT).toFixed(2)}/TiB`
-                              : '--'}
-                          </td>
-                          <td className="py-3 px-4 font-mono font-semibold whitespace-nowrap">
-                            {formatMicros(item.total_display_micros, currency)}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap space-x-1">
-                            {checked ? (
-                              <Pill variant="success">续费</Pill>
-                            ) : (
-                              <Pill variant="muted">跳过</Pill>
-                            )}
-                            {item.auto_renewal && <Pill variant="primary">自动续</Pill>}
-                            {item.projected && <Pill variant="muted">顺延</Pill>}
-                            {item.overdue && <Pill variant="error">已逾期</Pill>}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <Card className="overflow-hidden">
+              <Table className="min-w-[740px] tabular-nums">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="px-4 w-10">续费</TableHead>
+                    <TableHead className="px-4">服务器</TableHead>
+                    <TableHead className="px-4">周期原价</TableHead>
+                    <TableHead className="px-4">到期 / 顺延日</TableHead>
+                    <TableHead className="px-4">每 T 流量单价 (CNY)</TableHead>
+                    <TableHead className="px-4">折算实付</TableHead>
+                    <TableHead className="px-4">续费决策</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {renewalItems.map((item) => {
+                    const checked = item.selected;
+                    return (
+                      <TableRow key={item.server_uuid} className={checked ? '' : 'opacity-60'}>
+                        <TableCell className="px-4">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={updateSelectionsMutation.isPending}
+                            onChange={() =>
+                              void handlePersistSelections([
+                                { server_uuid: item.server_uuid, selected: !checked },
+                              ])
+                            }
+                            className="accent-[var(--primary)]"
+                          />
+                        </TableCell>
+                        <TableCell className="px-4 font-semibold whitespace-nowrap">
+                          {item.server_name}
+                          {item.renewal_count > 1 && (
+                            <Pill variant="primary" className="ml-1.5">
+                              ×{item.renewal_count}
+                            </Pill>
+                          )}
+                        </TableCell>
+                        <TableCell className="px-4 font-mono whitespace-nowrap">
+                          {formatMicros(item.total_native_micros, item.currency)}
+                        </TableCell>
+                        <TableCell className="px-4 font-mono whitespace-nowrap">
+                          {(item.renewal_dates ?? []).join(', ')}
+                        </TableCell>
+                        <TableCell className="px-4 font-mono whitespace-nowrap">
+                          {item.price_per_tb_cny_micros != null
+                            ? `¥${(item.price_per_tb_cny_micros / MICROS_PER_UNIT).toFixed(2)}/TiB`
+                            : '--'}
+                        </TableCell>
+                        <TableCell className="px-4 font-mono font-semibold whitespace-nowrap">
+                          {formatMicros(item.total_display_micros, currency)}
+                        </TableCell>
+                        <TableCell className="px-4 whitespace-nowrap space-x-1">
+                          {checked ? (
+                            <Pill variant="success">续费</Pill>
+                          ) : (
+                            <Pill variant="muted">跳过</Pill>
+                          )}
+                          {item.auto_renewal && <Pill variant="primary">自动续</Pill>}
+                          {item.projected && <Pill variant="muted">顺延</Pill>}
+                          {item.overdue && <Pill variant="error">已逾期</Pill>}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </Card>
           )}
         </div>
       )}
@@ -1330,103 +1330,92 @@ export function BillingPage() {
         onClose={() => setAddOpen(false)}
         footer={
           <>
-            <button
-              type="button"
-              onClick={() => setAddOpen(false)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+            <Button variant="outline" onClick={() => setAddOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
-              disabled={createMutation.isPending}
-              onClick={() => void handleAddRecord()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
+            </Button>
+            <Button disabled={createMutation.isPending} onClick={() => void handleAddRecord()}>
               确认记账
-            </button>
+            </Button>
           </>
         }
       >
         <div className="space-y-3">
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">关联服务器 (可选)</span>
-            <select
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">关联服务器 (可选)</Label>
+            <AppSelect
               value={addServerUuid}
-              onChange={(e) => setAddServerUuid(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
-            >
-              <option value="">不关联特定服务器</option>
-              {servers.map((s) => (
-                <option key={s.uuid} value={s.uuid}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              onValueChange={setAddServerUuid}
+              ariaLabel="关联服务器"
+              options={[
+                { value: '', label: '不关联特定服务器' },
+                ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+              ]}
+            />
+          </div>
           <div className="grid grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">费用类型</span>
-              <select
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">费用类型</Label>
+              <AppSelect
                 value={addType}
-                onChange={(e) => setAddType(e.target.value as BillingRecordItem['type'])}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
-              >
-                <option value="renewal">周期续费</option>
-                <option value="ip_change">更换 IP</option>
-                <option value="traffic_reset">流量重置</option>
-                <option value="one_time">一次性 / 其他</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">实付日期</span>
-              <input
+                onValueChange={(v) => setAddType(v as BillingRecordItem['type'])}
+                ariaLabel="费用类型"
+                options={[
+                  { value: 'renewal', label: '周期续费' },
+                  { value: 'ip_change', label: '更换 IP' },
+                  { value: 'traffic_reset', label: '流量重置' },
+                  { value: 'one_time', label: '一次性 / 其他' },
+                ]}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">实付日期</Label>
+              <Input
                 type="date"
                 value={addPaidDate}
                 onChange={(e) => setAddPaidDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                className="font-mono"
               />
-            </label>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">实付金额 *</span>
-              <input
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">实付金额 *</Label>
+              <Input
                 type="number"
                 step="0.01"
                 min={0}
                 value={addAmount}
                 onChange={(e) => setAddAmount(e.target.value)}
                 placeholder="10.00"
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono"
+                className="font-mono"
               />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">原币种</span>
-              <select
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">原币种</Label>
+              <AppSelect
                 value={addCurrency}
-                onChange={(e) => setAddCurrency(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
-              >
-                <option value="USD">USD ($)</option>
-                <option value="CNY">CNY (¥)</option>
-                <option value="EUR">EUR (€)</option>
-                <option value="GBP">GBP (£)</option>
-                <option value="HKD">HKD</option>
-                <option value="CAD">CAD ($)</option>
-              </select>
-            </label>
+                onValueChange={setAddCurrency}
+                ariaLabel="原币种"
+                options={[
+                  { value: 'USD', label: 'USD ($)' },
+                  { value: 'CNY', label: 'CNY (¥)' },
+                  { value: 'EUR', label: 'EUR (€)' },
+                  { value: 'GBP', label: 'GBP (£)' },
+                  { value: 'HKD', label: 'HKD' },
+                  { value: 'CAD', label: 'CAD ($)' },
+                ]}
+              />
+            </div>
           </div>
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">备注</span>
-            <input
+          <div className="space-y-1.5">
+            <Label className="text-muted-foreground">备注</Label>
+            <Input
               type="text"
               value={addNote}
               onChange={(e) => setAddNote(e.target.value)}
               placeholder="例如 更换原生 IPv4 附加费"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--content)] border border-[var(--border)]"
             />
-          </label>
+          </div>
         </div>
       </Modal>
     </section>

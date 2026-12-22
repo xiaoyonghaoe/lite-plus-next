@@ -1,3 +1,14 @@
+import {
+  Globe,
+  KeyRound,
+  Link2,
+  Lock,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Shield,
+  Trash2,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -12,14 +23,30 @@ import {
   useRenewCertMutation,
   useServers,
   useUpsertDecoyMutation,
-} from '../api/endpoints';
-import type { CertItem, DecoySiteItem } from '../api/types';
-import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
-import { Modal } from '../components/ui/Modal';
-import { NumberInput } from '../components/ui/NumberInput';
-import { Pill } from '../components/ui/Pill';
-import { Switch } from '../components/ui/Switch';
-import { formatDateShort } from '../lib/format';
+} from '@/api/endpoints';
+import type { CertItem, DecoySiteItem } from '@/api/types';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/card';
+import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '@/components/ui/Feedback';
+import { Input, Label } from '@/components/ui/input';
+import { Modal } from '@/components/ui/Modal';
+import { NumberInput } from '@/components/ui/NumberInput';
+import { Pill } from '@/components/ui/Pill';
+import { AppSelect } from '@/components/ui/select';
+import { Switch } from '@/components/ui/Switch';
+import { formatDateShort } from '@/lib/format';
+
+const NUMBER_INPUT_CLASS =
+  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
 type DecoyTab = 'sites' | 'certs';
 
@@ -260,29 +287,20 @@ export function DecoyPage() {
         onChange={setTab}
         right={
           <>
-            <button
-              type="button"
-              onClick={() => navigate('/settings-cf')}
-              className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            >
-              管理 CF 凭证池
-            </button>
+            <Button variant="outline" onClick={() => navigate('/settings-cf')}>
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>管理 CF 凭证池</span>
+            </Button>
             {tab === 'sites' ? (
-              <button
-                type="button"
-                onClick={openNewDecoy}
-                className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-              >
-                + 新建节点伪装站
-              </button>
+              <Button onClick={openNewDecoy}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建节点伪装站</span>
+              </Button>
             ) : (
-              <button
-                type="button"
-                onClick={() => setCertOpen(true)}
-                className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-              >
-                + 签发 / 绑定证书
-              </button>
+              <Button onClick={() => setCertOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>签发 / 绑定证书</span>
+              </Button>
             )}
           </>
         }
@@ -301,24 +319,39 @@ export function DecoyPage() {
       {tab === 'sites' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="font-semibold">防慢连接快断基线</div>
-              <div className="mt-1 text-[var(--muted-foreground)]">
-                强制关闭 Keep-Alive (<code className="font-mono">Connection: close</code>) · TLS/Header 3s · 读写/空闲 5s · 仅放行 GET/HEAD · 128 并发上限
-              </div>
-            </div>
-            <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="font-semibold">证书自动内存热切换</div>
-              <div className="mt-1 text-[var(--muted-foreground)]">
-                直读 <code className="font-mono">/opt/lite-plus-agent/certs/</code>，Root 通配符续期推送后零重启无缝切换，全程非 root
-              </div>
-            </div>
-            <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-              <div className="font-semibold">CF DNS 凭证集中复用</div>
-              <div className="mt-1 text-[var(--muted-foreground)]">
-                主控端自动按根域名匹配 CF Token 改 <code className="font-mono">A/AAAA</code> 并签发通配符证书，绝不下发到 VPS
-              </div>
-            </div>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <Shield className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>防慢连接快断基线</span>
+                </div>
+                <div className="mt-1.5 text-muted-foreground leading-relaxed">
+                  强制关闭 Keep-Alive (<code className="font-mono">Connection: close</code>) · TLS/Header 3s · 读写/空闲 5s · 仅放行 GET/HEAD · 128 并发上限
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <Lock className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>证书自动内存热切换</span>
+                </div>
+                <div className="mt-1.5 text-muted-foreground leading-relaxed">
+                  直读 <code className="font-mono">/opt/lite-plus-agent/certs/</code>，Root 通配符续期推送后零重启无缝切换，全程非 root
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>CF DNS 凭证集中复用</span>
+                </div>
+                <div className="mt-1.5 text-muted-foreground leading-relaxed">
+                  主控端自动按根域名匹配 CF Token 改 <code className="font-mono">A/AAAA</code> 并签发通配符证书，绝不下发到 VPS
+                </div>
+              </CardContent>
+            </Card>
           </div>
 
           {decoysQuery.isLoading ? (
@@ -329,72 +362,75 @@ export function DecoyPage() {
               description="配置节点级内置伪装站后，可在入站 REALITY/TLS 面板一键引用 127.0.0.1:8443 或 :8080"
             />
           ) : (
-            <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[760px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-3 px-4 font-medium">所属节点</th>
-                      <th className="py-3 px-4 font-medium">绑定域名 &amp; CF DNS</th>
-                      <th className="py-3 px-4 font-medium">监听地址（供入站回落）</th>
-                      <th className="py-3 px-4 font-medium">关联证书 &amp; 模板</th>
-                      <th className="py-3 px-4 font-medium">防慢连接 / :80 跳转</th>
-                      <th className="py-3 px-4 font-medium">运行状态</th>
-                      <th className="py-3 px-4 font-medium text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--card-border)]">
-                    {decoys.map((d) => {
-                      const boundCert = d.cert_id ? certMap.get(d.cert_id) : undefined;
-                      const matchedRoot =
-                        boundCert ??
-                        rootCerts.find((rc) => {
-                          const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
-                          return d.domain.toLowerCase().endsWith(suffix);
-                        });
-                      const certLabel = matchedRoot?.domain || '自动通配符';
-                      const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
+            <Card className="overflow-hidden">
+              <Table className="min-w-[760px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="px-4">所属节点</TableHead>
+                    <TableHead className="px-4">绑定域名 &amp; CF DNS</TableHead>
+                    <TableHead className="px-4">监听地址（供入站回落）</TableHead>
+                    <TableHead className="px-4">关联证书 &amp; 模板</TableHead>
+                    <TableHead className="px-4">防慢连接 / :80 跳转</TableHead>
+                    <TableHead className="px-4">运行状态</TableHead>
+                    <TableHead className="px-4 text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {decoys.map((d) => {
+                    const boundCert = d.cert_id ? certMap.get(d.cert_id) : undefined;
+                    const matchedRoot =
+                      boundCert ??
+                      rootCerts.find((rc) => {
+                        const suffix = rc.domain.replace(/^\*\./, '').toLowerCase();
+                        return d.domain.toLowerCase().endsWith(suffix);
+                      });
+                    const certLabel = matchedRoot?.domain || '自动通配符';
+                    const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
 
-                      return (
-                        <tr key={d.id} className="hover:bg-[var(--content)] transition">
-                          <td className="py-3 px-4 font-medium whitespace-nowrap">
-                            {d.node_name || serverNameMap.get(d.node_uuid) || d.node_uuid}
-                          </td>
-                          <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            {d.domain}
-                            {d.cf_credential_id && (
-                              <span className="ml-1.5 px-1.5 py-0.5 rounded pill-success font-sans">
-                                A/AAAA
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 font-mono whitespace-nowrap">
-                            127.0.0.1:8443 (HTTPS) · :8080 (HTTP)
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <span className="font-mono text-[11px]">{certLabel}</span> · {tplLabel}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <span className="px-2 py-0.5 rounded pill-primary">
-                              禁KA · 3s/5s ·{' '}
-                              {d.enable_http80 ? ':80跳转' : `${d.max_conns}并发`}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <Pill variant={d.enabled ? 'success' : 'muted'}>
-                              {d.enabled ? '运行中' : '已停用'}
+                    return (
+                      <TableRow key={d.id}>
+                        <TableCell className="px-4 font-medium whitespace-nowrap">
+                          {d.node_name || serverNameMap.get(d.node_uuid) || d.node_uuid}
+                        </TableCell>
+                        <TableCell className="px-4 font-mono whitespace-nowrap">
+                          {d.domain}
+                          {d.cf_credential_id && (
+                            <Pill variant="success" className="ml-1.5 font-sans">
+                              A/AAAA
                             </Pill>
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
-                            <button
-                              type="button"
+                          )}
+                        </TableCell>
+                        <TableCell className="px-4 font-mono whitespace-nowrap text-muted-foreground">
+                          127.0.0.1:8443 (HTTPS) · :8080 (HTTP)
+                        </TableCell>
+                        <TableCell className="px-4 whitespace-nowrap">
+                          <span className="font-mono text-[11px]">{certLabel}</span> · {tplLabel}
+                        </TableCell>
+                        <TableCell className="px-4 whitespace-nowrap">
+                          <Pill variant="primary">
+                            禁KA · 3s/5s · {d.enable_http80 ? ':80跳转' : `${d.max_conns}并发`}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="px-4 whitespace-nowrap">
+                          <Pill variant={d.enabled ? 'success' : 'muted'}>
+                            {d.enabled ? '运行中' : '已停用'}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               onClick={() => openEditDecoy(d)}
-                              className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
+                              title="编辑伪装站"
+                              aria-label={`编辑伪装站 ${d.domain}`}
                             >
-                              编辑
-                            </button>
-                            <button
-                              type="button"
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
                               onClick={() => {
                                 if (window.confirm(`确认删除伪装站「${d.domain}」？`)) {
                                   deleteDecoyMutation.mutate(d.id, {
@@ -403,18 +439,19 @@ export function DecoyPage() {
                                   });
                                 }
                               }}
-                              className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                              title="删除伪装站"
+                              aria-label={`删除伪装站 ${d.domain}`}
                             >
-                              删除
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </Card>
           )}
         </div>
       )}
@@ -423,13 +460,13 @@ export function DecoyPage() {
       {tab === 'certs' && (
         <div className="space-y-4">
           {/* Root Wildcard Certs Card */}
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="font-semibold">
+                <div className="font-semibold text-foreground">
                   面板 Root 通配符证书（主力推荐 · CF DNS-01 自动签发与扇出续期）
                 </div>
-                <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                <div className="text-[11px] text-muted-foreground mt-0.5">
                   私钥 AES-256-GCM 存主控库，下发至节点{' '}
                   <code className="font-mono">/opt/lite-plus-agent/certs/</code>
                   ；到期前 30 天每 15 分钟自动续期并重推
@@ -441,101 +478,99 @@ export function DecoyPage() {
                     {certActionFeedback}
                   </span>
                 )}
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="sm"
                   disabled={renewCertMutation.isPending}
                   onClick={() => void handleInspectRenewAll()}
-                  className="px-3 py-1.5 rounded-lg border border-[var(--primary)] text-[var(--primary)] font-medium hover:bg-[var(--primary-soft)] disabled:opacity-50"
                 >
-                  立即巡检续期
-                </button>
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${renewCertMutation.isPending ? 'animate-spin' : ''}`}
+                  />
+                  <span>立即巡检续期</span>
+                </Button>
               </div>
             </div>
             {rootCerts.length === 0 ? (
-              <div className="p-6 text-center text-[var(--muted-foreground)]">
-                暂无 Root 通配符证书
-              </div>
+              <div className="p-6 text-center text-muted-foreground">暂无 Root 通配符证书</div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[700px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-2.5 px-4 font-medium">通配符域名 (SAN)</th>
-                      <th className="py-2.5 px-3 font-medium">签发方式 &amp; CF 凭证</th>
-                      <th className="py-2.5 px-3 font-medium">签发者 / 指纹</th>
-                      <th className="py-2.5 px-3 font-medium">到期剩余</th>
-                      <th className="py-2.5 px-3 font-medium">已分发节点</th>
-                      <th className="py-2.5 px-4 font-medium text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--card-border)]">
-                    {rootCerts.map((c) => {
-                      const daysLeft = calcDaysLeft(c.expires_at);
-                      const cfName =
-                        (c.cf_credential_id && cfCredMap.get(c.cf_credential_id)?.name) ||
-                        cfCreds.find((cr) =>
-                          c.domain.toLowerCase().endsWith(cr.root_domain.toLowerCase()),
-                        )?.name ||
-                        '默认 CF 凭证';
-                      const distributedNodes = nodeCerts.filter(
-                        (nc) => nc.root_cert_id === c.id,
-                      ).length;
+              <Table className="min-w-[700px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="px-4">通配符域名 (SAN)</TableHead>
+                    <TableHead className="px-3">签发方式 &amp; CF 凭证</TableHead>
+                    <TableHead className="px-3">签发者 / 指纹</TableHead>
+                    <TableHead className="px-3">到期剩余</TableHead>
+                    <TableHead className="px-3">已分发节点</TableHead>
+                    <TableHead className="px-4 text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rootCerts.map((c) => {
+                    const daysLeft = calcDaysLeft(c.expires_at);
+                    const cfName =
+                      (c.cf_credential_id && cfCredMap.get(c.cf_credential_id)?.name) ||
+                      cfCreds.find((cr) =>
+                        c.domain.toLowerCase().endsWith(cr.root_domain.toLowerCase()),
+                      )?.name ||
+                      '默认 CF 凭证';
+                    const distributedNodes = nodeCerts.filter(
+                      (nc) => nc.root_cert_id === c.id,
+                    ).length;
 
-                      return (
-                        <tr key={c.id} className="hover:bg-[var(--content)]/60 transition">
-                          <td className="py-2.5 px-4 font-mono font-semibold whitespace-nowrap">
-                            {c.domain}
-                            <span className="ml-1.5 px-1.5 py-0.5 rounded pill-success font-sans text-[10px]">
-                              自动续期
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            CF DNS-01 ·{' '}
-                            <span className="text-[var(--muted-foreground)]">{cfName}</span>
-                          </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            {c.issuer || 'Let’s Encrypt'}
-                            <span className="font-mono text-[10px] text-[var(--muted-foreground)] ml-1.5">
-                              {c.fingerprint_sha256 ? c.fingerprint_sha256.slice(0, 12) : '--'}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">
-                            {daysLeft !== null ? (
-                              <span
-                                className={`px-2 py-0.5 rounded-full ${
-                                  daysLeft <= 14
-                                    ? 'pill-error'
-                                    : daysLeft <= 30
-                                      ? 'pill-warning'
-                                      : 'pill-success'
-                                }`}
-                              >
-                                剩 {daysLeft} 天
-                              </span>
-                            ) : (
-                              <Pill variant={c.status === 'issued' ? 'success' : 'warning'}>
-                                {c.status}
-                              </Pill>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">
-                            {distributedNodes} 台节点
-                          </td>
-                          <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                            <button
-                              type="button"
+                    return (
+                      <TableRow key={c.id}>
+                        <TableCell className="px-4 font-mono font-semibold whitespace-nowrap">
+                          {c.domain}
+                          <Pill variant="success" className="ml-1.5 font-sans text-[10px]">
+                            自动续期
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="px-3 whitespace-nowrap">
+                          CF DNS-01 · <span className="text-muted-foreground">{cfName}</span>
+                        </TableCell>
+                        <TableCell className="px-3 whitespace-nowrap">
+                          {c.issuer || 'Let’s Encrypt'}
+                          <span className="font-mono text-[10px] text-muted-foreground ml-1.5">
+                            {c.fingerprint_sha256 ? c.fingerprint_sha256.slice(0, 12) : '--'}
+                          </span>
+                        </TableCell>
+                        <TableCell className="px-3 tabular-nums whitespace-nowrap">
+                          {daysLeft !== null ? (
+                            <Pill
+                              variant={
+                                daysLeft <= 14 ? 'error' : daysLeft <= 30 ? 'warning' : 'success'
+                              }
+                            >
+                              剩 {daysLeft} 天
+                            </Pill>
+                          ) : (
+                            <Pill variant={c.status === 'issued' ? 'success' : 'warning'}>
+                              {c.status}
+                            </Pill>
+                          )}
+                        </TableCell>
+                        <TableCell className="px-3 tabular-nums whitespace-nowrap">
+                          {distributedNodes} 台节点
+                        </TableCell>
+                        <TableCell className="px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="xs"
                               onClick={() => {
                                 const rootSuffix = c.domain.replace(/^\*\./, '');
                                 setBindCertTarget(c);
                                 setBindNodeUuid(servers[0]?.uuid ?? '');
                                 setBindShareDomain(`node1.${rootSuffix}`);
                               }}
-                              className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
                             >
-                              绑定节点
-                            </button>
-                            <button
-                              type="button"
+                              <Link2 className="h-3 w-3" />
+                              <span>绑定节点</span>
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="xs"
                               disabled={renewCertMutation.isPending}
                               onClick={() =>
                                 renewCertMutation.mutate(c.id, {
@@ -546,40 +581,43 @@ export function DecoyPage() {
                                   onError: (err) => setErrorState(err),
                                 })
                               }
-                              className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
                             >
-                              续期并扇出
-                            </button>
-                            <button
-                              type="button"
+                              <RefreshCw className="h-3 w-3" />
+                              <span>续期并扇出</span>
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
                               onClick={() =>
                                 deleteCertMutation.mutate(c.id, {
                                   onSuccess: () => setNotice(`证书「${c.domain}」已删除`),
                                   onError: (err) => setErrorState(err),
                                 })
                               }
-                              className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                              title="删除证书"
+                              aria-label={`删除证书 ${c.domain}`}
                             >
-                              删除
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
             )}
-          </div>
+          </Card>
 
           {/* Node Certs Card */}
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="font-semibold">
+                <div className="font-semibold text-foreground">
                   节点级证书绑定（供入站 TLS 与伪装站引用 · 引用中禁止删除）
                 </div>
-                <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                <div className="text-[11px] text-muted-foreground mt-0.5">
                   支持 <code className="font-mono">root</code>（单级子域下发）、
                   <code className="font-mono">file</code>（本地文件每分钟指纹热载）与可选{' '}
                   <code className="font-mono">acme</code>（私钥永不离节点）
@@ -587,92 +625,85 @@ export function DecoyPage() {
               </div>
             </div>
             {nodeCerts.length === 0 ? (
-              <div className="p-6 text-center text-[var(--muted-foreground)]">
-                暂无节点级证书绑定
-              </div>
+              <div className="p-6 text-center text-muted-foreground">暂无节点级证书绑定</div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse min-w-[720px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                      <th className="py-2.5 px-4 font-medium">所属节点</th>
-                      <th className="py-2.5 px-3 font-medium">绑定域名 / 本地路径</th>
-                      <th className="py-2.5 px-3 font-medium">模式</th>
-                      <th className="py-2.5 px-3 font-medium">到期时间</th>
-                      <th className="py-2.5 px-3 font-medium">引用关系</th>
-                      <th className="py-2.5 px-4 font-medium text-right">保护状态</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--card-border)]">
-                    {nodeCerts.map((c) => {
-                      const daysLeft = calcDaysLeft(c.expires_at);
-                      const refInbounds = inbounds.filter((i) => i.cert_id === c.id);
-                      const refDecoys = decoys.filter((d) => d.cert_id === c.id);
-                      const refNames = [
-                        ...refInbounds.map((i) => `入站:${i.name}`),
-                        ...refDecoys.map((d) => `伪装:${d.domain}`),
-                      ];
-                      const locked = refNames.length > 0;
+              <Table className="min-w-[720px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="px-4">所属节点</TableHead>
+                    <TableHead className="px-3">绑定域名 / 本地路径</TableHead>
+                    <TableHead className="px-3">模式</TableHead>
+                    <TableHead className="px-3">到期时间</TableHead>
+                    <TableHead className="px-3">引用关系</TableHead>
+                    <TableHead className="px-4 text-right">保护状态</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {nodeCerts.map((c) => {
+                    const daysLeft = calcDaysLeft(c.expires_at);
+                    const refInbounds = inbounds.filter((i) => i.cert_id === c.id);
+                    const refDecoys = decoys.filter((d) => d.cert_id === c.id);
+                    const refNames = [
+                      ...refInbounds.map((i) => `入站:${i.name}`),
+                      ...refDecoys.map((d) => `伪装:${d.domain}`),
+                    ];
+                    const locked = refNames.length > 0;
 
-                      return (
-                        <tr key={c.id} className="hover:bg-[var(--content)]/60 transition">
-                          <td className="py-2.5 px-4 font-medium whitespace-nowrap">
-                            {c.node_name || (c.node_uuid ? serverNameMap.get(c.node_uuid) : '--')}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                            {c.mode === 'file' ? c.cert_path : c.share_domain || c.domain}
-                          </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span
-                              className={`px-2 py-0.5 rounded ${
-                                c.mode === 'root' ? 'pill-primary' : 'pill-muted'
-                              }`}
-                            >
-                              {c.mode === 'root'
-                                ? 'root 统签下发'
-                                : c.mode === 'file'
-                                  ? 'file 本地热载'
-                                  : 'acme 单节点'}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">
-                            {formatDateShort(c.expires_at)}
-                            {daysLeft !== null ? ` (${daysLeft}天)` : ''}
-                          </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap text-[var(--muted-foreground)]">
-                            {locked ? refNames.join(' · ') : '未绑定入站'}
-                          </td>
-                          <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                            {locked ? (
-                              <span className="px-2 py-0.5 rounded-full pill-warning">
-                                入站引用 · 禁删
-                              </span>
-                            ) : (
-                              <>
-                                <span className="px-2 py-0.5 rounded-full pill-muted">可解绑删除</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    deleteCertMutation.mutate(c.id, {
-                                      onSuccess: () => setNotice('节点证书已解绑删除'),
-                                      onError: (err) => setErrorState(err),
-                                    })
-                                  }
-                                  className="px-2 py-0.5 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
-                                >
-                                  删除
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                    return (
+                      <TableRow key={c.id}>
+                        <TableCell className="px-4 font-medium whitespace-nowrap">
+                          {c.node_name || (c.node_uuid ? serverNameMap.get(c.node_uuid) : '--')}
+                        </TableCell>
+                        <TableCell className="px-3 font-mono whitespace-nowrap">
+                          {c.mode === 'file' ? c.cert_path : c.share_domain || c.domain}
+                        </TableCell>
+                        <TableCell className="px-3 whitespace-nowrap">
+                          <Pill variant={c.mode === 'root' ? 'primary' : 'muted'}>
+                            {c.mode === 'root'
+                              ? 'root 统签下发'
+                              : c.mode === 'file'
+                                ? 'file 本地热载'
+                                : 'acme 单节点'}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="px-3 tabular-nums whitespace-nowrap">
+                          {formatDateShort(c.expires_at)}
+                          {daysLeft !== null ? ` (${daysLeft}天)` : ''}
+                        </TableCell>
+                        <TableCell className="px-3 whitespace-nowrap text-muted-foreground">
+                          {locked ? refNames.join(' · ') : '未绑定入站'}
+                        </TableCell>
+                        <TableCell className="px-4 text-right whitespace-nowrap">
+                          {locked ? (
+                            <Pill variant="warning">入站引用 · 禁删</Pill>
+                          ) : (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Pill variant="muted">可解绑删除</Pill>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                onClick={() =>
+                                  deleteCertMutation.mutate(c.id, {
+                                    onSuccess: () => setNotice('节点证书已解绑删除'),
+                                    onError: (err) => setErrorState(err),
+                                  })
+                                }
+                                title="解绑并删除节点证书"
+                                aria-label={`解绑并删除 ${c.share_domain || c.domain}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
             )}
-          </div>
+          </Card>
         </div>
       )}
 
@@ -684,46 +715,37 @@ export function DecoyPage() {
         subtitle="自动按域名后缀匹配主控 CF DNS 凭证池 · 绝不要求手动输入 CF API Token"
         onClose={() => setDecoyOpen(false)}
         footer={
-          <div className="w-full flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setDecoyOpen(false)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+          <>
+            <Button variant="outline" onClick={() => setDecoyOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
               disabled={
                 upsertDecoyMutation.isPending || !decoyDraft.domain.trim() || !decoyDraft.node_uuid
               }
               onClick={() => void handleSaveDecoy()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
             >
               保存伪装站
-            </button>
-          </div>
+            </Button>
+          </>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">所属节点 *</span>
-            <select
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="space-y-1.5">
+            <Label>所属节点 *</Label>
+            <AppSelect
               value={decoyDraft.node_uuid}
-              onChange={(e) => setDecoyDraft({ ...decoyDraft, node_uuid: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="">请选择节点</option>
-              {servers.map((s) => (
-                <option key={s.uuid} value={s.uuid}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">伪装域名 *</span>
-            <input
+              onValueChange={(next) => setDecoyDraft({ ...decoyDraft, node_uuid: next })}
+              placeholder="请选择节点"
+              options={[
+                { value: '', label: '请选择节点' },
+                ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>伪装域名 *</Label>
+            <Input
               type="text"
               value={decoyDraft.domain}
               onChange={(e) => {
@@ -736,71 +758,70 @@ export function DecoyPage() {
                 }));
               }}
               placeholder="sub.example.com"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+              className="font-mono"
             />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">CF DNS 凭证（自动按根域匹配）</span>
-            <select
+          </div>
+          <div className="space-y-1.5">
+            <Label>CF DNS 凭证（自动按根域匹配）</Label>
+            <AppSelect
               value={decoyDraft.cf_credential_id}
-              onChange={(e) => setDecoyDraft({ ...decoyDraft, cf_credential_id: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="">不使用 CF 自动化（纯手动解析）</option>
-              {cfCreds.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.root_domain})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">静态站点模板</span>
-            <select
+              onValueChange={(next) => setDecoyDraft({ ...decoyDraft, cf_credential_id: next })}
+              options={[
+                { value: '', label: '不使用 CF 自动化（纯手动解析）' },
+                ...cfCreds.map((c) => ({
+                  value: c.id,
+                  label: `${c.name} (${c.root_domain})`,
+                })),
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>静态站点模板</Label>
+            <AppSelect
               value={decoyDraft.template}
-              onChange={(e) =>
+              onValueChange={(next) =>
                 setDecoyDraft({
                   ...decoyDraft,
-                  template: e.target.value as DecoySiteItem['template'],
+                  template: next as DecoySiteItem['template'],
                 })
               }
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="corporate">企业官网 (Corporate)</option>
-              <option value="blog">技术博客 (Blog)</option>
-              <option value="saas">SaaS 官网 (SaaS)</option>
-              <option value="status">API 状态页 (Status)</option>
-            </select>
-          </label>
-          <label className="space-y-1 sm:col-span-2">
-            <span className="text-[var(--muted-foreground)]">关联证书 (cert_id)</span>
-            <select
+              options={[
+                { value: 'corporate', label: '企业官网 (Corporate)' },
+                { value: 'blog', label: '技术博客 (Blog)' },
+                { value: 'saas', label: 'SaaS 官网 (SaaS)' },
+                { value: 'status', label: 'API 状态页 (Status)' },
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label>关联证书 (cert_id)</Label>
+            <AppSelect
               value={decoyDraft.cert_id}
-              onChange={(e) => setDecoyDraft({ ...decoyDraft, cert_id: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="">自动匹配节点 / Root 通配符证书</option>
-              {certs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  [{c.mode}] {c.share_domain || c.domain}
-                  {c.node_uuid ? ` (${serverNameMap.get(c.node_uuid) || c.node_uuid.slice(0, 8)})` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">独立并发连接上限</span>
+              onValueChange={(next) => setDecoyDraft({ ...decoyDraft, cert_id: next })}
+              options={[
+                { value: '', label: '自动匹配节点 / Root 通配符证书' },
+                ...certs.map((c) => ({
+                  value: c.id,
+                  label: `[${c.mode}] ${c.share_domain || c.domain}${
+                    c.node_uuid ? ` (${serverNameMap.get(c.node_uuid) || c.node_uuid.slice(0, 8)})` : ''
+                  }`,
+                })),
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>独立并发连接上限</Label>
             <NumberInput
               min={16}
               value={decoyDraft.max_conns}
               onChange={(v) => setDecoyDraft({ ...decoyDraft, max_conns: v })}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+              className={NUMBER_INPUT_CLASS}
             />
-          </label>
-          <div className="flex items-center justify-between p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+          </div>
+          <div className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border">
             <div>
-              <div className="font-medium">启用伪装站</div>
-              <div className="text-[11px] text-[var(--muted-foreground)]">
+              <div className="font-medium text-foreground">启用伪装站</div>
+              <div className="text-[11px] text-muted-foreground">
                 关闭后停止该节点内置双回环伪装服务
               </div>
             </div>
@@ -810,12 +831,10 @@ export function DecoyPage() {
               ariaLabel="启用伪装站"
             />
           </div>
-          <div className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)]">
+          <div className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border">
             <div>
-              <div className="font-medium">开启公网 :80 → 301 HTTPS</div>
-              <div className="text-[11px] text-[var(--muted-foreground)]">
-                基于 CAP_NET_BIND_SERVICE
-              </div>
+              <div className="font-medium text-foreground">开启公网 :80 → 301 HTTPS</div>
+              <div className="text-[11px] text-muted-foreground">基于 CAP_NET_BIND_SERVICE</div>
             </div>
             <Switch
               checked={decoyDraft.enable_http80}
@@ -823,10 +842,10 @@ export function DecoyPage() {
               ariaLabel="开启公网 80 跳转"
             />
           </div>
-          <label className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] cursor-pointer">
+          <label className="sm:col-span-2 flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border cursor-pointer">
             <div>
-              <div className="font-medium">同步 CF A/AAAA 解析记录 (sync_dns)</div>
-              <div className="text-[11px] text-[var(--muted-foreground)]">
+              <div className="font-medium text-foreground">同步 CF A/AAAA 解析记录 (sync_dns)</div>
+              <div className="text-[11px] text-muted-foreground">
                 由主控面板调用 Cloudflare DNS API 自动写入该节点的 A/AAAA 解析（Agent 永不接触 CF Token）
               </div>
             </div>
@@ -849,51 +868,42 @@ export function DecoyPage() {
         subtitle="将主控 Root 通配符证书分发至指定 VPS 并生成对应单级子域节点证书"
         onClose={() => setBindCertTarget(null)}
         footer={
-          <div className="w-full flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setBindCertTarget(null)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+          <>
+            <Button variant="outline" onClick={() => setBindCertTarget(null)}>
               取消
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
               disabled={bindRootCertMutation.isPending || !bindNodeUuid || !bindShareDomain.trim()}
               onClick={() => void handleBindRootCert()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
             >
               {bindRootCertMutation.isPending ? '下发中...' : '确认绑定并下发'}
-            </button>
-          </div>
+            </Button>
+          </>
         }
       >
-        <div className="space-y-3">
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">目标节点 *</span>
-            <select
+        <div className="space-y-3.5">
+          <div className="space-y-1.5">
+            <Label>目标节点 *</Label>
+            <AppSelect
               value={bindNodeUuid}
-              onChange={(e) => setBindNodeUuid(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="">请选择节点</option>
-              {servers.map((s) => (
-                <option key={s.uuid} value={s.uuid}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[var(--muted-foreground)]">分配单级子域名 (share_domain) *</span>
-            <input
+              onValueChange={setBindNodeUuid}
+              placeholder="请选择节点"
+              options={[
+                { value: '', label: '请选择节点' },
+                ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>分配单级子域名 (share_domain) *</Label>
+            <Input
               type="text"
               value={bindShareDomain}
               onChange={(e) => setBindShareDomain(e.target.value)}
               placeholder="us1.example.com"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+              className="font-mono"
             />
-          </label>
+          </div>
         </div>
       </Modal>
 
@@ -905,106 +915,93 @@ export function DecoyPage() {
         subtitle="优先推荐 Root 通配符统签下发；File 模式支持节点本地证书每分钟指纹热载"
         onClose={() => setCertOpen(false)}
         footer={
-          <div className="w-full flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCertOpen(false)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+          <>
+            <Button variant="outline" onClick={() => setCertOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
-              disabled={createCertMutation.isPending}
-              onClick={() => void handleCreateCert()}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
+            </Button>
+            <Button disabled={createCertMutation.isPending} onClick={() => void handleCreateCert()}>
               提交
-            </button>
-          </div>
+            </Button>
+          </>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="space-y-1 sm:col-span-2">
-            <span className="text-[var(--muted-foreground)]">证书模式</span>
-            <select
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label>证书模式</Label>
+            <AppSelect
               value={certDraft.mode}
-              onChange={(e) =>
-                setCertDraft({ ...certDraft, mode: e.target.value as CertItem['mode'] })
+              onValueChange={(next) =>
+                setCertDraft({ ...certDraft, mode: next as CertItem['mode'] })
               }
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="root">root（面板通配符证书 CF DNS-01 统签）</option>
-              <option value="file">file（节点本地文件路径）</option>
-              <option value="acme">acme（单节点 CSR 签发，私钥不离节点）</option>
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--muted-foreground)]">域名 *</span>
-            <input
+              options={[
+                { value: 'root', label: 'root（面板通配符证书 CF DNS-01 统签）' },
+                { value: 'file', label: 'file（节点本地文件路径）' },
+                { value: 'acme', label: 'acme（单节点 CSR 签发，私钥不离节点）' },
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>域名 *</Label>
+            <Input
               type="text"
               value={certDraft.domain}
               onChange={(e) => setCertDraft({ ...certDraft, domain: e.target.value })}
               placeholder={certDraft.mode === 'root' ? '*.example.com' : 'node.example.com'}
-              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+              className="font-mono"
             />
-          </label>
+          </div>
           {certDraft.mode !== 'file' && (
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">CF DNS 凭证</span>
-              <select
+            <div className="space-y-1.5">
+              <Label>CF DNS 凭证</Label>
+              <AppSelect
                 value={certDraft.cf_credential_id}
-                onChange={(e) => setCertDraft({ ...certDraft, cf_credential_id: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                <option value="">自动匹配</option>
-                {cfCreds.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.root_domain})
-                  </option>
-                ))}
-              </select>
-            </label>
+                onValueChange={(next) => setCertDraft({ ...certDraft, cf_credential_id: next })}
+                options={[
+                  { value: '', label: '自动匹配' },
+                  ...cfCreds.map((c) => ({
+                    value: c.id,
+                    label: `${c.name} (${c.root_domain})`,
+                  })),
+                ]}
+              />
+            </div>
           )}
           {certDraft.mode !== 'root' && (
-            <label className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">绑定节点</span>
-              <select
+            <div className="space-y-1.5">
+              <Label>绑定节点</Label>
+              <AppSelect
                 value={certDraft.node_uuid}
-                onChange={(e) => setCertDraft({ ...certDraft, node_uuid: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
-              >
-                <option value="">请选择节点</option>
-                {servers.map((s) => (
-                  <option key={s.uuid} value={s.uuid}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onValueChange={(next) => setCertDraft({ ...certDraft, node_uuid: next })}
+                placeholder="请选择节点"
+                options={[
+                  { value: '', label: '请选择节点' },
+                  ...servers.map((s) => ({ value: s.uuid, label: s.name })),
+                ]}
+              />
+            </div>
           )}
           {certDraft.mode === 'file' && (
             <>
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">证书文件路径 (cert_path)</span>
-                <input
+              <div className="space-y-1.5">
+                <Label>证书文件路径 (cert_path)</Label>
+                <Input
                   type="text"
                   value={certDraft.cert_path}
                   onChange={(e) => setCertDraft({ ...certDraft, cert_path: e.target.value })}
                   placeholder="/opt/lite-plus-agent/certs/fullchain.pem"
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  className="font-mono"
                 />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">私钥文件路径 (key_path)</span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>私钥文件路径 (key_path)</Label>
+                <Input
                   type="text"
                   value={certDraft.key_path}
                   onChange={(e) => setCertDraft({ ...certDraft, key_path: e.target.value })}
                   placeholder="/opt/lite-plus-agent/certs/privkey.pem"
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                  className="font-mono"
                 />
-              </label>
+              </div>
             </>
           )}
         </div>

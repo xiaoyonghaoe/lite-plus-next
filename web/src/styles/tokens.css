@@ -1,36 +1,67 @@
-/* Locked 15 Theme CSS Variables (Light Default + .dark Mode) */
+/* shadcn/ui Zinc (New York) Design Tokens — Light & Dark */
 :root {
-  --background: #f4f6f9;
-  --foreground: #0f172a;
+  --radius: 0.5rem;
+
+  /* Core shadcn/ui surfaces */
+  --background: #fafafa;
+  --foreground: #09090b;
   --card: #ffffff;
-  --card-border: #e5e9f2;
-  --content: #f8fafc;
+  --card-foreground: #09090b;
+  --popover: #ffffff;
+  --popover-foreground: #09090b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --destructive-foreground: #fafafa;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #18181b;
+
+  /* App semantic aliases (compatible with existing components) */
+  --card-border: #e4e4e7;
+  --content: #f4f4f5;
   --sidebar: #ffffff;
-  --border: #dde3ee;
-  --muted-foreground: #64748b;
-  --primary: #2563eb;
-  --primary-foreground: #ffffff;
-  --primary-soft: rgba(37, 99, 235, 0.12);
+  --primary-soft: rgba(24, 24, 27, 0.08);
   --success: #16a34a;
   --warning: #d97706;
   --error: #dc2626;
-  --code-foreground: #1e293b;
+  --code-foreground: #18181b;
 }
 
 .dark {
-  --background: #0b1120;
-  --foreground: #f1f5f9;
-  --card: #111a2e;
-  --card-border: #1e2a45;
-  --content: #0f172a;
-  --sidebar: #0e1629;
-  --border: #24324f;
-  --muted-foreground: #94a3b8;
-  --primary: #3b82f6;
-  --primary-foreground: #ffffff;
-  --primary-soft: rgba(59, 130, 246, 0.16);
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111114;
+  --card-foreground: #fafafa;
+  --popover: #111114;
+  --popover-foreground: #fafafa;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted: #18181b;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --destructive: #ef4444;
+  --destructive-foreground: #fafafa;
+  --border: #27272a;
+  --input: #27272a;
+  --ring: #d4d4d8;
+
+  /* App semantic aliases */
+  --card-border: #27272a;
+  --content: #18181b;
+  --sidebar: #0c0c0f;
+  --primary-soft: rgba(250, 250, 250, 0.1);
   --success: #22c55e;
   --warning: #f59e0b;
   --error: #ef4444;
-  --code-foreground: #e2e8f0;
+  --code-foreground: #e4e4e7;
 }

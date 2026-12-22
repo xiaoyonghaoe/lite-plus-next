@@ -1,3 +1,17 @@
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Link2,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  UserX,
+  Wifi,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   useCfEdgeConfig,
@@ -12,13 +26,30 @@ import {
   useServers,
   useUpsertProxyUserMutation,
   useUserOnlineIps,
-} from '../api/endpoints';
-import type { ProxyUserItem, UserExtraLinkItem, UserGrantRef } from '../api/types';
-import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
-import { Modal } from '../components/ui/Modal';
-import { NumberInput } from '../components/ui/NumberInput';
-import { Switch } from '../components/ui/Switch';
-import { copyText, formatBytes, formatDateShort, formatDateTime } from '../lib/format';
+} from '@/api/endpoints';
+import type { ProxyUserItem, UserExtraLinkItem, UserGrantRef } from '@/api/types';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/card';
+import { EmptyState, FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
+import { Input, Label } from '@/components/ui/input';
+import { Modal } from '@/components/ui/Modal';
+import { NumberInput } from '@/components/ui/NumberInput';
+import { Pill } from '@/components/ui/Pill';
+import { AppSelect } from '@/components/ui/select';
+import { Switch } from '@/components/ui/Switch';
+import { copyText, formatBytes, formatDateShort, formatDateTime } from '@/lib/format';
+
+const NUMBER_INPUT_CLASS =
+  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono tabular-nums text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
 type UserModalTab = 'basic' | 'quota' | 'grants' | 'links';
 
@@ -508,36 +539,36 @@ export function UsersPage() {
     <section className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold">用户管理 · 直接配额上限 · 权密分离 · 在线 IP</h2>
-          <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+          <h2 className="text-sm font-semibold text-foreground">
+            用户管理 · 直接配额上限 · 权密分离 · 在线 IP
+          </h2>
+          <p className="text-xs text-muted-foreground mt-0.5">
             已去掉多余的「套餐」概念，直接在用户维度设置流量上限、重置日、限速、设备 IP 上限与到期时间
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <input
+          <Input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索用户名 / 备注..."
-            className="w-44 px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+            className="w-48 bg-card"
           />
-          <select
+          <AppSelect
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
-          >
-            <option value="all">全部状态</option>
-            <option value="active">仅启用</option>
-            <option value="disabled">已禁用</option>
-            <option value="expired">已过期</option>
-          </select>
-          <button
-            type="button"
-            onClick={openNew}
-            className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition"
-          >
-            + 新建用户
-          </button>
+            onValueChange={setStatusFilter}
+            className="w-28"
+            options={[
+              { value: 'all', label: '全部状态' },
+              { value: 'active', label: '仅启用' },
+              { value: 'disabled', label: '已禁用' },
+              { value: 'expired', label: '已过期' },
+            ]}
+          />
+          <Button onClick={openNew}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>新建用户</span>
+          </Button>
         </div>
       </div>
 
@@ -552,31 +583,37 @@ export function UsersPage() {
 
       {/* User Summary KPIs (1:1 Prototype L908-925) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">用户总数 / 启用</div>
-          <div className="mt-1 text-xl font-bold tabular-nums">
-            {users.length}{' '}
-            <span className="text-xs font-normal text-[var(--success)]">/ {activeUsers} 启用</span>
-          </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">当前在线公网 IP</div>
-          <div className="mt-1 text-xl font-bold tabular-nums text-[var(--primary)]">
-            {totalOnlineIps}
-          </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">本月全员已用流量</div>
-          <div className="mt-1 text-xl font-bold tabular-nums">
-            {formatBytes(totalUsedBytes)}
-          </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)]">
-          <div className="text-[var(--muted-foreground)]">跨节点配额防超发</div>
-          <div className="mt-1 text-sm font-semibold text-[var(--success)]">
-            每 10% 实时同步 ✓
-          </div>
-        </div>
+        <Card>
+          <CardContent className="p-4">
+            <div className="text-muted-foreground">用户总数 / 启用</div>
+            <div className="mt-1 text-xl font-bold tabular-nums">
+              {users.length}{' '}
+              <span className="text-xs font-normal text-[var(--success)]">/ {activeUsers} 启用</span>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <div className="text-muted-foreground">当前在线公网 IP</div>
+            <div className="mt-1 text-xl font-bold tabular-nums text-foreground">
+              {totalOnlineIps}
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <div className="text-muted-foreground">本月全员已用流量</div>
+            <div className="mt-1 text-xl font-bold tabular-nums">{formatBytes(totalUsedBytes)}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <div className="text-muted-foreground">跨节点配额防超发</div>
+            <div className="mt-1 text-sm font-semibold text-[var(--success)]">
+              每 10% 实时同步 ✓
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
       {usersQuery.isLoading ? (
@@ -584,152 +621,139 @@ export function UsersPage() {
       ) : filtered.length === 0 ? (
         <EmptyState
           title="暂无代理用户"
-          description="点击「+ 新建用户」直接配置流量上限、入站授权与零模板个人订阅"
+          description="点击「新建用户」直接配置流量上限、入站授权与零模板个人订阅"
           action={
-            <button
-              type="button"
-              onClick={openNew}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              + 新建用户
-            </button>
+            <Button onClick={openNew}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建用户</span>
+            </Button>
           }
         />
       ) : (
-        <div className="rounded-xl bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse min-w-[820px]">
-              <thead>
-                <tr className="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th className="py-3 px-4 font-medium">用户 / 备注</th>
-                  <th className="py-3 px-4 font-medium">状态</th>
-                  <th className="py-3 px-4 font-medium">授权入站（含虚拟入站）</th>
-                  <th className="py-3 px-4 font-medium">流量用量 / 直接上限</th>
-                  <th className="py-3 px-4 font-medium">限速 · IP 上限</th>
-                  <th className="py-3 px-4 font-medium">到期时间</th>
-                  <th className="py-3 px-4 font-medium">在线 IP</th>
-                  <th className="py-3 px-4 font-medium text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--card-border)]">
-                {filtered.map((u) => {
-                  const pct =
-                    u.quota_bytes > 0
-                      ? Math.min(100, Math.round((u.used_bytes / u.quota_bytes) * 100))
-                      : 0;
-                  const barColor =
-                    pct >= 90
-                      ? 'var(--error)'
-                      : pct >= 70
-                        ? 'var(--warning)'
-                        : 'var(--primary)';
-                  return (
-                    <tr
-                      key={u.id}
-                      className={`hover:bg-[var(--content)] transition ${
-                        u.status === 'disabled' ? 'opacity-65' : ''
-                      }`}
-                    >
-                      <td className="py-3 px-4">
-                        <div className="font-semibold">{u.username}</div>
-                        {u.remark && (
-                          <div className="text-[var(--muted-foreground)] mt-0.5">{u.remark}</div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <div className="scale-90 origin-left">
-                            <Switch
-                              checked={u.status === 'active'}
-                              onChange={(next) =>
-                                upsertMutation.mutate(
-                                  {
-                                    id: u.id,
-                                    status: next ? 'active' : 'disabled',
-                                  },
-                                  { onError: (err) => setErrorState(err) },
-                                )
-                              }
-                              ariaLabel={`切换用户 ${u.username}`}
-                            />
-                          </div>
-                          <span
-                            className={`px-1.5 py-0.5 rounded-full ${
-                              u.status === 'active'
-                                ? 'pill-success'
-                                : u.status === 'expired'
-                                  ? 'pill-error'
-                                  : 'pill-muted'
-                            }`}
-                          >
-                            {u.status === 'active'
-                              ? '启用'
+        <Card className="overflow-hidden">
+          <Table className="min-w-[820px]">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="px-4">用户 / 备注</TableHead>
+                <TableHead className="px-4">状态</TableHead>
+                <TableHead className="px-4">授权入站（含虚拟入站）</TableHead>
+                <TableHead className="px-4">流量用量 / 直接上限</TableHead>
+                <TableHead className="px-4">限速 · IP 上限</TableHead>
+                <TableHead className="px-4">到期时间</TableHead>
+                <TableHead className="px-4">在线 IP</TableHead>
+                <TableHead className="px-4 text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.map((u) => {
+                const pct =
+                  u.quota_bytes > 0
+                    ? Math.min(100, Math.round((u.used_bytes / u.quota_bytes) * 100))
+                    : 0;
+                const barColor =
+                  pct >= 90 ? 'var(--error)' : pct >= 70 ? 'var(--warning)' : 'var(--primary)';
+                return (
+                  <TableRow key={u.id} className={u.status === 'disabled' ? 'opacity-65' : ''}>
+                    <TableCell className="px-4">
+                      <div className="font-semibold text-foreground">{u.username}</div>
+                      {u.remark && <div className="text-muted-foreground mt-0.5">{u.remark}</div>}
+                    </TableCell>
+                    <TableCell className="px-4">
+                      <div className="flex items-center gap-2">
+                        <div className="scale-90 origin-left">
+                          <Switch
+                            checked={u.status === 'active'}
+                            onChange={(next) =>
+                              upsertMutation.mutate(
+                                {
+                                  id: u.id,
+                                  status: next ? 'active' : 'disabled',
+                                },
+                                { onError: (err) => setErrorState(err) },
+                              )
+                            }
+                            ariaLabel={`切换用户 ${u.username}`}
+                          />
+                        </div>
+                        <Pill
+                          variant={
+                            u.status === 'active'
+                              ? 'success'
                               : u.status === 'expired'
-                                ? '已过期'
-                                : '已禁用'}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => openGrantsModal(u)}
-                          title="点击编辑授权入站"
-                          className={`px-2.5 py-1 rounded-full tabular-nums font-medium hover:opacity-85 transition ${
-                            u.grants.length > 0 ? 'pill-primary' : 'pill-muted'
-                          }`}
+                                ? 'error'
+                                : 'muted'
+                          }
                         >
-                          {u.grants.length} 个入站 ✎
-                        </button>
-                      </td>
-                      <td className="py-3 px-4 min-w-[160px]">
-                        <div className="flex justify-between gap-2 tabular-nums">
-                          <span className="font-medium">
-                            {formatBytes(u.used_bytes)} /{' '}
-                            {u.quota_bytes > 0 ? formatBytes(u.quota_bytes) : '不限'}
-                          </span>
-                          <span className="text-[var(--muted-foreground)]">
-                            {u.traffic_reset_day > 0 ? `每月${u.traffic_reset_day}日重置` : '不重置'}
-                          </span>
+                          {u.status === 'active'
+                            ? '启用'
+                            : u.status === 'expired'
+                              ? '已过期'
+                              : '已禁用'}
+                        </Pill>
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-4">
+                      <Button
+                        variant={u.grants.length > 0 ? 'secondary' : 'outline'}
+                        size="xs"
+                        onClick={() => openGrantsModal(u)}
+                        title="点击编辑授权入站"
+                        className="tabular-nums"
+                      >
+                        <span>{u.grants.length} 个入站</span>
+                        <Pencil className="h-3 w-3 text-muted-foreground" />
+                      </Button>
+                    </TableCell>
+                    <TableCell className="px-4 min-w-[160px]">
+                      <div className="flex justify-between gap-2 tabular-nums">
+                        <span className="font-medium text-foreground">
+                          {formatBytes(u.used_bytes)} /{' '}
+                          {u.quota_bytes > 0 ? formatBytes(u.quota_bytes) : '不限'}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {u.traffic_reset_day > 0 ? `每月${u.traffic_reset_day}日重置` : '不重置'}
+                        </span>
+                      </div>
+                      {u.quota_bytes > 0 ? (
+                        <div className="mt-1.5 h-1.5 rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{ width: `${pct}%`, background: barColor }}
+                          />
                         </div>
-                        {u.quota_bytes > 0 ? (
-                          <div className="mt-1.5 h-1.5 rounded-full bg-[var(--border)] overflow-hidden">
-                            <div
-                              className="h-full rounded-full"
-                              style={{ width: `${pct}%`, background: barColor }}
-                            />
-                          </div>
-                        ) : (
-                          <div className="mt-1 text-[11px] text-[var(--success)]">无限流量配额</div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 tabular-nums text-[var(--muted-foreground)] whitespace-nowrap">
-                        {u.rate_limit_bps > 0
-                          ? `${Math.round(u.rate_limit_bps / 1_000_000)} Mbps`
-                          : '不限速'}{' '}
-                        · {u.device_limit > 0 ? `${u.device_limit} IP` : '不限 IP'}
-                      </td>
-                      <td className="py-3 px-4 tabular-nums whitespace-nowrap">
-                        {u.expires_at ? (
-                          formatDateShort(u.expires_at)
-                        ) : (
-                          <span className="text-[var(--success)]">永久有效</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => setIpUser(u)}
-                          className={`px-2 py-0.5 rounded-full tabular-nums ${
-                            u.online_ips.length > 0 ? 'pill-primary font-medium' : 'pill-muted'
-                          }`}
-                        >
-                          {u.online_ips.length} 在线
-                        </button>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
+                      ) : (
+                        <div className="mt-1 text-[11px] text-[var(--success)]">无限流量配额</div>
+                      )}
+                    </TableCell>
+                    <TableCell className="px-4 tabular-nums text-muted-foreground whitespace-nowrap">
+                      {u.rate_limit_bps > 0
+                        ? `${Math.round(u.rate_limit_bps / 1_000_000)} Mbps`
+                        : '不限速'}{' '}
+                      · {u.device_limit > 0 ? `${u.device_limit} IP` : '不限 IP'}
+                    </TableCell>
+                    <TableCell className="px-4 tabular-nums whitespace-nowrap">
+                      {u.expires_at ? (
+                        formatDateShort(u.expires_at)
+                      ) : (
+                        <span className="text-[var(--success)]">永久有效</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="px-4">
+                      <Button
+                        variant={u.online_ips.length > 0 ? 'secondary' : 'outline'}
+                        size="xs"
+                        onClick={() => setIpUser(u)}
+                        className="tabular-nums"
+                      >
+                        <Wifi className="h-3 w-3" />
+                        <span>{u.online_ips.length} 在线</span>
+                      </Button>
+                    </TableCell>
+                    <TableCell className="px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <Button
+                          variant="outline"
+                          size="xs"
                           onClick={() =>
                             void handleCopySubValue(
                               buildSubUrl(u),
@@ -738,30 +762,39 @@ export function UsersPage() {
                               false,
                             )
                           }
-                          className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
                         >
-                          {subCopiedKey === `row:${u.id}` ? '已复制 ✓' : '复制订阅链接'}
-                        </button>
-                        <button
-                          type="button"
+                          {subCopiedKey === `row:${u.id}` ? (
+                            <Check className="h-3 w-3 text-[var(--success)]" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{subCopiedKey === `row:${u.id}` ? '已复制' : '复制订阅链接'}</span>
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="xs"
                           onClick={() => {
                             setSubModalError(null);
                             setSubModalNotice(null);
                             setSubPreviewUser(u);
                           }}
-                          className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
                         >
-                          订阅
-                        </button>
-                        <button
-                          type="button"
+                          <Link2 className="h-3 w-3" />
+                          <span>订阅</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
                           onClick={() => openEdit(u)}
-                          className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] text-[var(--primary)]"
+                          title="编辑用户"
+                          aria-label={`编辑用户 ${u.username}`}
                         >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-destructive hover:text-destructive hover:bg-destructive/10"
                           onClick={() => {
                             if (window.confirm(`确认删除用户「${u.username}」？`)) {
                               deleteMutation.mutate(u.id, {
@@ -770,18 +803,19 @@ export function UsersPage() {
                               });
                             }
                           }}
-                          className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]"
+                          title="删除用户"
+                          aria-label={`删除用户 ${u.username}`}
                         >
-                          删除
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Card>
       )}
 
       {/* User Create / Edit Modal (.modal-lg, Fixed-Height 4 Tabs — 1:1 Prototype L3041-3197) */}
@@ -792,7 +826,7 @@ export function UsersPage() {
         subtitle="直接配置流量上限与限速 · 权密分离独立密钥 · 保留原订阅 Token"
         onClose={() => setEditOpen(false)}
         tabs={
-          <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs -mb-px">
+          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 border border-border/60 whitespace-nowrap">
             {modalTabs.map((t) => {
               const active = activeTab === t.key;
               return (
@@ -800,10 +834,10 @@ export function UsersPage() {
                   key={t.key}
                   type="button"
                   onClick={() => setActiveTab(t.key)}
-                  className={`px-3.5 py-2 border-b-2 transition whitespace-nowrap ${
+                  className={`inline-flex items-center rounded-md px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
                     active
-                      ? 'border-[var(--primary)] text-[var(--primary)] font-semibold'
-                      : 'border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                      ? 'bg-card text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {t.label}
@@ -820,31 +854,20 @@ export function UsersPage() {
           ) : modalSuccess ? (
             <span className="text-[var(--success)]">✓ {modalSuccess}</span>
           ) : (
-            <span className="text-[11px] text-[var(--muted-foreground)]">
+            <span className="text-[11px] text-muted-foreground">
               已选 {draft.grants.length} 个授权入站 · {draft.extra_links.length} 条外部链接
             </span>
           )
         }
         footer={
           <>
-            <button
-              type="button"
-              onClick={() => setEditOpen(false)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--border)]"
-            >
+            <Button variant="outline" onClick={() => setEditOpen(false)}>
               取消
-            </button>
-            <button
-              type="button"
-              disabled={upsertMutation.isPending}
-              onClick={() => void handleSaveUser()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-            >
-              {upsertMutation.isPending && (
-                <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
-              )}
-              {upsertMutation.isPending ? '保存并同步中...' : '保存并同步节点 / CF KV'}
-            </button>
+            </Button>
+            <Button disabled={upsertMutation.isPending} onClick={() => void handleSaveUser()}>
+              {upsertMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{upsertMutation.isPending ? '保存并同步中...' : '保存并同步节点 / CF KV'}</span>
+            </Button>
           </>
         }
       >
@@ -860,10 +883,10 @@ export function UsersPage() {
         {/* USER TAB 1: BASIC (1:1 Prototype L3060-3090) */}
         {activeTab === 'basic' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[var(--card-border)]">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
               <div>
-                <div className="text-sm font-semibold">启用账号</div>
-                <div className="text-[var(--muted-foreground)] mt-0.5">
+                <div className="text-sm font-semibold text-foreground">启用账号</div>
+                <div className="text-muted-foreground mt-0.5">
                   禁用后立即向所有授权节点下发 revokeUser 踢线。
                 </div>
               </div>
@@ -877,11 +900,11 @@ export function UsersPage() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">
+              <div className="space-y-1.5">
+                <Label>
                   用户名 <span className="text-[var(--error)]">*</span>
-                </span>
-                <input
+                </Label>
+                <Input
                   type="text"
                   value={draft.username}
                   onChange={(e) => {
@@ -889,58 +912,62 @@ export function UsersPage() {
                     if (modalError) setModalError(null);
                   }}
                   placeholder="如：alice / yamin"
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                 />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">备注 / 邮箱</span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>备注 / 邮箱</Label>
+                <Input
                   type="text"
                   value={draft.remark}
                   onChange={(e) => setDraft({ ...draft, remark: e.target.value })}
                   placeholder="如：家人 iPhone + Mac"
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                 />
-              </label>
+              </div>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-2">
+            <div className="p-3.5 rounded-xl bg-muted/50 border border-border space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold">代理凭证管理（权密分离 · 按入站独立密钥）</span>
-                <span className="px-2 py-0.5 rounded pill-success shrink-0">UUIDv4 + 独立密钥</span>
+                <span className="font-semibold text-foreground">
+                  代理凭证管理（权密分离 · 按入站独立密钥）
+                </span>
+                <Pill variant="success">UUIDv4 + 独立密钥</Pill>
               </div>
-              <div className="text-[var(--muted-foreground)]">
+              <div className="text-muted-foreground">
                 每个授权入站拥有独立随机密钥，移除某节点授权时保留原凭证不断网，仅删除入站/用户时外键级联清理，不再依赖旧派生公式。
               </div>
               {draft.id ? (
                 <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
+                    size="sm"
                     disabled={rotateCredsMutation.isPending}
                     onClick={() => void handleModalRotateCreds()}
-                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] disabled:opacity-50"
                   >
-                    {rotateCredsMutation.isPending ? '轮换中...' : '🔄 轮换全部入站密钥'}
-                  </button>
-                  <button
-                    type="button"
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>{rotateCredsMutation.isPending ? '轮换中...' : '轮换全部入站密钥'}</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
                     disabled={rotateSubMutation.isPending}
                     onClick={() => void handleModalRotateSub()}
-                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--warning)] disabled:opacity-50"
                   >
-                    {rotateSubMutation.isPending ? '重置中...' : '🔗 重置订阅链接 Token'}
-                  </button>
-                  <button
-                    type="button"
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{rotateSubMutation.isPending ? '重置中...' : '重置订阅链接 Token'}</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                     disabled={kickUserMutation.isPending}
                     onClick={() => void handleModalKickUser()}
-                    className="px-3 py-1.5 rounded-lg border border-[var(--error)] text-[var(--error)] hover:opacity-85 disabled:opacity-50"
                   >
-                    {kickUserMutation.isPending ? '踢线中...' : '⚡ 强制踢线'}
-                  </button>
+                    <UserX className="h-3.5 w-3.5" />
+                    <span>{kickUserMutation.isPending ? '踢线中...' : '强制踢线'}</span>
+                  </Button>
                 </div>
               ) : (
-                <div className="pt-1 text-[11px] text-[var(--primary)]">
+                <div className="pt-1 text-[11px] text-foreground">
                   ✓ 保存创建后将自动为所选授权入站签发独立 CSPRNG 密钥并生成 32 位个人订阅 Token（请前往「入站授权」标签勾选入站）
                 </div>
               )}
@@ -953,37 +980,35 @@ export function UsersPage() {
           <div className="space-y-4">
             <div className="p-4 rounded-xl soft-primary-box space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold">直接流量上限（无套餐绑定）</span>
-                <span className="tabular-nums text-[var(--muted-foreground)]">
+                <span className="font-semibold text-foreground">直接流量上限（无套餐绑定）</span>
+                <span className="tabular-nums text-muted-foreground">
                   本期已用：{formatBytes(draft.used_bytes)}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">流量上限（GB，填 0 为不限）</span>
-                  <input
+                <div className="space-y-1.5">
+                  <Label>流量上限（GB，填 0 为不限）</Label>
+                  <Input
                     type="number"
                     min={0}
                     value={draft.quota_gb}
                     onChange={(e) => setDraft({ ...draft, quota_gb: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] tabular-nums text-sm text-[var(--foreground)]"
+                    className="bg-card tabular-nums"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--muted-foreground)]">
-                    每月流量重置日（1~31，0 为不重置）
-                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>每月流量重置日（1~31，0 为不重置）</Label>
                   <NumberInput
                     min={0}
                     max={31}
                     value={draft.traffic_reset_day}
                     onChange={(v) => setDraft({ ...draft, traffic_reset_day: v })}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] tabular-nums text-sm text-[var(--foreground)]"
+                    className={`${NUMBER_INPUT_CLASS} bg-card`}
                   />
-                </label>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[var(--muted-foreground)]">快捷上限：</span>
+                <span className="text-muted-foreground">快捷上限：</span>
                 {(
                   [
                     ['不限', '0'],
@@ -993,122 +1018,118 @@ export function UsersPage() {
                     ['1 TB', '1024'],
                   ] as const
                 ).map(([label, val]) => (
-                  <button
+                  <Button
                     key={label}
-                    type="button"
+                    variant={draft.quota_gb === val ? 'default' : 'outline'}
+                    size="xs"
                     onClick={() => setDraft((prev) => ({ ...prev, quota_gb: val }))}
-                    className={`px-2 py-1 rounded-md border bg-[var(--card)] transition ${
-                      draft.quota_gb === val
-                        ? 'border-[var(--primary)] text-[var(--primary)] font-medium'
-                        : 'border-[var(--border)] hover:border-[var(--primary)]'
-                    }`}
                   >
                     {label}
-                  </button>
+                  </Button>
                 ))}
-                <span className="mx-1 text-[var(--border)]">|</span>
-                <button
-                  type="button"
+                <span className="mx-1 text-border">|</span>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  className="text-[var(--success)]"
                   onClick={() =>
                     setDraft((prev) => ({
                       ...prev,
                       quota_gb: String((Number(prev.quota_gb) || 0) + 100),
                     }))
                   }
-                  className="px-2 py-1 rounded-md pill-success font-medium hover:opacity-85"
                 >
                   +100 GB 临时扩容
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
                   disabled={resetUsageMutation.isPending}
                   onClick={() => void handleModalResetUsage()}
-                  className="px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
                 >
                   {resetUsageMutation.isPending ? '清零中...' : '清零已用'}
-                </button>
+                </Button>
               </div>
-              <div className="text-[var(--muted-foreground)]">
+              <div className="text-muted-foreground">
                 按北京时间 00:00 月末截断自动重置；跨节点用量每跨过 10% 实时同步防超发。
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">到期时间（留空永久）</span>
-                <input
+              <div className="space-y-1.5">
+                <Label>到期时间（留空永久）</Label>
+                <Input
                   type="date"
                   value={draft.expires_at}
                   onChange={(e) => setDraft({ ...draft, expires_at: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"
                 />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">带宽限速（Mbps，0 不限）</span>
-                <input
+              </div>
+              <div className="space-y-1.5">
+                <Label>带宽限速（Mbps，0 不限）</Label>
+                <Input
                   type="number"
                   min={0}
                   value={draft.rate_limit_mbps}
                   onChange={(e) => setDraft({ ...draft, rate_limit_mbps: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                  className="tabular-nums"
                 />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[var(--muted-foreground)]">同时在线 IP 上限（0 不限）</span>
+              </div>
+              <div className="space-y-1.5">
+                <Label>同时在线 IP 上限（0 不限）</Label>
                 <NumberInput
                   min={0}
                   value={draft.device_limit}
                   onChange={(v) => setDraft({ ...draft, device_limit: v })}
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] tabular-nums text-[var(--foreground)]"
+                  className={NUMBER_INPUT_CLASS}
                 />
-              </label>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[var(--muted-foreground)]">快捷续期：</span>
-              <button
-                type="button"
+              <span className="text-muted-foreground">快捷续期：</span>
+              <Button
+                variant="outline"
+                size="xs"
                 onClick={() =>
                   setDraft((prev) => ({
                     ...prev,
                     expires_at: addDaysToDateInput(prev.expires_at, 30),
                   }))
                 }
-                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
               >
                 +30 天
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
                 onClick={() =>
                   setDraft((prev) => ({
                     ...prev,
                     expires_at: addDaysToDateInput(prev.expires_at, 90),
                   }))
                 }
-                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
               >
                 +90 天
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
                 onClick={() =>
                   setDraft((prev) => ({
                     ...prev,
                     expires_at: addDaysToDateInput(prev.expires_at, 365),
                   }))
                 }
-                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
               >
                 +1 年
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
                 onClick={() => setDraft((prev) => ({ ...prev, expires_at: '' }))}
-                className="px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--primary)]"
               >
                 设为永久
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -1117,32 +1138,29 @@ export function UsersPage() {
         {activeTab === 'grants' && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold">
+              <span className="font-semibold text-foreground">
                 勾选该用户可访问的入站与虚拟入站（支持中文虚拟标签）
               </span>
-              <div className="flex items-center gap-3">
-                <span className="text-[var(--muted-foreground)] tabular-nums">
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground tabular-nums">
                   已选 {draft.grants.length} / {grantableOptions.length}
                 </span>
-                <button
-                  type="button"
-                  onClick={selectAllDraftGrants}
-                  className="text-[var(--primary)] hover:underline"
-                >
+                <Button variant="link" size="xs" onClick={selectAllDraftGrants}>
                   全选
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="text-muted-foreground"
                   onClick={clearDraftGrants}
-                  className="text-[var(--muted-foreground)] hover:underline"
                 >
                   清空
-                </button>
+                </Button>
               </div>
             </div>
 
             {grantableOptions.length === 0 ? (
-              <div className="p-6 rounded-xl border border-dashed border-[var(--border)] text-center text-[var(--muted-foreground)]">
+              <div className="p-6 rounded-xl border border-dashed border-border text-center text-muted-foreground">
                 暂无可授权入站，请先前往「入站管理」创建物理入站或虚拟入站
               </div>
             ) : (
@@ -1154,8 +1172,8 @@ export function UsersPage() {
                       key={opt.key}
                       className={`p-3 rounded-xl border flex items-center gap-2.5 cursor-pointer transition ${
                         checked
-                          ? 'border-[var(--primary)] bg-[color-mix(in_srgb,var(--primary)_6%,var(--content))]'
-                          : 'border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                          ? 'border-primary bg-primary/5'
+                          : 'border-border bg-muted/40 hover:border-foreground/30'
                       }`}
                     >
                       <input
@@ -1174,10 +1192,8 @@ export function UsersPage() {
                         className="w-4 h-4 accent-[var(--primary)] shrink-0"
                       />
                       <div className="min-w-0">
-                        <div className="font-medium truncate">{opt.label}</div>
-                        <div className="text-[var(--muted-foreground)] truncate mt-0.5">
-                          {opt.meta}
-                        </div>
+                        <div className="font-medium truncate text-foreground">{opt.label}</div>
+                        <div className="text-muted-foreground truncate mt-0.5">{opt.meta}</div>
                       </div>
                     </label>
                   );
@@ -1192,32 +1208,32 @@ export function UsersPage() {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="font-semibold">外部聚合链接（自动合并进该用户的订阅节点）</div>
-                <div className="text-[var(--muted-foreground)] mt-0.5">
+                <div className="font-semibold text-foreground">
+                  外部聚合链接（自动合并进该用户的订阅节点）
+                </div>
+                <div className="text-muted-foreground mt-0.5">
                   同时支持添加<strong>远程外部订阅链接 (https://...)</strong> 与{' '}
                   <strong>单节点分享链接 (vless/anytls/ss://)</strong>，内置 25 段 SSRF 防护与陈旧降级缓存
                 </div>
               </div>
               <div className="flex gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleAddExtraLinkItem('subscription')}
-                  className="px-2.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
-                >
-                  + 添加订阅链接
-                </button>
-                <button
-                  type="button"
+                <Button size="sm" onClick={() => handleAddExtraLinkItem('subscription')}>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加订阅链接</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => handleAddExtraLinkItem('link')}
-                  className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] font-medium"
                 >
-                  + 添加单节点
-                </button>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加单节点</span>
+                </Button>
               </div>
             </div>
 
             {draft.extra_links.length === 0 ? (
-              <div className="p-6 rounded-xl border border-dashed border-[var(--border)] text-center text-[var(--muted-foreground)]">
+              <div className="p-6 rounded-xl border border-dashed border-border text-center text-muted-foreground">
                 暂无外部链接，点击右上角可添加远程订阅链接或单节点分享链接
               </div>
             ) : (
@@ -1227,28 +1243,29 @@ export function UsersPage() {
                   return (
                     <div
                       key={it.id}
-                      className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--content)] space-y-2.5"
+                      className="p-3.5 rounded-xl border border-border bg-muted/40 space-y-2.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <select
+                          <AppSelect
                             value={it.kind}
-                            onChange={(e) =>
+                            onValueChange={(next) =>
                               updateExtraLink(it.id, {
-                                kind: e.target.value as 'link' | 'subscription',
+                                kind: next as 'link' | 'subscription',
                               })
                             }
-                            className="px-2 py-1 rounded-lg bg-[var(--card)] border border-[var(--border)] font-medium text-[var(--foreground)]"
-                          >
-                            <option value="subscription">🌐 远程订阅链接 (https://)</option>
-                            <option value="link">🔗 单节点分享链接</option>
-                          </select>
-                          <span className={`px-2 py-0.5 rounded ${isSub ? 'pill-primary' : 'pill-muted'}`}>
+                            className="w-48"
+                            options={[
+                              { value: 'subscription', label: '远程订阅链接 (https://)' },
+                              { value: 'link', label: '单节点分享链接' },
+                            ]}
+                          />
+                          <Pill variant={isSub ? 'primary' : 'muted'}>
                             {isSub ? '自动拉取聚合' : '单节点直拼'}
-                          </span>
+                          </Pill>
                         </div>
                         <div className="flex items-center gap-2.5">
-                          <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer text-foreground">
                             <input
                               type="checkbox"
                               checked={it.enabled}
@@ -1257,19 +1274,22 @@ export function UsersPage() {
                               }
                               className="accent-[var(--primary)]"
                             />
-                            启用
+                            <span>启用</span>
                           </label>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
                             onClick={() => removeExtraLink(it.id)}
-                            className="text-[var(--error)] hover:underline"
+                            title="删除外部链接"
+                            aria-label="删除外部链接"
                           >
-                            删除
-                          </button>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
                       </div>
 
-                      <input
+                      <Input
                         type="text"
                         value={it.url}
                         onChange={(e) => updateExtraLink(it.id, { url: e.target.value })}
@@ -1278,15 +1298,15 @@ export function UsersPage() {
                             ? 'https://example.com/sub/...'
                             : 'vless:// 或 anytls:// 或 ss://...'
                         }
-                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--foreground)]"
+                        className="bg-card font-mono"
                       />
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <label className="space-y-1">
-                          <span className="text-[var(--muted-foreground)]">
+                        <div className="space-y-1">
+                          <Label className="text-muted-foreground font-normal">
                             {isSub ? '节点名称前缀 (name_prefix)' : '自定义节点备注 (remark)'}
-                          </span>
-                          <input
+                          </Label>
+                          <Input
                             type="text"
                             value={isSub ? it.name_prefix : it.remark}
                             onChange={(e) =>
@@ -1298,14 +1318,14 @@ export function UsersPage() {
                               )
                             }
                             placeholder={isSub ? '例如 [备用机场]' : '留空沿用链接原名称'}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+                            className="bg-card"
                           />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-[var(--muted-foreground)]">
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-muted-foreground font-normal">
                             到期时间（可选，过期自动剔除）
-                          </span>
-                          <input
+                          </Label>
+                          <Input
                             type="date"
                             value={it.expires_at ? it.expires_at.slice(0, 10) : ''}
                             onChange={(e) =>
@@ -1313,9 +1333,9 @@ export function UsersPage() {
                                 expires_at: e.target.value || null,
                               })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]"
+                            className="bg-card"
                           />
-                        </label>
+                        </div>
                       </div>
                       {it.last_error && (
                         <div className="text-[11px] text-[var(--warning)]">
@@ -1339,33 +1359,25 @@ export function UsersPage() {
         subtitle="勾选该用户可访问的物理入站与中文虚拟入站 · 保存即按权密分离自动签发/回收独立密钥"
         onClose={() => setGrantUser(null)}
         footer={
-          <div className="w-full flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setGrantUser(null)}
-              className="px-3.5 py-1.5 rounded-lg border border-[var(--border)]"
-            >
+          <>
+            <Button variant="outline" onClick={() => setGrantUser(null)}>
               取消
-            </button>
-            <button
-              type="button"
-              disabled={upsertMutation.isPending}
-              onClick={() => void handleSaveGrants()}
-              className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium disabled:opacity-50"
-            >
+            </Button>
+            <Button disabled={upsertMutation.isPending} onClick={() => void handleSaveGrants()}>
               {upsertMutation.isPending ? '保存中...' : '保存授权并下发节点'}
-            </button>
-          </div>
+            </Button>
+          </>
         }
       >
         <FeedbackBanner error={grantModalError} onDismiss={() => setGrantModalError(null)} />
-        <div className="-mx-6 -mt-5 px-5 py-2.5 border-b border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between">
-          <span className="font-medium text-[var(--primary)] tabular-nums">
+        <div className="-mx-5 -mt-4 px-5 py-2.5 border-b border-border bg-muted/50 flex items-center justify-between">
+          <span className="font-medium text-foreground tabular-nums">
             已选 {grantDraft.length} / {grantableOptions.length} 个入站
           </span>
-          <div className="space-x-2.5">
-            <button
-              type="button"
+          <div className="flex items-center gap-2">
+            <Button
+              variant="link"
+              size="xs"
               onClick={() =>
                 setGrantDraft(
                   grantableOptions.map((o) => ({
@@ -1374,17 +1386,17 @@ export function UsersPage() {
                   })),
                 )
               }
-              className="text-[var(--primary)] hover:underline"
             >
               全选
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="link"
+              size="xs"
+              className="text-muted-foreground"
               onClick={() => setGrantDraft([])}
-              className="text-[var(--muted-foreground)] hover:underline"
             >
               清空
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -1397,7 +1409,11 @@ export function UsersPage() {
               return (
                 <label
                   key={opt.key}
-                  className="p-3 rounded-xl border border-[var(--border)] bg-[var(--content)] flex items-center justify-between gap-3 cursor-pointer hover:border-[var(--primary)] transition"
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-3 cursor-pointer transition ${
+                    checked
+                      ? 'border-primary bg-primary/5'
+                      : 'border-border bg-muted/40 hover:border-foreground/30'
+                  }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <input
@@ -1411,19 +1427,13 @@ export function UsersPage() {
                       className="w-4 h-4 accent-[var(--primary)] shrink-0"
                     />
                     <div className="min-w-0">
-                      <div className="font-medium truncate">{opt.label}</div>
-                      <div className="text-[var(--muted-foreground)] mt-0.5 truncate">
-                        {opt.meta}
-                      </div>
+                      <div className="font-medium truncate text-foreground">{opt.label}</div>
+                      <div className="text-muted-foreground mt-0.5 truncate">{opt.meta}</div>
                     </div>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded shrink-0 ${
-                      checked ? 'pill-success' : 'pill-muted'
-                    }`}
-                  >
+                  <Pill variant={checked ? 'success' : 'muted'}>
                     {checked ? '已授权' : '未授权'}
-                  </span>
+                  </Pill>
                 </label>
               );
             })
@@ -1441,38 +1451,38 @@ export function UsersPage() {
           setIpUser(null);
           setIpModalError(null);
         }}
+        footerLeft={
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            disabled={!ipUser || clearIpsMutation.isPending}
+            onClick={() => {
+              if (!ipUser) return;
+              setIpModalError(null);
+              clearIpsMutation.mutate(ipUser.id, {
+                onSuccess: () => {
+                  setNotice(`已清除用户「${ipUser.username}」的在线 IP 记录并踢线`);
+                  setIpModalError(null);
+                  setIpUser(null);
+                },
+                onError: (err) => setIpModalError(err),
+              });
+            }}
+          >
+            <UserX className="h-3.5 w-3.5" />
+            <span>清除在线 IP 并踢线</span>
+          </Button>
+        }
         footer={
-          <div className="w-full flex items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={!ipUser || clearIpsMutation.isPending}
-              onClick={() => {
-                if (!ipUser) return;
-                setIpModalError(null);
-                clearIpsMutation.mutate(ipUser.id, {
-                  onSuccess: () => {
-                    setNotice(`已清除用户「${ipUser.username}」的在线 IP 记录并踢线`);
-                    setIpModalError(null);
-                    setIpUser(null);
-                  },
-                  onError: (err) => setIpModalError(err),
-                });
-              }}
-              className="px-3 py-1.5 rounded-lg border border-[var(--error)] text-[var(--error)] font-medium disabled:opacity-50"
-            >
-              🧹 清除在线 IP 并踢线
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIpUser(null);
-                setIpModalError(null);
-              }}
-              className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              关闭
-            </button>
-          </div>
+          <Button
+            onClick={() => {
+              setIpUser(null);
+              setIpModalError(null);
+            }}
+          >
+            关闭
+          </Button>
         }
       >
         {ipModalError ? (
@@ -1491,10 +1501,10 @@ export function UsersPage() {
             {modalOnlineIps.map((entry, idx) => (
               <div
                 key={`${entry.ip}-${entry.node_uuid}-${idx}`}
-                className="p-3 rounded-xl bg-[var(--content)] border border-[var(--border)] flex items-center justify-between gap-2"
+                className="p-3 rounded-xl bg-muted/50 border border-border flex items-center justify-between gap-2"
               >
-                <span className="font-mono font-medium">{entry.ip}</span>
-                <span className="text-[var(--muted-foreground)] tabular-nums">
+                <span className="font-mono font-medium text-foreground">{entry.ip}</span>
+                <span className="text-muted-foreground tabular-nums">
                   {entry.node_name || serverNameMap.get(entry.node_uuid) || entry.node_uuid} ·{' '}
                   {formatDateTime(entry.last_seen_at)}
                 </span>
@@ -1515,28 +1525,27 @@ export function UsersPage() {
           setSubModalError(null);
           setSubModalNotice(null);
         }}
+        footerLeft={
+          <Button
+            variant="outline"
+            className="border-[var(--warning)]/50 text-[var(--warning)] hover:bg-[var(--warning)]/10 hover:text-[var(--warning)]"
+            disabled={!subPreviewUser || rotateSubMutation.isPending}
+            onClick={() => subPreviewUser && void handleRotateSubToken(subPreviewUser)}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>管理员重置订阅 Token</span>
+          </Button>
+        }
         footer={
-          <div className="w-full flex items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={!subPreviewUser || rotateSubMutation.isPending}
-              onClick={() => subPreviewUser && void handleRotateSubToken(subPreviewUser)}
-              className="px-3.5 py-2 rounded-lg border border-[var(--warning)] text-[var(--warning)] font-medium disabled:opacity-50"
-            >
-              🔄 管理员重置订阅 Token
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSubPreviewUser(null);
-                setSubModalError(null);
-                setSubModalNotice(null);
-              }}
-              className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
-            >
-              完成
-            </button>
-          </div>
+          <Button
+            onClick={() => {
+              setSubPreviewUser(null);
+              setSubModalError(null);
+              setSubModalNotice(null);
+            }}
+          >
+            完成
+          </Button>
         }
       >
         {subPreviewUser && (
@@ -1549,29 +1558,31 @@ export function UsersPage() {
                 setSubModalNotice(null);
               }}
             />
-            <div className="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-2">
+            <div className="p-3.5 rounded-xl bg-muted/50 border border-border space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[var(--muted-foreground)]">
+                <span className="text-muted-foreground">
                   通用订阅链接（自动识别 8 级客户端 UA）
                 </span>
-                <a
-                  href={buildSubUrl(subPreviewUser)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1 rounded-lg border border-[var(--primary)] text-[var(--primary)] bg-[var(--card)] font-medium hover:opacity-85"
-                >
-                  ↗ 新标签页打开订阅落地页
-                </a>
+                <Button variant="outline" size="xs" asChild>
+                  <a
+                    href={buildSubUrl(subPreviewUser)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>新标签页打开订阅落地页</span>
+                  </a>
+                </Button>
               </div>
               <div className="flex gap-2">
-                <input
+                <Input
                   type="text"
                   readOnly
                   value={buildSubUrl(subPreviewUser)}
-                  className="flex-1 px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono"
+                  className="flex-1 bg-card font-mono"
                 />
-                <button
-                  type="button"
+                <Button
+                  className="shrink-0"
                   onClick={() =>
                     void handleCopySubValue(
                       buildSubUrl(subPreviewUser),
@@ -1580,15 +1591,19 @@ export function UsersPage() {
                       true,
                     )
                   }
-                  className="shrink-0 px-3 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
                 >
-                  {subCopiedKey === 'modal:universal' ? '已复制 ✓' : '复制订阅链接'}
-                </button>
+                  {subCopiedKey === 'modal:universal' ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{subCopiedKey === 'modal:universal' ? '已复制' : '复制订阅链接'}</span>
+                </Button>
               </div>
             </div>
 
             <div className="space-y-2">
-              <div className="font-semibold">显式 ?target= 一键客户端直链</div>
+              <div className="font-semibold text-foreground">显式 ?target= 一键客户端直链</div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {(['mihomo', 'sing-box', 'v2ray', 'surge', 'loon', 'stash'] as const).map((t) => {
                   const base = buildSubUrl(subPreviewUser);
@@ -1599,20 +1614,23 @@ export function UsersPage() {
                     <button
                       key={t}
                       type="button"
-                      onClick={() =>
-                        void handleCopySubValue(targetUrl, key, `${t} 直链`, true)
-                      }
+                      onClick={() => void handleCopySubValue(targetUrl, key, `${t} 直链`, true)}
                       className={`p-2.5 rounded-lg border text-left transition ${
                         copied
-                          ? 'border-[var(--success)] bg-[var(--card)]'
-                          : 'border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)]'
+                          ? 'border-[var(--success)] bg-card shadow-sm'
+                          : 'border-border bg-muted/40 hover:border-foreground/30 hover:bg-card'
                       }`}
                     >
-                      <div className="font-semibold flex items-center justify-between">
+                      <div className="font-semibold flex items-center justify-between text-foreground">
                         <span>{t}</span>
-                        {copied && <span className="text-[10px] text-[var(--success)]">已复制 ✓</span>}
+                        {copied && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] text-[var(--success)]">
+                            <Check className="h-3 w-3" />
+                            <span>已复制</span>
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[10px] text-[var(--muted-foreground)]">
+                      <div className="text-[10px] text-muted-foreground mt-0.5">
                         点击复制 ?target={t}
                       </div>
                     </button>

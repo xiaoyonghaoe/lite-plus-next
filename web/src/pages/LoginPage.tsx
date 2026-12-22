@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Loader2, Send, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
@@ -8,14 +9,18 @@ import {
   loginWithPasskey,
   useLoginMutation,
   useLoginTotpMutation,
-} from '../api/auth';
-import { ApiClientError } from '../api/client';
+} from '@/api/auth';
+import { ApiClientError } from '@/api/client';
 import {
   LoginPasswordSchema,
   LoginTotpSchema,
   type LoginPasswordInput,
   type LoginTotpInput,
-} from '../api/schemas';
+} from '@/api/schemas';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input, Label } from '@/components/ui/input';
+import { Separator } from '@/components/ui/overlays';
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -96,146 +101,173 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--background)] flex flex-col items-center justify-center p-4">
-      <div className="w-full max-w-[390px] rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-xl p-6 space-y-5 text-xs">
-        {/* Brand Header */}
-        <div className="flex flex-col items-center text-center gap-2">
-          <div className="w-11 h-11 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-base shadow-sm">
+    <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
+      <Card className="w-full max-w-[390px] shadow-lg">
+        <CardHeader className="items-center text-center space-y-2 pb-4">
+          <div className="h-10 w-10 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm">
             L+
           </div>
-          <div>
-            <h2 className="text-base font-bold tracking-tight">Lite-Plus Next</h2>
-            <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
-              单管理员私密控制面 · 安全登录
-            </p>
+          <div className="space-y-1">
+            <CardTitle className="text-base">Lite-Plus Next</CardTitle>
+            <CardDescription>单管理员私密控制面 · 安全登录</CardDescription>
           </div>
-        </div>
+        </CardHeader>
 
-        {/* Step 1: Username & Password + Passkey */}
-        {step === 'password' && (
-          <form onSubmit={passwordForm.handleSubmit(handlePasswordSubmit)} className="space-y-3.5" noValidate>
-            <label className="block space-y-1">
-              <span className="text-[var(--muted-foreground)]">管理员账号</span>
-              <input
-                type="text"
-                autoComplete="username"
-                {...passwordForm.register('username')}
-                className="w-full px-3 py-2.5 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)]"
-              />
-              {passwordForm.formState.errors.username && (
-                <p className="text-[11px] text-[var(--error)]">
-                  {passwordForm.formState.errors.username.message}
-                </p>
-              )}
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-[var(--muted-foreground)]">登录密码</span>
-              <div className="relative">
-                <input
-                  type={showPass ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  {...passwordForm.register('password')}
-                  className="w-full px-3 py-2.5 pr-12 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)]"
+        <CardContent className="space-y-4">
+          {step === 'password' && (
+            <form
+              onSubmit={passwordForm.handleSubmit(handlePasswordSubmit)}
+              className="space-y-3.5"
+              noValidate
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor="login-username">管理员账号</Label>
+                <Input
+                  id="login-username"
+                  type="text"
+                  autoComplete="username"
+                  className="h-9"
+                  {...passwordForm.register('username')}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPass((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  {showPass ? '隐藏' : '显示'}
-                </button>
+                {passwordForm.formState.errors.username && (
+                  <p className="text-[11px] text-[var(--error)]">
+                    {passwordForm.formState.errors.username.message}
+                  </p>
+                )}
               </div>
-              {passwordForm.formState.errors.password && (
-                <p className="text-[11px] text-[var(--error)]">
-                  {passwordForm.formState.errors.password.message}
-                </p>
-              )}
-            </label>
 
-            <button
-              type="submit"
-              disabled={loginMutation.isPending}
-              className="w-full py-2.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:opacity-90 transition disabled:opacity-60"
-            >
-              {loginMutation.isPending ? '正在验证...' : '继续登录'}
-            </button>
-
-            <div className="relative flex items-center py-0.5">
-              <div className="flex-1 border-t border-[var(--border)]" />
-              <span className="px-2.5 text-[10px] text-[var(--muted-foreground)]">或无密登录</span>
-              <div className="flex-1 border-t border-[var(--border)]" />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void handlePasskeyLogin()}
-              disabled={passkeyBusy}
-              className="w-full py-2.5 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--primary)] font-medium flex items-center justify-center gap-2 transition disabled:opacity-60"
-            >
-              <span>🔑</span>
-              <span>{passkeyBusy ? '正在唤起认证器...' : '使用 Passkey (WebAuthn) 一键登录'}</span>
-            </button>
-          </form>
-        )}
-
-        {/* Step 2: 6-Digit TOTP 2FA */}
-        {step === 'totp' && (
-          <form onSubmit={totpForm.handleSubmit(handleTotpSubmit)} className="space-y-3.5" noValidate>
-            <div className="p-3 rounded-lg bg-[var(--content)] border border-[var(--card-border)] text-center space-y-1">
-              <div className="font-semibold">两步验证 (TOTP 2FA)</div>
-              <div className="text-[11px] text-[var(--muted-foreground)]">
-                请输入验证器 App 中的 6 位动态码（30s 有效 · 防重放）
+              <div className="space-y-1.5">
+                <Label htmlFor="login-password">登录密码</Label>
+                <div className="relative">
+                  <Input
+                    id="login-password"
+                    type={showPass ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    className="h-9 pr-9"
+                    {...passwordForm.register('password')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition"
+                    aria-label={showPass ? '隐藏密码' : '显示密码'}
+                  >
+                    {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                {passwordForm.formState.errors.password && (
+                  <p className="text-[11px] text-[var(--error)]">
+                    {passwordForm.formState.errors.password.message}
+                  </p>
+                )}
               </div>
-            </div>
-            <div>
-              <input
-                type="text"
-                maxLength={6}
-                inputMode="numeric"
-                placeholder="000000"
-                {...totpForm.register('code')}
-                className="w-full py-3 rounded-lg bg-[var(--content)] border border-[var(--border)] text-center font-mono text-xl font-bold tracking-[0.45em] tabular-nums text-[var(--foreground)]"
-              />
-              {totpForm.formState.errors.code && (
-                <p className="text-[11px] text-[var(--error)] text-center mt-1">
-                  {totpForm.formState.errors.code.message}
-                </p>
-              )}
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setStep('password');
-                  setFeedback(null);
-                }}
-                className="px-3.5 py-2.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)]"
-              >
-                返回
-              </button>
-              <button
+
+              <Button
                 type="submit"
-                disabled={totpMutation.isPending}
-                className="flex-1 py-2.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:opacity-90 transition disabled:opacity-60"
+                size="lg"
+                className="w-full"
+                disabled={loginMutation.isPending}
               >
-                {totpMutation.isPending ? '正在验证...' : '验证并进入后台'}
-              </button>
+                {loginMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{loginMutation.isPending ? '正在验证...' : '继续登录'}</span>
+              </Button>
+
+              <div className="relative flex items-center py-1">
+                <Separator className="flex-1" />
+                <span className="px-2.5 text-[10px] text-muted-foreground">或无密登录</span>
+                <Separator className="flex-1" />
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="w-full"
+                onClick={() => void handlePasskeyLogin()}
+                disabled={passkeyBusy}
+              >
+                {passkeyBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="h-3.5 w-3.5" />
+                )}
+                <span>{passkeyBusy ? '正在唤起认证器...' : '使用 Passkey (WebAuthn) 登录'}</span>
+              </Button>
+            </form>
+          )}
+
+          {step === 'totp' && (
+            <form
+              onSubmit={totpForm.handleSubmit(handleTotpSubmit)}
+              className="space-y-3.5"
+              noValidate
+            >
+              <div className="p-3 rounded-lg bg-muted/60 border border-border text-center space-y-1">
+                <div className="font-semibold flex items-center justify-center gap-1.5 text-xs">
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>两步验证 (TOTP 2FA)</span>
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  请输入验证器 App 中的 6 位动态码（30s 有效 · 防重放）
+                </div>
+              </div>
+              <div>
+                <Input
+                  type="text"
+                  maxLength={6}
+                  inputMode="numeric"
+                  placeholder="000000"
+                  {...totpForm.register('code')}
+                  className="h-11 text-center font-mono text-xl font-bold tracking-[0.45em] tabular-nums"
+                />
+                {totpForm.formState.errors.code && (
+                  <p className="text-[11px] text-[var(--error)] text-center mt-1">
+                    {totpForm.formState.errors.code.message}
+                  </p>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="lg"
+                  onClick={() => {
+                    setStep('password');
+                    setFeedback(null);
+                  }}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>返回</span>
+                </Button>
+                <Button
+                  type="submit"
+                  size="lg"
+                  className="flex-1"
+                  disabled={totpMutation.isPending}
+                >
+                  {totpMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{totpMutation.isPending ? '正在验证...' : '验证并进入后台'}</span>
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {feedback && (
+            <div className="px-3 py-2 rounded-md border border-[color-mix(in_srgb,var(--error)_35%,transparent)] bg-[color-mix(in_srgb,var(--error)_10%,transparent)] text-[var(--error)] text-[11px] text-center font-medium leading-relaxed break-words">
+              {feedback}
             </div>
-          </form>
-        )}
+          )}
 
-        {feedback && (
-          <div className="px-3 py-2 rounded-lg border border-[color-mix(in_srgb,var(--error)_30%,transparent)] bg-[color-mix(in_srgb,var(--error)_12%,transparent)] text-[var(--error)] w-full text-[11px] text-center font-medium whitespace-normal break-words leading-relaxed">
-            {feedback}
+          <Separator />
+          <div className="text-center text-[10px] text-muted-foreground space-y-1">
+            <div>Argon2id 哈希 · 3 分钟 5 次失败锁定 · HttpOnly Session (24h)</div>
+            <div className="inline-flex items-center justify-center gap-1">
+              <Send className="h-3 w-3" />
+              <span>登录成功将自动发送 Telegram 安全通知（含 IP 与时间）</span>
+            </div>
           </div>
-        )}
-
-        <div className="pt-3 border-t border-[var(--card-border)] text-center text-[10px] text-[var(--muted-foreground)] space-y-1">
-          <div>Argon2id 哈希 · 3 分钟 5 次失败锁定 · HttpOnly Session (24h)</div>
-          <div>✈️ 登录成功将自动发送 Telegram 安全通知（含 IP 与时间）</div>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }

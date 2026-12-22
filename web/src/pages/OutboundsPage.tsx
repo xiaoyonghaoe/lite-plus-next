@@ -41,7 +41,7 @@ import {
 } from '../lib/outboundForm';
 
 const NUMBER_INPUT_CLASS =
-  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 tabular-nums';
+  'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70 tabular-nums';
 
 type OutboundModalTab = 'basic' | 'stream';
 
@@ -569,7 +569,7 @@ export function OutboundsPage() {
                     setDraft({ ...draft, protocol: val as OutboundDraft['protocol'] })
                   }
                   ariaLabel="选择出站协议"
-                  className="bg-background"
+                  className="bg-card"
                   options={[
                     { value: 'freedom', label: 'Freedom (直连出口)' },
                     ...ALL_PROTOCOLS.map((p) => ({ value: p, label: p.toUpperCase() })),
@@ -664,7 +664,7 @@ export function OutboundsPage() {
                   value={draft.domain_strategy}
                   onValueChange={(val) => setDraft({ ...draft, domain_strategy: val })}
                   ariaLabel="选择内核与域名策略"
-                  className="bg-background"
+                  className="bg-card"
                   options={[
                     { value: 'AsIs', label: 'AsIs (跟随节点栈)' },
                     { value: 'UseIPv4', label: '仅 IPv4 (UseIPv4)' },
@@ -744,7 +744,7 @@ export function OutboundsPage() {
                   value={draft.transport}
                   onValueChange={(val) => setDraft({ ...draft, transport: val })}
                   ariaLabel="选择传输协议"
-                  className="bg-background"
+                  className="bg-card"
                   options={[
                     { value: 'tcp', label: 'tcp (raw)' },
                     { value: 'ws', label: 'ws (WebSocket)' },
@@ -760,7 +760,7 @@ export function OutboundsPage() {
                   value={draft.security}
                   onValueChange={(val) => setDraft({ ...draft, security: val })}
                   ariaLabel="选择安全模式"
-                  className="bg-background"
+                  className="bg-card"
                   options={[
                     { value: 'none', label: 'none' },
                     { value: 'tls', label: 'tls' },
@@ -831,7 +831,7 @@ export function OutboundsPage() {
                         value={draft.http_mode}
                         onValueChange={(val) => setDraft({ ...draft, http_mode: val })}
                         ariaLabel="选择 XHTTP 模式"
-                        className="bg-background"
+                        className="bg-card"
                         options={[
                           { value: 'auto', label: 'auto' },
                           { value: 'packet-up', label: 'packet-up' },
@@ -959,7 +959,7 @@ export function OutboundsPage() {
                     value={draft.congestion_control}
                     onValueChange={(val) => setDraft({ ...draft, congestion_control: val })}
                     ariaLabel="选择拥塞控制算法"
-                    className="bg-background"
+                    className="bg-card"
                     options={[
                       { value: 'bbr', label: 'bbr' },
                       { value: 'cubic', label: 'cubic' },

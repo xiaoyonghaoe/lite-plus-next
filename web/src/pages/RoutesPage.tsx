@@ -46,7 +46,7 @@ import { copyText } from '../lib/format';
 import { BUILTIN_GEO_RULES, checkCrossCoreRouteConflict } from '../lib/routeRules';
 
 const NUMBER_INPUT_CLASS =
-  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 font-mono tabular-nums';
+  'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70 font-mono tabular-nums';
 
 type RouteTab = 'rules' | 'geodata' | 'tester';
 
@@ -965,7 +965,7 @@ export function RoutesPage() {
                 value={testNode}
                 onValueChange={setTestNode}
                 ariaLabel="选择测试目标节点"
-                className="bg-background"
+                className="bg-card"
                 options={[
                   { value: '', label: '自动首节点' },
                   ...servers.map((s) => ({ value: s.uuid, label: s.name })),
@@ -978,7 +978,7 @@ export function RoutesPage() {
                 value={testInbound}
                 onValueChange={setTestInbound}
                 ariaLabel="选择测试源入站"
-                className="bg-background"
+                className="bg-card"
                 options={[
                   { value: '', label: '自动首入站' },
                   ...inbounds.flatMap((i) => [
@@ -997,7 +997,7 @@ export function RoutesPage() {
                 value={testUser}
                 onValueChange={setTestUser}
                 ariaLabel="选择测试用户"
-                className="bg-background"
+                className="bg-card"
                 options={[
                   { value: '', label: '不限用户' },
                   ...users.map((u) => ({ value: u.id, label: u.username })),
@@ -1029,7 +1029,7 @@ export function RoutesPage() {
                   value={testNet}
                   onValueChange={(v) => setTestNet(v as 'tcp' | 'udp')}
                   ariaLabel="选择测试传输协议"
-                  className="bg-background"
+                  className="bg-card"
                   options={[
                     { value: 'tcp', label: 'TCP' },
                     { value: 'udp', label: 'UDP' },
@@ -1177,7 +1177,7 @@ export function RoutesPage() {
             <AppSelect
               value={draft.target_outbound_tag}
               ariaLabel="选择目标出站"
-              className="bg-background"
+              className="bg-card"
               onValueChange={(nextTag) => {
                 const nextOut = outboundDetailMap.get(nextTag) ?? null;
                 setDraft((prev) => {
@@ -1210,7 +1210,7 @@ export function RoutesPage() {
             <AppSelect
               value={draft.failover_policy}
               ariaLabel="选择故障备用策略"
-              className="bg-background"
+              className="bg-card"
               onValueChange={(val) => {
                 const next = val as 'none' | 'failover';
                 setDraft((prev) => ({
@@ -1232,7 +1232,7 @@ export function RoutesPage() {
               <AppSelect
                 value={draft.backup_outbound_tag}
                 ariaLabel="选择备用出站"
-                className="bg-background"
+                className="bg-card"
                 onValueChange={(val) => setDraft({ ...draft, backup_outbound_tag: val })}
                 options={[
                   { value: 'direct', label: 'direct' },
@@ -1414,7 +1414,7 @@ export function RoutesPage() {
               value={draft.network}
               onValueChange={(val) => setDraft({ ...draft, network: val })}
               ariaLabel="选择传输网络"
-              className="bg-background"
+              className="bg-card"
               options={[
                 { value: '', label: '不限 (TCP + UDP)' },
                 { value: 'tcp', label: '仅 TCP' },

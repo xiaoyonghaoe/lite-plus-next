@@ -61,7 +61,7 @@ import { Switch } from '@/components/ui/Switch';
 import { formatDateTime, generateUuidV4 } from '@/lib/format';
 
 const NUMBER_INPUT_CLASS =
-  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
+  'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70';
 
 type FwTab = 'rules' | 'ssh' | 'protection';
 
@@ -1095,7 +1095,7 @@ export function FirewallPage() {
                                 [srv.uuid]: v,
                               }))
                             }
-                            className="flex h-7 w-20 rounded-md border border-input bg-background px-2 py-1 text-xs font-mono text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            className="flex h-7 w-20 rounded-md border border-input bg-card px-2 py-1 text-xs font-mono text-foreground shadow-sm hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                           />
                           {portVal !== srv.ssh_port && (
                             <Button

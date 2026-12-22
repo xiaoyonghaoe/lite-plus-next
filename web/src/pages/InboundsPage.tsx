@@ -85,7 +85,7 @@ import {
 } from '../lib/inboundRules';
 
 const NUMBER_INPUT_CLASS =
-  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 tabular-nums';
+  'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70 tabular-nums';
 
 type ModalTab = 'basic' | 'transport' | 'security' | 'sniff' | 'advanced';
 
@@ -1673,7 +1673,7 @@ export function InboundsPage() {
                   <AppSelect
                     value={draft.node_uuid}
                     ariaLabel="选择所属服务器"
-                    className="bg-background"
+                    className="bg-card"
                     onValueChange={(nextNode) => {
                       setDraft((prev) => ({
                         ...prev,
@@ -1731,7 +1731,7 @@ export function InboundsPage() {
                     value={draft.protocol}
                     onValueChange={(val) => handleProtocolChange(val as ProxyProtocol)}
                     ariaLabel="选择代理协议"
-                    className="bg-background"
+                    className="bg-card"
                     options={ALL_PROTOCOLS.map((p) => ({ value: p, label: PROTO_DISPLAY[p] }))}
                   />
                 </div>
@@ -1748,7 +1748,7 @@ export function InboundsPage() {
                     value={draft.core}
                     disabled={cap.supportedCores.length === 1}
                     ariaLabel="选择运行内核"
-                    className="bg-background"
+                    className="bg-card"
                     onValueChange={(val) => {
                       const nextCore = val as ProxyCore;
                       const nextTransports = getSupportedTransports(draft.protocol, nextCore);
@@ -1778,7 +1778,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.ss_method}
                       ariaLabel="选择 SS 加密方式"
-                      className="bg-background font-mono"
+                      className="bg-card font-mono"
                       onValueChange={(method) => {
                         const byteLen = getSs2022KeyByteLength(method);
                         setDraft((prev) => ({
@@ -1798,7 +1798,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.ss_network}
                       ariaLabel="选择 SS 监听网络"
-                      className="bg-background"
+                      className="bg-card"
                       onValueChange={(val) =>
                         setDraft({ ...draft, ss_network: val as SsNetwork })
                       }
@@ -1992,7 +1992,7 @@ export function InboundsPage() {
                   <AppSelect
                     value={draft.share_strategy}
                     ariaLabel="选择分享地址策略"
-                    className="bg-background"
+                    className="bg-card"
                     onValueChange={(val) =>
                       setDraft({
                         ...draft,
@@ -2287,7 +2287,7 @@ export function InboundsPage() {
                   value={draft.transport}
                   disabled={cap.supportedTransports.length === 1}
                   ariaLabel="选择传输协议"
-                  className="bg-background"
+                  className="bg-card"
                   onValueChange={(val) => {
                     const t = val as InboundTransport;
                     const secs = getSupportedSecurities(draft.protocol, t);
@@ -2384,7 +2384,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.obfs_type}
                       ariaLabel="选择 Hysteria2 混淆类型"
-                      className="bg-background"
+                      className="bg-card"
                       onValueChange={(val) => {
                         const nextType = val as Hysteria2ObfsType;
                         setDraft((prev) => ({
@@ -2441,7 +2441,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.congestion_control}
                       ariaLabel="选择 TUIC 拥塞控制"
-                      className="bg-background font-mono"
+                      className="bg-card font-mono"
                       onValueChange={(val) =>
                         setDraft({
                           ...draft,
@@ -2491,7 +2491,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.tcp_header}
                       ariaLabel="选择 TCP 伪装头"
-                      className="bg-background"
+                      className="bg-card"
                       onValueChange={(val) =>
                         setDraft({ ...draft, tcp_header: val as 'none' | 'http' })
                       }
@@ -2549,7 +2549,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.http_mode}
                       ariaLabel="选择 XHTTP 模式"
-                      className="bg-background"
+                      className="bg-card"
                       onValueChange={(val) =>
                         setDraft({
                           ...draft,
@@ -2632,7 +2632,7 @@ export function InboundsPage() {
                 <AppSelect
                   value={draft.security}
                   ariaLabel="选择传输层安全"
-                  className="bg-background"
+                  className="bg-card"
                   onValueChange={(val) => handleSecurityChange(val as InboundSecurity)}
                   options={cap.supportedSecurities.map((s) => ({
                     value: s,
@@ -2654,7 +2654,7 @@ export function InboundsPage() {
                   <AppSelect
                     value={draft.flow}
                     ariaLabel="选择 VLESS Flow"
-                    className="bg-background font-mono"
+                    className="bg-card font-mono"
                     onValueChange={(val) => setDraft({ ...draft, flow: val })}
                     options={cap.allowedFlows.map((f) => ({
                       value: f,
@@ -2675,7 +2675,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.cert_id}
                       ariaLabel="选择绑定证书"
-                      className="bg-background"
+                      className="bg-card"
                       onValueChange={(cid) => {
                         const found = certs.find((c) => c.id === cid);
                         const domain = found ? found.share_domain || found.domain : '';
@@ -2841,7 +2841,7 @@ export function InboundsPage() {
                     <AppSelect
                       value={draft.reality_fingerprint}
                       ariaLabel="选择 uTLS 指纹"
-                      className="bg-background"
+                      className="bg-card"
                       onValueChange={(val) => setDraft({ ...draft, reality_fingerprint: val })}
                       options={UTLS_FINGERPRINTS.map((fp) => ({
                         value: fp,

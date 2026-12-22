@@ -36,7 +36,7 @@ type MonitorKind = 'latency' | 'return_route';
 type ViewMode = 'server' | 'target';
 
 const NUMBER_INPUT_CLASS =
-  'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
+  'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70';
 
 const EXPECTED_ROUTE_PRESETS = [
   'CN2 GIA',
@@ -708,7 +708,11 @@ export function MonitorPage() {
         open={modalOpen}
         size="md"
         title={draft.id ? `编辑监控目标 · ${draft.name}` : '新增监控目标'}
-        subtitle="内置 zstaticcdn.com 全国 31 省 × 三网双栈中文检索（输「北京电信」秒出 bj-ct-v4.ip.zstaticcdn.com:80）"
+        subtitle={
+          draft.id
+            ? '修改监控目标的展示名称、探测地址、协议模式与采集间隔'
+            : '内置 zstaticcdn.com 全国 31 省 × 三网双栈中文检索（输「北京电信」秒出 bj-ct-v4.ip.zstaticcdn.com:80）'
+        }
         onClose={() => setModalOpen(false)}
         footer={
           <div className="w-full flex items-center justify-end gap-2">
@@ -724,51 +728,53 @@ export function MonitorPage() {
           </div>
         }
       >
-        <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2.5">
-          <div className="font-semibold flex items-center gap-1.5">
-            <Globe className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>zstaticcdn.com 全国 31 省市三网一键检索</span>
+        {!draft.id && (
+          <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-2.5">
+            <div className="font-semibold flex items-center gap-1.5">
+              <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>zstaticcdn.com 全国 31 省市三网一键检索</span>
+            </div>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="text"
+                value={zQuery}
+                onChange={(e) => setZQuery(e.target.value)}
+                placeholder="输入省市+运营商，如「北京电信」「上海联通」「深圳移动 v6」..."
+                className="pl-8"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto scrollbar-thin">
+              {zSuggestions.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      name: item.label,
+                      target: item.target,
+                      mode: prev.kind === 'latency' ? item.recommendedMode : 'traceroute',
+                      ip_version: item.ipVersion,
+                      isp: item.isp,
+                    }))
+                  }
+                  className="p-2 rounded-lg border border-border bg-card hover:border-foreground/40 text-left transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-semibold">{item.label}</span>
+                    <Pill variant="primary" className="text-[10px] px-1.5 py-0">
+                      tcping :80
+                    </Pill>
+                  </div>
+                  <div className="font-mono text-[10px] text-muted-foreground truncate mt-0.5">
+                    {item.target}
+                  </div>
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="text"
-              value={zQuery}
-              onChange={(e) => setZQuery(e.target.value)}
-              placeholder="输入省市+运营商，如「北京电信」「上海联通」「深圳移动 v6」..."
-              className="pl-8"
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto scrollbar-thin">
-            {zSuggestions.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    name: item.label,
-                    target: item.target,
-                    mode: prev.kind === 'latency' ? item.recommendedMode : 'traceroute',
-                    ip_version: item.ipVersion,
-                    isp: item.isp,
-                  }))
-                }
-                className="p-2 rounded-lg border border-border bg-card hover:border-foreground/40 text-left transition-colors"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-semibold">{item.label}</span>
-                  <Pill variant="primary" className="text-[10px] px-1.5 py-0">
-                    tcping :80
-                  </Pill>
-                </div>
-                <div className="font-mono text-[10px] text-muted-foreground truncate mt-0.5">
-                  {item.target}
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">

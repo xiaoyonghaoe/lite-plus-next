@@ -68,11 +68,11 @@ const NUMBER_INPUT_CLASS =
   'flex h-8 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
 const DIAL_STACK_OPTIONS: readonly SelectOption[] = [
-  { value: 'dual', label: 'dual（双栈默认）' },
-  { value: 'ipv4', label: 'ipv4（仅 IPv4）' },
-  { value: 'ipv6', label: 'ipv6（仅 IPv6）' },
-  { value: 'prefer_ipv4', label: 'prefer_ipv4' },
-  { value: 'prefer_ipv6', label: 'prefer_ipv6' },
+  { value: 'dual', label: '双栈默认（跟随系统）' },
+  { value: 'prefer_ipv4', label: '优先 IPv4（失败回退 IPv6）' },
+  { value: 'prefer_ipv6', label: '优先 IPv6（失败回退 IPv4）' },
+  { value: 'ipv4', label: '仅 IPv4' },
+  { value: 'ipv6', label: '仅 IPv6' },
 ];
 
 const TRAFFIC_LIMIT_TYPE_OPTIONS: readonly SelectOption[] = [

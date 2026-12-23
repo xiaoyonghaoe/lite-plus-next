@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -253,6 +254,46 @@ func (s *Service) RecordPingResult(ctx context.Context, nodeUUID, targetID strin
 	}
 }
 
+func (s *Service) lookupMonitorTargetDisplay(ctx context.Context, targetID string) (label, resolvedIP string) {
+	var name, rawTarget string
+	err := s.db.QueryRowContext(ctx, `SELECT name, target FROM monitor_targets WHERE id = ?`, targetID).Scan(&name, &rawTarget)
+	if err != nil {
+		return targetID, ""
+	}
+	name = strings.TrimSpace(name)
+	rawTarget = strings.TrimSpace(rawTarget)
+	if rawTarget == "" {
+		if name != "" {
+			return name, ""
+		}
+		return targetID, ""
+	}
+
+	host := rawTarget
+	if h, _, splitErr := net.SplitHostPort(rawTarget); splitErr == nil && h != "" {
+		host = h
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if ip := net.ParseIP(host); ip != nil {
+		resolvedIP = ip.String()
+	} else {
+		lookupCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		if ips, lerr := net.DefaultResolver.LookupIPAddr(lookupCtx, host); lerr == nil && len(ips) > 0 {
+			resolvedIP = ips[0].IP.String()
+		}
+	}
+
+	addrText := rawTarget
+	if resolvedIP != "" {
+		addrText = resolvedIP
+	}
+	if name != "" && name != addrText {
+		return fmt.Sprintf("%s (%s)", name, addrText), resolvedIP
+	}
+	return addrText, resolvedIP
+}
+
 func (s *Service) handleEWMATransition(ctx context.Context, nodeUUID, targetID string, avgMs float64, tr EWMATransition, now time.Time) {
 	sev := notify.SeverityWarning
 	isRecovery := false
@@ -271,8 +312,17 @@ func (s *Service) handleEWMATransition(ctx context.Context, nodeUUID, targetID s
 		isRecovery = true
 		title = "延迟恢复正常"
 	}
-	body := fmt.Sprintf("目标 %s 当前窗口均延迟 %.1fms (EWMA 基线 %.1fms, 状态 %s, 事件 %s)",
-		targetID, avgMs, tr.BaselineMs, tr.State, tr.Event)
+	targetLabel, targetIP := s.lookupMonitorTargetDisplay(ctx, targetID)
+	cfg := DefaultEWMAConfig()
+	s.mu.RLock()
+	if m, ok := s.ewmaMachines[nodeUUID+":"+targetID]; ok && m != nil {
+		cfg = m.Cfg
+	}
+	s.mu.RUnlock()
+	highThresh := tr.BaselineMs * (1.0 + cfg.DeviationRatio)
+	lowThresh := tr.BaselineMs * (1.0 - cfg.DeviationRatio)
+	body := fmt.Sprintf("目标 %s 当前 %ds 窗口均延迟 %.1fms (EWMA 基线 %.1fms, 阈值 %.1f~%.1fms [±%.0f%%], 状态 %s)",
+		targetLabel, cfg.WindowSec, avgMs, tr.BaselineMs, lowThresh, highThresh, cfg.DeviationRatio*100, tr.State)
 	s.insertAlertEvent(ctx, "latency", nodeUUID, sev, title, body, now)
 
 	if s.notifier != nil {
@@ -289,6 +339,8 @@ func (s *Service) handleEWMATransition(ctx context.Context, nodeUUID, targetID s
 			Meta: map[string]any{
 				"subtype":     "ewma_latency",
 				"target_id":   targetID,
+				"target_ip":   targetIP,
+				"target":      targetLabel,
 				"event":       tr.Event,
 				"avg_ms":      avgMs,
 				"baseline_ms": tr.BaselineMs,

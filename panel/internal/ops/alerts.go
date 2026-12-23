@@ -895,12 +895,15 @@ func (s *Service) EvaluatePingLoss(ctx context.Context, nodeUUID, targetID strin
 	}
 	s.mu.Unlock()
 
-	if action == "alert" {
-		s.insertAlertEvent(ctx, "latency", nodeUUID, notify.SeverityWarning, "Ping 丢包告警",
-			fmt.Sprintf("目标 %s 丢包率 %.1f%% > %.1f%%", targetID, avgLoss, lossThreshold), now)
-	} else if action == "recovery" {
-		s.insertAlertEvent(ctx, "latency", nodeUUID, notify.SeverityRecovery, "Ping 丢包恢复",
-			fmt.Sprintf("目标 %s 丢包率已恢复至 %.1f%%", targetID, avgLoss), now)
+	if action != "" {
+		targetLabel, _ := s.lookupMonitorTargetDisplay(ctx, targetID)
+		if action == "alert" {
+			s.insertAlertEvent(ctx, "latency", nodeUUID, notify.SeverityWarning, "Ping 丢包告警",
+				fmt.Sprintf("目标 %s 丢包率 %.1f%% > %.1f%%", targetLabel, avgLoss, lossThreshold), now)
+		} else if action == "recovery" {
+			s.insertAlertEvent(ctx, "latency", nodeUUID, notify.SeverityRecovery, "Ping 丢包恢复",
+				fmt.Sprintf("目标 %s 丢包率已恢复至 %.1f%%", targetLabel, avgLoss), now)
+		}
 	}
 	return action
 }
@@ -1089,15 +1092,18 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 
 	case EWMAStateRecoveryHold:
 		if isAnomaly {
-			// Relapsed during hold -> freeze again.
+			// Relapsed during hold -> freeze again, respecting CooldownSec so borderline jitter doesn't spam alerts.
 			m.State = EWMAStateFrozen
 			m.AlertDirection = dir
-			m.LastAlertAt = now
-			ev := "alert_high"
-			if dir == "low" {
-				ev = "alert_low"
+			if m.LastAlertAt.IsZero() || now.Sub(m.LastAlertAt) >= time.Duration(m.Cfg.CooldownSec)*time.Second {
+				m.LastAlertAt = now
+				ev := "alert_high"
+				if dir == "low" {
+					ev = "alert_low"
+				}
+				return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: ev}
 			}
-			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: ev}
+			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
 		}
 		// Clean for 1 full window -> return to ready.
 		if now.Sub(m.RecoveryHoldStart) >= time.Duration(m.Cfg.WindowSec)*time.Second {
@@ -1479,6 +1485,7 @@ func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetI
 	if notifyAction != "" {
 		if s.notifier != nil {
 			srvName := s.lookupServerName(ctx, nodeUUID)
+			targetLabel, _ := s.lookupMonitorTargetDisplay(ctx, targetID)
 			if notifyAction == "switched" {
 				_ = s.notifier.Send(ctx, notify.Event{
 					Type:       notify.EventReturnRoute,
@@ -1486,7 +1493,7 @@ func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetI
 					NodeUUID:   nodeUUID,
 					NodeName:   srvName,
 					Title:      "回程线路切换告警",
-					Body:       fmt.Sprintf("目标 %s 预期 %s → 当前 %s (连续 %d 次确认，相同异常仅通知 1 次)", targetID, st.ExpectedRoute, st.CurrentRoute, switchConfirm),
+					Body:       fmt.Sprintf("目标 %s 预期 %s → 当前 %s (连续 %d 次确认，相同异常仅通知 1 次)", targetLabel, st.ExpectedRoute, st.CurrentRoute, switchConfirm),
 					OccurredAt: now,
 				})
 			} else if notifyAction == "recovered" {
@@ -1497,7 +1504,7 @@ func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetI
 					NodeUUID:   nodeUUID,
 					NodeName:   srvName,
 					Title:      "回程线路恢复正常",
-					Body:       fmt.Sprintf("目标 %s 已连续 %d 次恢复至预期线路 %s", targetID, recoveryConfirm, st.ExpectedRoute),
+					Body:       fmt.Sprintf("目标 %s 已连续 %d 次恢复至预期线路 %s", targetLabel, recoveryConfirm, st.ExpectedRoute),
 					OccurredAt: now,
 				})
 			}

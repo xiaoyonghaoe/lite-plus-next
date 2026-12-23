@@ -7,6 +7,7 @@
 | 文件 | 用途 |
 |---|---|
 | `docs/CORE_FEATURES_SPEC.md` | **唯一权威产品与技术规格书（v2.0 Clean Spec）**，覆盖架构、双内核协议矩阵、WebSocket RPC、防火墙/SSH、监控/Telegram 通知、成本中心、CF 边缘端、AI CLI/MCP 与 Milestone 1～7 清单 |
+| `docs/CLOUDFLARE_PAGES_DEPLOY.md` | **Cloudflare Pages 边缘探针与订阅部署指南**，包含双隔离 KV（`PUBLIC_KV` / `SSH_SECRET_KV`）创建、Pages 正确导入参数（避免误进 Workers）、面板关联及 CFSM 主题/ZIP 热同步说明 |
 | `docs/ui-prototype/frontend_ui_design.html` | **15 个视图 + 17 个固定高度弹框 + 登录页预览**的完整交互式 HTML 原型（开发某个页面时，建议只切片读取全局 `<style>` 与对应 `<section id="view-xxx">` 及相关弹框） |
 | `docs/PANEL_FEATURES_AND_REFACTOR_CHECKLIST.md` | 旧仓（`../Lite-Plus`、`../Lite-Plus-agent`、`../Lite-Plus-web`、`../geo-rules`）功能映射与踩坑参考（**仅作查证，不照搬旧债**） |
 
@@ -46,3 +47,17 @@ lite-plus-next/
    - Worker C (`panel/internal/ops` + `billing` + `notify`)：服务器管理、延迟/回程监控、Telegram 4 类通知、实付流水成本中心与续费计算器（Milestone 5）；
    - Worker D (`web/` + `cf-pages/`)：对照 `docs/ui-prototype/frontend_ui_design.html` 切片实现管理端 SPA 与 CF 边缘站（Milestone 6 + 7.2）。
 3. **阶段 3（收尾与集成验证）**：AI CLI & MCP（Milestone 7.1）、前后端联调、核心单测 + Playwright 冒烟验收。
+
+## 5. Cloudflare Pages 边缘探针与订阅部署速览
+
+`cf-pages/` 原生兼容 **CF-Server-Monitor (CFSM)** 协议并内置 **LuminaPlus** 主题，支持在主控面板主题商店切换或上传 ZIP 主题后自动经 `PUBLIC_KV` 热更新，无需重新部署 CF Pages。
+
+核心部署要点（完整图文步骤见 [`docs/CLOUDFLARE_PAGES_DEPLOY.md`](docs/CLOUDFLARE_PAGES_DEPLOY.md)）：
+
+1. 在 Cloudflare **存储和数据库 → KV** 创建 2 个隔离命名空间：`PUBLIC_KV` 与 `SSH_SECRET_KV`。
+2. 在 **Workers 和 Pages → 创建应用程序 → Pages（切勿选择 Workers）** 导入本仓库，构建设置填：
+   - **根目录（Root directory）**：`cf-pages`
+   - **构建命令**：留空
+   - **构建输出目录**：`public`
+3. 在 Pages 项目 **设置 → 绑定** 绑定 `PUBLIC_KV` 与 `SSH_SECRET_KV`（变量名严格区分大小写），按需设置 `SUB_PATH`（默认 `s`），然后 **重试部署** 并绑定自定义域名。
+4. 在主控面板 **设置与 CF 集成** 填入 Account ID、KV Namespace ID 与具备 `Workers KV Storage:Edit` 权限的 API Token 即可自动同步探针数据、订阅与自定义主题。

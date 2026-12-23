@@ -1102,7 +1102,7 @@ export function DecoyPage() {
       {/* TAB 2: Decoy Template Library (Built-in + User Uploaded ZIPs) */}
       {tab === 'templates' && (
         <div className="space-y-4">
-          <Card className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <Card className="p-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-semibold text-foreground">
                 <FolderArchive className="h-4 w-4 text-primary shrink-0" />
@@ -1113,10 +1113,6 @@ export function DecoyPage() {
                 <code className="font-mono">index.html</code>，上限 25 MB，自动剥离外层目录与系统隐藏文件）。切换模板后由节点 Agent 按 SHA256 鉴权拉取并本地缓存托管，无需 Caddy 或 root 权限。
               </p>
             </div>
-            <Button className="shrink-0" onClick={() => openUploadTemplateModal()}>
-              <Upload className="h-3.5 w-3.5" />
-              <span>上传模板 ZIP</span>
-            </Button>
           </Card>
 
           {templatesQuery.isLoading ? (

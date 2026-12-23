@@ -142,21 +142,33 @@ build_download_url() {
   fi
 }
 
+compute_sha256() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print $1}'
+  else
+    log_err "缺少 SHA256 校验工具（sha256sum / shasum），拒绝安装未校验的二进制！"
+    exit 1
+  fi
+}
+
 verify_checksum() {
   local checksums_file="$1"
   local asset_name="$2"
   local target_file="$3"
-  if ! command -v sha256sum >/dev/null 2>&1; then
-    log_warn "未检测到 sha256sum，跳过校验 ${asset_name}"
-    return 0
+  if [ ! -s "$checksums_file" ]; then
+    log_err "校验清单 ${checksums_file} 不存在或为空，终止安装！"
+    exit 1
   fi
   local expected actual
   expected="$(awk -v f="$asset_name" '$2 == f || $2 == ("*" f) {print $1; exit}' "$checksums_file")"
   if [ -z "$expected" ]; then
-    log_warn "checksums.txt 中未找到 ${asset_name}，跳过校验"
-    return 0
+    log_err "checksums.txt 中缺少 ${asset_name} 的校验条目，拒绝继续安装！"
+    exit 1
   fi
-  actual="$(sha256sum "$target_file" | awk '{print $1}')"
+  actual="$(compute_sha256 "$target_file")"
   if [ "$expected" != "$actual" ]; then
     log_err "${asset_name} SHA256 校验失败! 期望=${expected} 实际=${actual}"
     exit 1

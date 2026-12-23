@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -153,7 +154,9 @@ func (s *Service) IsInstalled(ctx context.Context) (bool, error) {
 	return cnt > 0, nil
 }
 
-// InitializeAdmin creates the sole initial administrator during /install setup.
+// InitializeAdmin atomically creates the sole initial administrator during /install setup.
+// Uses a database transaction with WHERE NOT EXISTS plus a DB single-row trigger so concurrent
+// initialization requests can never register more than one administrator account.
 func (s *Service) InitializeAdmin(ctx context.Context, username, password string) (*AdminInfo, error) {
 	installed, err := s.IsInstalled(ctx)
 	if err != nil {
@@ -179,11 +182,32 @@ func (s *Service) InitializeAdmin(ctx context.Context, username, password string
 	}
 	nowStr := db.FormatUTC(s.now())
 
-	if _, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin init admin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO admins(id, username, password_hash, password_enabled, totp_enabled, created_at, updated_at)
-		VALUES(?, ?, ?, 1, 0, ?, ?)
-	`, adminID, username, hash, nowStr, nowStr); err != nil {
+		SELECT ?, ?, ?, 1, 0, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM admins)
+	`, adminID, username, hash, nowStr, nowStr)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "only one admin account") {
+			return nil, apierr.Conflict(apierr.CodeInstallAlreadyDone, "panel is already initialized")
+		}
 		return nil, fmt.Errorf("insert initial admin: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("check initial admin insert rows: %w", err)
+	}
+	if affected == 0 {
+		return nil, apierr.Conflict(apierr.CodeInstallAlreadyDone, "panel is already initialized")
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit initial admin tx: %w", err)
 	}
 	return s.GetAdminByID(ctx, adminID)
 }

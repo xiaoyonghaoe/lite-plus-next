@@ -33,6 +33,7 @@ type Config struct {
 	SessionIdleTTL     time.Duration
 	StepUpTTL          time.Duration
 	CORSAllowedOrigins []string
+	TrustedProxies     []string
 	StaticWebDir       string
 
 	// Built-in HTTPS / TLS settings (zero plain HTTP in production).
@@ -89,6 +90,7 @@ func LoadFromEnv() Config {
 
 	rpOrigins := splitCSV(envOr("LITE_RP_ORIGINS", "http://localhost:5173,http://localhost:8080,https://localhost:37888"))
 	corsOrigins := splitCSV(os.Getenv("LITE_CORS_ALLOWED_ORIGINS"))
+	trustedProxies := splitCSV(os.Getenv("LITE_TRUSTED_PROXIES"))
 
 	cfg := Config{
 		ListenAddr:         listenAddr,
@@ -104,6 +106,7 @@ func LoadFromEnv() Config {
 		SessionIdleTTL:     envDuration("LITE_SESSION_IDLE_TTL", 4*time.Hour),
 		StepUpTTL:          envDuration("LITE_STEP_UP_TTL", 10*time.Minute),
 		CORSAllowedOrigins: corsOrigins,
+		TrustedProxies:     trustedProxies,
 		StaticWebDir:       strings.TrimSpace(os.Getenv("LITE_STATIC_WEB_DIR")),
 		TLSEnabled:         tlsEnabled,
 		TLSDomain:          tlsDomain,

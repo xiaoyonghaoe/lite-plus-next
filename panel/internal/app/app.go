@@ -116,6 +116,9 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 		ownsStore = true
 	}
 
+	if err := auth.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		return nil, fmt.Errorf("configure LITE_TRUSTED_PROXIES: %w", err)
+	}
 	auditSvc := audit.NewService(store.DB)
 	authSvc := auth.NewService(store.DB, keyRing, cfg)
 	hub := ws.NewHub(store.DB, keyRing, logger)

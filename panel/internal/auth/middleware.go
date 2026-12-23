@@ -2,9 +2,12 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
@@ -14,6 +17,71 @@ import (
 type contextKey string
 
 const principalContextKey contextKey = "lite_auth_principal"
+
+var (
+	trustedProxiesMu sync.RWMutex
+	trustedProxies   []netip.Prefix
+)
+
+// SetTrustedProxies configures the list of trusted reverse-proxy IPs or CIDRs
+// (e.g. "127.0.0.1", "::1", "10.0.0.0/8"). Passing nil or an empty slice resets
+// ClientIP to strictly use RemoteAddr only (the secure default for direct exposure).
+func SetTrustedProxies(entries []string) error {
+	parsed := make([]netip.Prefix, 0, len(entries))
+	for _, raw := range entries {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			pfx, err := netip.ParsePrefix(item)
+			if err != nil {
+				return fmt.Errorf("invalid trusted proxy CIDR %q: %w", item, err)
+			}
+			parsed = append(parsed, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return fmt.Errorf("invalid trusted proxy IP %q: %w", item, err)
+		}
+		addr = addr.Unmap()
+		parsed = append(parsed, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	trustedProxiesMu.Lock()
+	trustedProxies = parsed
+	trustedProxiesMu.Unlock()
+	return nil
+}
+
+func isTrustedProxyAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	trustedProxiesMu.RLock()
+	defer trustedProxiesMu.RUnlock()
+	for _, pfx := range trustedProxies {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseRemoteAddrIP(remoteAddr string) (string, netip.Addr, bool) {
+	raw := strings.TrimSpace(remoteAddr)
+	if raw == "" {
+		return "", netip.Addr{}, false
+	}
+	host := raw
+	if h, _, err := net.SplitHostPort(raw); err == nil && h != "" {
+		host = h
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.String(), addr, true
+	}
+	return host, netip.Addr{}, false
+}
 
 // Principal represents the authenticated caller extracted from Session Cookie or Bearer Token.
 type Principal struct {
@@ -35,22 +103,45 @@ func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
 	return p, ok && p != nil
 }
 
-// ClientIP extracts a clean client IP from X-Forwarded-For / X-Real-IP / RemoteAddr.
+// ClientIP extracts the verified client IP.
+// By default (when no trusted reverse proxies are configured), it strictly uses RemoteAddr
+// to prevent X-Forwarded-For / X-Real-IP spoofing of login rate limits, audit logs, and SSH my_ip.
+// Only when RemoteAddr belongs to a configured trusted proxy CIDR does it parse the rightmost
+// non-trusted hop from X-Forwarded-For (or fallback to X-Real-IP).
 func ClientIP(r *http.Request) string {
+	remoteStr, remoteAddr, ok := parseRemoteAddrIP(r.RemoteAddr)
+	if !ok || !isTrustedProxyAddr(remoteAddr) {
+		if remoteStr != "" {
+			return remoteStr
+		}
+		return r.RemoteAddr
+	}
+
 	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
-			return first
+		parts := strings.Split(xff, ",")
+		// Walk from right to left (closest hop to farthest) and pick the first non-trusted valid IP.
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			if cand == "" {
+				continue
+			}
+			addr, err := netip.ParseAddr(cand)
+			if err != nil {
+				continue
+			}
+			addr = addr.Unmap()
+			if !isTrustedProxyAddr(addr) {
+				return addr.String()
+			}
 		}
 	}
+
 	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		return xri
+		if addr, err := netip.ParseAddr(xri); err == nil {
+			return addr.Unmap().String()
+		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
-	}
-	return r.RemoteAddr
+	return remoteStr
 }
 
 // Authenticate resolves either Bearer API Token or HttpOnly Session Cookie into request context.

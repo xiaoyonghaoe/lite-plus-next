@@ -41,7 +41,7 @@ func (p Params) withDefaults() Params {
 		out.ServiceName = DefaultServiceName
 	}
 	if out.DownloadURL == "" {
-		out.DownloadURL = "https://github.com/lite-plus/lite-plus-next/releases/latest/download/lite-agent-linux-amd64"
+		out.DownloadURL = "https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/lite-agent-linux-amd64"
 	}
 	return out
 }
@@ -320,7 +320,7 @@ func RenderDockerCompose(raw Params) string {
 	p := raw.withDefaults()
 	return fmt.Sprintf(`services:
   %s:
-    image: ghcr.io/lite-plus/lite-agent:latest
+    image: ghcr.io/xiaoyonghaoe/lite-plus-next-agent:v2.0.1
     restart: unless-stopped
     network_mode: host
     user: "10001:10001"

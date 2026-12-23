@@ -46,6 +46,8 @@ NO_TUNING="0"
 CF_ACCESS_ID=""
 CF_ACCESS_SECRET=""
 DOWNLOAD_URL=""
+EXPECTED_SHA256=""
+ALLOW_UNVERIFIED="0"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -61,6 +63,8 @@ while [ "$#" -gt 0 ]; do
     --cf-access-id=*) CF_ACCESS_ID="${1#*=}"; shift 1 ;;
     --cf-access-secret=*) CF_ACCESS_SECRET="${1#*=}"; shift 1 ;;
     --download-url) DOWNLOAD_URL="$2"; shift 2 ;;
+    --sha256) EXPECTED_SHA256="$2"; shift 2 ;;
+    --allow-unverified) ALLOW_UNVERIFIED="1"; shift 1 ;;
     *) shift 1 ;;
   esac
 done
@@ -82,8 +86,31 @@ case "$ARCH" in
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
+AGENT_ASSET="lite-agent-linux-${GOARCH}"
+USE_OFFICIAL_CHECKSUM="0"
 if [ -z "$DOWNLOAD_URL" ]; then
-  DOWNLOAD_URL="https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/lite-agent-linux-${GOARCH}"
+  DOWNLOAD_URL="https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/${AGENT_ASSET}"
+  USE_OFFICIAL_CHECKSUM="1"
+fi
+
+if [ "$USE_OFFICIAL_CHECKSUM" = "0" ] && [ -z "$EXPECTED_SHA256" ] && [ "$ALLOW_UNVERIFIED" != "1" ]; then
+  echo "ERROR: --download-url requires --sha256 <hex> (or explicit --allow-unverified)" >&2
+  exit 1
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+if [ "$USE_OFFICIAL_CHECKSUM" = "1" ]; then
+  curl -fsSL "https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/checksums.txt" -o "${TMP_DIR}/checksums.txt" || {
+    echo "ERROR: failed to download checksums.txt; aborting unverified install" >&2
+    exit 1
+  }
+  EXPECTED_SHA256="$(awk -v f="$AGENT_ASSET" '$2 == f || $2 == ("*" f) {print $1; exit}' "${TMP_DIR}/checksums.txt")"
+  if [ -z "$EXPECTED_SHA256" ]; then
+    echo "ERROR: checksums.txt missing entry for ${AGENT_ASSET}; aborting install" >&2
+    exit 1
+  fi
 fi
 
 # Create dedicated non-root system user & data directories
@@ -92,11 +119,25 @@ mkdir -p "${INSTALL_DIR}/certs" "${INSTALL_DIR}/geodata" "${INSTALL_DIR}/decoy"
 chown -R "${RUN_USER}:${RUN_USER}" "$INSTALL_DIR"
 chmod 0750 "$INSTALL_DIR"
 
-# Install read-only root:root 0755 binary
-curl -fsSL "$DOWNLOAD_URL" -o "${BIN_PATH}.tmp"
-chown root:root "${BIN_PATH}.tmp"
-chmod 0755 "${BIN_PATH}.tmp"
-mv -f "${BIN_PATH}.tmp" "$BIN_PATH"
+# Download, verify SHA256 strictly, and install read-only root:root 0755 binary
+curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/${AGENT_ASSET}"
+if [ -n "$EXPECTED_SHA256" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA256="$(sha256sum "${TMP_DIR}/${AGENT_ASSET}" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL_SHA256="$(shasum -a 256 "${TMP_DIR}/${AGENT_ASSET}" | awk '{print $1}')"
+  else
+    echo "ERROR: sha256sum/shasum not found; refusing to install unverified binary" >&2
+    exit 1
+  fi
+  if [ "$ACTUAL_SHA256" != "$(echo "$EXPECTED_SHA256" | tr 'A-F' 'a-f' | tr -d '[:space:]')" ]; then
+    echo "ERROR: SHA256 mismatch for ${AGENT_ASSET} (expected=${EXPECTED_SHA256} actual=${ACTUAL_SHA256})" >&2
+    exit 1
+  fi
+fi
+chown root:root "${TMP_DIR}/${AGENT_ASSET}"
+chmod 0755 "${TMP_DIR}/${AGENT_ASSET}"
+mv -f "${TMP_DIR}/${AGENT_ASSET}" "$BIN_PATH"
 command -v setcap >/dev/null 2>&1 && setcap cap_net_bind_service,cap_net_admin,cap_net_raw=ep "$BIN_PATH" || true
 
 EXTRA_ARGS=""
@@ -260,9 +301,26 @@ case "$ARCH" in
 esac
 
 mkdir -p "$INSTALL_DIR"
-curl -fsSL "https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/lite-agent-darwin-${GOARCH}" -o "${BIN_PATH}.tmp"
-chmod 0755 "${BIN_PATH}.tmp"
-mv "${BIN_PATH}.tmp" "$BIN_PATH"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+AGENT_ASSET="lite-agent-darwin-${GOARCH}"
+curl -fsSL "https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/checksums.txt" -o "${TMP_DIR}/checksums.txt" || {
+  echo "ERROR: failed to download checksums.txt; aborting unverified install" >&2
+  exit 1
+}
+EXPECTED_SHA256="$(awk -v f="$AGENT_ASSET" '$2 == f || $2 == ("*" f) {print $1; exit}' "${TMP_DIR}/checksums.txt")"
+if [ -z "$EXPECTED_SHA256" ]; then
+  echo "ERROR: checksums.txt missing entry for ${AGENT_ASSET}; aborting install" >&2
+  exit 1
+fi
+curl -fsSL "https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/${AGENT_ASSET}" -o "${TMP_DIR}/${AGENT_ASSET}"
+ACTUAL_SHA256="$(shasum -a 256 "${TMP_DIR}/${AGENT_ASSET}" | awk '{print $1}')"
+if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+  echo "ERROR: SHA256 mismatch for ${AGENT_ASSET} (expected=${EXPECTED_SHA256} actual=${ACTUAL_SHA256})" >&2
+  exit 1
+fi
+chmod 0755 "${TMP_DIR}/${AGENT_ASSET}"
+mv -f "${TMP_DIR}/${AGENT_ASSET}" "$BIN_PATH"
 
 PLIST_PATH="/Library/LaunchDaemons/com.liteplus.${SERVICE_NAME}.plist"
 cat >"$PLIST_PATH" <<EOF

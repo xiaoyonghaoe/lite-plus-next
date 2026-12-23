@@ -21,6 +21,8 @@ NO_TUNING="0"
 CF_ACCESS_ID=""
 CF_ACCESS_SECRET=""
 DOWNLOAD_URL=""
+EXPECTED_SHA256=""
+ALLOW_UNVERIFIED="0"
 GITHUB_PROXY="${GITHUB_PROXY:-}"
 ACTION="install"
 PURGE="0"
@@ -57,7 +59,9 @@ Lite-Plus Next 节点探针（非 root Agent）一键安装脚本 (Linux amd64 /
   --caps <list>             Capabilities 列表，默认 CAP_NET_ADMIN,CAP_NET_RAW,CAP_NET_BIND_SERVICE
   --cf-access-id=<id>       可选 Cloudflare Access Client ID
   --cf-access-secret=<sec>  可选 Cloudflare Access Client Secret
-  --download-url <url>      自定义 lite-agent 二进制下载地址
+  --download-url <url>      自定义 lite-agent 二进制下载地址（需配合 --sha256 或 --allow-unverified）
+  --sha256 <hex>            配合 --download-url 指定二进制预期 SHA256 校验值
+  --allow-unverified        显式允许跳过自定义 --download-url 的 SHA256 校验（不推荐）
   --github-proxy <prefix>   GitHub 下载加速前缀（如 https://ghfast.top/）
   --upgrade                 原地升级 lite-agent 二进制并重启服务（无需重填 --panel/--token）
   --uninstall               卸载探针服务与二进制（默认保留数据目录）
@@ -90,6 +94,8 @@ while [ "$#" -gt 0 ]; do
     --cf-access-id=*) CF_ACCESS_ID="${1#*=}"; shift 1 ;;
     --cf-access-secret=*) CF_ACCESS_SECRET="${1#*=}"; shift 1 ;;
     --download-url) DOWNLOAD_URL="$2"; shift 2 ;;
+    --sha256) EXPECTED_SHA256="$2"; shift 2 ;;
+    --allow-unverified) ALLOW_UNVERIFIED="1"; shift 1 ;;
     --github-proxy) GITHUB_PROXY="$2"; shift 2 ;;
     --upgrade) ACTION="upgrade"; shift 1 ;;
     --uninstall) ACTION="uninstall"; shift 1 ;;
@@ -169,26 +175,56 @@ if [ -z "$DOWNLOAD_URL" ]; then
   USE_OFFICIAL_CHECKSUM="1"
 fi
 
+compute_sha256() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print $1}'
+  else
+    log_err "缺少 SHA256 校验工具（sha256sum / shasum），拒绝安装未校验的二进制！"
+    exit 1
+  fi
+}
+
 install_binary() {
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
+  if [ "$USE_OFFICIAL_CHECKSUM" = "0" ] && [ -z "$EXPECTED_SHA256" ] && [ "$ALLOW_UNVERIFIED" != "1" ]; then
+    log_err "使用自定义 --download-url 时必须提供 --sha256 <hex>（或显式附加 --allow-unverified）！"
+    exit 1
+  fi
+
+  local expected=""
+  if [ "$USE_OFFICIAL_CHECKSUM" = "1" ]; then
+    log_info "正在下载官方校验清单 checksums.txt (${VERSION})..."
+    if ! curl -fsSL --retry 3 --retry-delay 2 "$(build_release_url "checksums.txt")" -o "${TMP_DIR}/checksums.txt"; then
+      log_err "下载 checksums.txt 失败，拒绝安装未校验的二进制！"
+      exit 1
+    fi
+    expected="$(awk -v f="$AGENT_ASSET" '$2 == f || $2 == ("*" f) {print $1; exit}' "${TMP_DIR}/checksums.txt")"
+    if [ -z "$expected" ]; then
+      log_err "checksums.txt 中缺少 ${AGENT_ASSET} 校验条目，拒绝继续安装！"
+      exit 1
+    fi
+  elif [ -n "$EXPECTED_SHA256" ]; then
+    expected="$(echo "$EXPECTED_SHA256" | tr 'A-F' 'a-f' | tr -d '[:space:]')"
+  fi
+
   log_info "正在下载 ${AGENT_ASSET} (${VERSION})..."
   curl -fL --retry 3 --retry-delay 2 "$DOWNLOAD_URL" -o "${TMP_DIR}/${AGENT_ASSET}"
 
-  if [ "$USE_OFFICIAL_CHECKSUM" = "1" ] && command -v sha256sum >/dev/null 2>&1; then
-    if curl -fsSL --retry 2 "$(build_release_url "checksums.txt")" -o "${TMP_DIR}/checksums.txt" 2>/dev/null; then
-      local expected actual
-      expected="$(awk -v f="$AGENT_ASSET" '$2 == f || $2 == ("*" f) {print $1; exit}' "${TMP_DIR}/checksums.txt")"
-      if [ -n "$expected" ]; then
-        actual="$(sha256sum "${TMP_DIR}/${AGENT_ASSET}" | awk '{print $1}')"
-        if [ "$expected" != "$actual" ]; then
-          log_err "${AGENT_ASSET} SHA256 校验失败! 期望=${expected} 实际=${actual}"
-          exit 1
-        fi
-        log_ok "SHA256 校验通过: ${AGENT_ASSET}"
-      fi
+  if [ -n "$expected" ]; then
+    local actual
+    actual="$(compute_sha256 "${TMP_DIR}/${AGENT_ASSET}")"
+    if [ "$expected" != "$actual" ]; then
+      log_err "${AGENT_ASSET} SHA256 校验失败! 期望=${expected} 实际=${actual}"
+      exit 1
     fi
+    log_ok "SHA256 校验通过: ${AGENT_ASSET}"
+  else
+    log_warn "已显式指定 --allow-unverified，跳过自定义 URL 的 SHA256 校验"
   fi
 
   chown root:root "${TMP_DIR}/${AGENT_ASSET}"

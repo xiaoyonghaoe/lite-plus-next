@@ -127,6 +127,11 @@ export function OutboundsPage() {
     [inbounds, importServerUuid],
   );
 
+  const isReservedTag = useMemo(() => {
+    const lower = draft.tag.trim().toLowerCase();
+    return lower === 'direct' || lower === 'block';
+  }, [draft.tag]);
+
   const disabledSourceNodeUuid = useMemo(() => {
     if (importServerUuid) return importServerUuid;
     if (draft.source_inbound_id) {
@@ -290,8 +295,9 @@ export function OutboundsPage() {
 
   const handleSave = async () => {
     const cleanTag = draft.tag.trim();
-    if (!cleanTag || cleanTag === 'direct' || cleanTag === 'block') {
-      setErrorState(new Error('出站名称不能为空，且不可与内置保留目标 direct / block 重名'));
+    const lowerTag = cleanTag.toLowerCase();
+    if (!cleanTag || lowerTag === 'direct' || lowerTag === 'block') {
+      setErrorState(new Error('出站标识不能为空，且不能使用系统内置保留词 direct 或 block'));
       return;
     }
     setErrorState(null);
@@ -683,7 +689,7 @@ export function OutboundsPage() {
               取消
             </Button>
             <Button
-              disabled={upsertMutation.isPending || !draft.tag.trim()}
+              disabled={upsertMutation.isPending || !draft.tag.trim() || isReservedTag}
               onClick={() => void handleSave()}
             >
               {upsertMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -754,12 +760,22 @@ export function OutboundsPage() {
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1">
-                <span className="block text-muted-foreground">出站标识 (Tag)</span>
+                <span className="block text-muted-foreground">出站标识 (Tag) *</span>
                 <Input
                   value={draft.tag}
                   onChange={(e) => setDraft({ ...draft, tag: e.target.value })}
-                  placeholder="不可为 direct / block"
+                  placeholder="例如：direct-v6 / us-landing（不可为 direct / block）"
+                  className={
+                    isReservedTag
+                      ? 'border-destructive focus-visible:ring-destructive'
+                      : undefined
+                  }
                 />
+                {isReservedTag && (
+                  <span className="block text-[11px] text-destructive">
+                    「{draft.tag.trim()}」为系统内置保留标识，请改用其他名称（如 direct-v6、us-landing）
+                  </span>
+                )}
               </label>
               <div className="space-y-1">
                 <span className="block text-muted-foreground">出站协议</span>
@@ -854,27 +870,33 @@ export function OutboundsPage() {
                 </>
               )}
 
-              <div className="space-y-1">
-                <span className="block text-muted-foreground">
-                  内核与域名策略 (domain_strategy)
-                </span>
-                <AppSelect
-                  value={draft.domain_strategy}
-                  onValueChange={(val) => setDraft({ ...draft, domain_strategy: val })}
-                  ariaLabel="选择内核与域名策略"
-                  className="bg-card"
-                  options={[
-                    { value: 'AsIs', label: 'AsIs (跟随节点栈)' },
-                    { value: 'UseIPv4', label: '仅 IPv4 (UseIPv4)' },
-                    { value: 'UseIPv6', label: '仅 IPv6 (UseIPv6)' },
-                    { value: 'UseIPv4v6', label: 'IPv4 优先 (UseIPv4v6)' },
-                    { value: 'UseIPv6v4', label: 'IPv6 优先 (UseIPv6v4)' },
-                    { value: 'xray-AsIs', label: 'xray-core · AsIs' },
-                  ]}
-                />
-              </div>
+              {draft.protocol === 'freedom' && (
+                <div className="space-y-1 sm:col-span-2">
+                  <span className="block text-muted-foreground">
+                    域名解析与出口栈策略 (domain_strategy)
+                  </span>
+                  <AppSelect
+                    value={
+                      draft.domain_strategy === 'xray-AsIs' ? 'AsIs' : draft.domain_strategy || 'AsIs'
+                    }
+                    onValueChange={(val) => setDraft({ ...draft, domain_strategy: val })}
+                    ariaLabel="选择域名解析与出口栈策略"
+                    className="bg-card"
+                    options={[
+                      { value: 'AsIs', label: 'AsIs · 跟随服务器默认栈 / 系统解析' },
+                      { value: 'UseIPv4', label: '仅 IPv4 (UseIPv4 · 只解析 A 记录)' },
+                      { value: 'UseIPv6', label: '仅 IPv6 (UseIPv6 · 只解析 AAAA 记录)' },
+                      { value: 'UseIPv4v6', label: 'IPv4 优先 (UseIPv4v6 · 失败回退 IPv6)' },
+                      { value: 'UseIPv6v4', label: 'IPv6 优先 (UseIPv6v4 · 失败回退 IPv4)' },
+                    ]}
+                  />
+                  <span className="block text-[11px] text-muted-foreground leading-relaxed">
+                    仅对 Freedom 直连出口生效：决定该出站访问目标域名时优先使用 IPv4 还是 IPv6（例如服务器默认走 IPv4 时，可新建 direct-v6 并在路由中让指定网站走 IPv6 出口）。
+                  </span>
+                </div>
+              )}
 
-              <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-muted/40 border border-border">
+              <div className="sm:col-span-2 flex items-center justify-between px-3 py-2 rounded-lg bg-muted/40 border border-border">
                 <div>
                   <div className="font-medium">启用该出站</div>
                   <div className="text-[11px] text-muted-foreground">

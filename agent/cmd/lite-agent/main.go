@@ -65,9 +65,24 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 	}
 	cfg.PendingUsagePath = layout.PendingUsagePath()
 
+	panelBaseURL := strings.TrimSpace(cfg.Endpoint)
+	panelBaseURL = strings.Replace(panelBaseURL, "wss://", "https://", 1)
+	panelBaseURL = strings.Replace(panelBaseURL, "ws://", "http://", 1)
+	panelBaseURL = strings.TrimSuffix(strings.TrimRight(panelBaseURL, "/"), "/api/agent/ws")
+
+	decoyHTTPClient := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: tlsCfg.Clone(),
+		},
+	}
+
 	client := wsclient.New(cfg)
 	decoyMgr := decoy.NewManager(decoy.Config{
 		CustomRootDir: layout.DecoyDir(),
+		PanelBaseURL:  panelBaseURL,
+		BearerToken:   cfg.BearerToken,
+		HTTPClient:    decoyHTTPClient,
 		Logger:        cfg.Logger,
 	})
 

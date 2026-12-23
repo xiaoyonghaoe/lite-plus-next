@@ -241,6 +241,9 @@ type DecoySiteSpec struct {
 	CertPath     string `json:"cert_path,omitempty"`
 	KeyPath      string `json:"key_path,omitempty"`
 	Template     string `json:"template"`
+	TemplateID   string `json:"template_id,omitempty"`
+	BundleURL    string `json:"bundle_url,omitempty"`
+	BundleSHA256 string `json:"bundle_sha256,omitempty"`
 	EnableHTTP80 bool   `json:"enable_http80"`
 	MaxConns     int    `json:"max_conns"`
 }

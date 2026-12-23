@@ -7,9 +7,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"io"
 	"math/big"
@@ -253,5 +255,80 @@ func TestDecoyConcurrencyCapAndCustomZip(t *testing.T) {
 	_ = ezw.Close()
 	if err := ExtractCustomZip(evil.Bytes(), t.TempDir()); err == nil {
 		t.Fatal("expected zip-slip traversal to fail")
+	}
+}
+
+func TestCustomUploadedBundleDownloadCacheAndServe(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f1, _ := zw.Create("index.html")
+	_, _ = f1.Write([]byte(`<html><link rel="stylesheet" href="/assets/style.css"><body>UPLOADED_TPL_OK</body></html>`))
+	f2, _ := zw.Create("assets/style.css")
+	_, _ = f2.Write([]byte(`body{background:#fafafa}`))
+	_ = zw.Close()
+	zipBytes := buf.Bytes()
+
+	sum := sha256.Sum256(zipBytes)
+	shaHex := hex.EncodeToString(sum[:])
+
+	downloads := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-agent-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		downloads++
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer ts.Close()
+
+	mgr := NewManager(Config{
+		HTTPSAddr:     "127.0.0.1:0",
+		HTTPAddr:      "127.0.0.1:0",
+		CustomRootDir: t.TempDir(),
+		PanelBaseURL:  ts.URL,
+		BearerToken:   "test-agent-tok",
+		HTTPClient:    ts.Client(),
+	})
+	defer mgr.Stop()
+
+	site := wsproto.DecoySiteSpec{
+		ID:           "d1",
+		Domain:       "tpl.example.com",
+		Template:     "custom",
+		TemplateID:   "my-site",
+		BundleURL:    "/api/agent/decoy-templates/my-site/bundle.zip",
+		BundleSHA256: shaHex,
+	}
+	if err := mgr.ensureCustomTemplateBundle(context.Background(), site.TemplateID, site.BundleURL, site.BundleSHA256); err != nil {
+		t.Fatalf("first bundle sync: %v", err)
+	}
+	// Second sync with matching SHA256 must hit local cache (0 extra HTTP downloads)
+	if err := mgr.ensureCustomTemplateBundle(context.Background(), site.TemplateID, site.BundleURL, site.BundleSHA256); err != nil {
+		t.Fatalf("second bundle sync: %v", err)
+	}
+	if downloads != 1 {
+		t.Fatalf("expected exactly 1 HTTP download (cached on 2nd), got %d", downloads)
+	}
+
+	mgr.mu.Lock()
+	mgr.sites = []wsproto.DecoySiteSpec{site}
+	mgr.mu.Unlock()
+
+	recIndex := httptest.NewRecorder()
+	reqIndex := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqIndex.Host = "tpl.example.com"
+	mgr.Handler().ServeHTTP(recIndex, reqIndex)
+	if recIndex.Code != http.StatusOK || !strings.Contains(recIndex.Body.String(), "UPLOADED_TPL_OK") {
+		t.Fatalf("expected uploaded custom index.html, got code=%d body=%q", recIndex.Code, recIndex.Body.String())
+	}
+
+	recCSS := httptest.NewRecorder()
+	reqCSS := httptest.NewRequest(http.MethodGet, "/assets/style.css", nil)
+	reqCSS.Host = "tpl.example.com"
+	mgr.Handler().ServeHTTP(recCSS, reqCSS)
+	if recCSS.Code != http.StatusOK || !strings.Contains(recCSS.Body.String(), "background:#fafafa") {
+		t.Fatalf("expected uploaded custom /assets/style.css to override built-in css, got code=%d body=%q", recCSS.Code, recCSS.Body.String())
 	}
 }

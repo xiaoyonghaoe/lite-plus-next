@@ -1,16 +1,22 @@
 package decoy
 
 import (
+	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -32,9 +38,17 @@ const (
 	DefaultMaxConns       = 128
 	ShutdownDeadline      = 500 * time.Millisecond
 	HeaderCSP             = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	HeaderCustomCSP       = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
 	HeaderPermissions     = "camera=(), microphone=(), geolocation=()"
 	HeaderAssetsCacheCtrl = "public, max-age=86400"
+
+	maxBundleDownloadBytes    = 25 << 20
+	maxBundleExtractBytes     = 60 << 20
+	maxBundleExtractFiles     = 1000
+	maxCustomServeFileBytes   = 16 << 20
 )
+
+var safeTemplateIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 // Config configures listener addresses and directories for the built-in decoy web server.
 type Config struct {
@@ -42,6 +56,9 @@ type Config struct {
 	HTTPAddr       string
 	PublicHTTPAddr string
 	CustomRootDir  string
+	PanelBaseURL   string
+	BearerToken    string
+	HTTPClient     *http.Client
 	Logger         *slog.Logger
 }
 
@@ -177,6 +194,15 @@ func (m *Manager) Apply(ctx context.Context, sites []wsproto.DecoySiteSpec) erro
 
 	if len(sites) == 0 {
 		return m.Stop()
+	}
+
+	// Sync any uploaded custom template bundles before serving requests (cached by SHA256).
+	for _, s := range sites {
+		if strings.EqualFold(s.Template, "custom") && s.TemplateID != "" && s.BundleURL != "" && s.BundleSHA256 != "" {
+			if err := m.ensureCustomTemplateBundle(ctx, s.TemplateID, s.BundleURL, s.BundleSHA256); err != nil {
+				m.cfg.Logger.Warn("sync custom decoy template bundle failed", "template_id", s.TemplateID, "err", err)
+			}
+		}
 	}
 
 	if !alreadyRunning {
@@ -371,17 +397,17 @@ func (m *Manager) Handler() http.Handler {
 
 		site := m.matchSite(r.Host)
 
+		// Custom static HTML / uploaded ZIP template directory takes precedence over built-in CSS/templates.
+		if strings.EqualFold(site.Template, "custom") {
+			if m.serveCustomFile(w, r, site) {
+				return
+			}
+		}
+
 		// Serve built-in CSS asset with Cache-Control: public, max-age=86400.
 		if r.URL.Path == "/assets/style.css" {
 			m.writeCompressed(w, r, "text/css; charset=utf-8", []byte(sharedAssetsCSS))
 			return
-		}
-
-		// Custom static HTML / extracted Zip directory support.
-		if strings.EqualFold(site.Template, "custom") {
-			if m.serveCustomFile(w, r) {
-				return
-			}
 		}
 
 		if r.URL.Path != "/" && r.URL.Path != "/index.html" {
@@ -487,14 +513,151 @@ func (m *Manager) matchSite(hostHeader string) wsproto.DecoySiteSpec {
 	return wsproto.DecoySiteSpec{Template: TemplateCorporate}
 }
 
-func (m *Manager) serveCustomFile(w http.ResponseWriter, r *http.Request) bool {
+func (m *Manager) ensureCustomTemplateBundle(ctx context.Context, templateID, bundleURL, expectedSHA string) error {
+	templateID = strings.ToLower(strings.TrimSpace(templateID))
+	expectedSHA = strings.ToLower(strings.TrimSpace(expectedSHA))
+	if !safeTemplateIDRe.MatchString(templateID) || len(expectedSHA) != 64 {
+		return fmt.Errorf("invalid custom template metadata")
+	}
 	m.mu.RLock()
 	root := m.customRoot
 	m.mu.RUnlock()
 	if root == "" {
+		return fmt.Errorf("custom decoy root dir is not configured")
+	}
+
+	templatesRoot := filepath.Join(root, "templates")
+	targetDir := filepath.Join(templatesRoot, templateID)
+	shaPath := filepath.Join(targetDir, ".sha256")
+	if existingSHA, err := os.ReadFile(shaPath); err == nil {
+		if strings.EqualFold(strings.TrimSpace(string(existingSHA)), expectedSHA) {
+			if _, ierr := os.Stat(filepath.Join(targetDir, "index.html")); ierr == nil {
+				return nil
+			}
+		}
+	}
+
+	downloadURL := strings.TrimSpace(bundleURL)
+	if strings.HasPrefix(downloadURL, "/") {
+		base := strings.TrimRight(strings.TrimSpace(m.cfg.PanelBaseURL), "/")
+		if base == "" {
+			return fmt.Errorf("panel base URL not configured for relative bundle URL %s", downloadURL)
+		}
+		downloadURL = base + downloadURL
+	}
+
+	client := m.cfg.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	if tok := strings.TrimSpace(m.cfg.BearerToken); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download decoy template bundle status %d", resp.StatusCode)
+	}
+	zipBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxBundleDownloadBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(zipBytes) > maxBundleDownloadBytes {
+		return fmt.Errorf("decoy template bundle exceeds 25MiB limit")
+	}
+	gotSum := sha256.Sum256(zipBytes)
+	if !strings.EqualFold(hex.EncodeToString(gotSum[:]), expectedSHA) {
+		return fmt.Errorf("decoy template bundle sha256 mismatch")
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		return fmt.Errorf("open decoy template zip: %w", err)
+	}
+	if err := os.MkdirAll(templatesRoot, 0o755); err != nil {
+		return err
+	}
+	stageDir, err := os.MkdirTemp(templatesRoot, ".stage-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stageDir)
+
+	var totalExtracted int64
+	fileCount := 0
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		raw := filepath.ToSlash(f.Name)
+		if strings.Contains(raw, "..") || strings.Contains(raw, "\\") {
+			continue
+		}
+		clean := strings.TrimPrefix(path.Clean("/"+raw), "/")
+		if clean == "" || strings.HasPrefix(clean, "..") {
+			continue
+		}
+		fileCount++
+		if fileCount > maxBundleExtractFiles {
+			return fmt.Errorf("decoy template zip exceeds file count limit")
+		}
+		dst := filepath.Join(stageDir, filepath.FromSlash(clean))
+		rel, rerr := filepath.Rel(stageDir, dst)
+		if rerr != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		rc, oerr := f.Open()
+		if oerr != nil {
+			return oerr
+		}
+		data, rerr := io.ReadAll(io.LimitReader(rc, maxBundleExtractBytes-totalExtracted+1))
+		_ = rc.Close()
+		if rerr != nil {
+			return rerr
+		}
+		totalExtracted += int64(len(data))
+		if totalExtracted > maxBundleExtractBytes {
+			return fmt.Errorf("decoy template extracted size exceeds 60MiB limit")
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, ".sha256"), []byte(expectedSHA+"\n"), 0o644); err != nil {
+		return err
+	}
+
+	_ = os.RemoveAll(targetDir)
+	return os.Rename(stageDir, targetDir)
+}
+
+func (m *Manager) serveCustomFile(w http.ResponseWriter, r *http.Request, site wsproto.DecoySiteSpec) bool {
+	m.mu.RLock()
+	baseRoot := m.customRoot
+	m.mu.RUnlock()
+	if baseRoot == "" {
 		return false
 	}
-	reqPath := filepath.Clean("/" + r.URL.Path)
+
+	root := baseRoot
+	if site.TemplateID != "" && safeTemplateIDRe.MatchString(site.TemplateID) {
+		perTpl := filepath.Join(baseRoot, "templates", site.TemplateID)
+		if info, err := os.Stat(perTpl); err == nil && info.IsDir() {
+			root = perTpl
+		}
+	}
+
+	reqPath := path.Clean("/" + r.URL.Path)
 	if reqPath == "/" {
 		reqPath = "/index.html"
 	}
@@ -502,11 +665,15 @@ func (m *Manager) serveCustomFile(w http.ResponseWriter, r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	fullPath := filepath.Join(absRoot, strings.TrimPrefix(reqPath, "/"))
+	fullPath := filepath.Join(absRoot, filepath.FromSlash(strings.TrimPrefix(reqPath, "/")))
 	if !strings.HasPrefix(fullPath, absRoot+string(os.PathSeparator)) {
 		return false
 	}
 	st, err := os.Stat(fullPath)
+	if err == nil && st.IsDir() {
+		fullPath = filepath.Join(fullPath, "index.html")
+		st, err = os.Stat(fullPath)
+	}
 	if err != nil || st.IsDir() {
 		return false
 	}
@@ -515,7 +682,7 @@ func (m *Manager) serveCustomFile(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 4*1024*1024))
+	data, err := io.ReadAll(io.LimitReader(f, maxCustomServeFileBytes))
 	if err != nil {
 		return false
 	}
@@ -523,13 +690,40 @@ func (m *Manager) serveCustomFile(w http.ResponseWriter, r *http.Request) bool {
 	switch strings.ToLower(filepath.Ext(fullPath)) {
 	case ".css":
 		ct = "text/css; charset=utf-8"
-	case ".js":
+	case ".js", ".mjs":
 		ct = "application/javascript; charset=utf-8"
 	case ".html", ".htm":
 		ct = "text/html; charset=utf-8"
+	case ".json":
+		ct = "application/json; charset=utf-8"
 	case ".svg":
 		ct = "image/svg+xml"
+	case ".png":
+		ct = "image/png"
+	case ".jpg", ".jpeg":
+		ct = "image/jpeg"
+	case ".webp":
+		ct = "image/webp"
+	case ".gif":
+		ct = "image/gif"
+	case ".ico":
+		ct = "image/x-icon"
+	case ".woff2":
+		ct = "font/woff2"
+	case ".woff":
+		ct = "font/woff"
+	case ".ttf":
+		ct = "font/ttf"
+	case ".otf":
+		ct = "font/otf"
+	case ".avif":
+		ct = "image/avif"
+	case ".xml":
+		ct = "application/xml; charset=utf-8"
+	case ".txt":
+		ct = "text/plain; charset=utf-8"
 	}
+	w.Header().Set("Content-Security-Policy", HeaderCustomCSP)
 	m.writeCompressed(w, r, ct, data)
 	return true
 }

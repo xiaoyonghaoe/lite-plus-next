@@ -12,6 +12,7 @@ import type {
   CfEdgeConfig,
   DashboardSummary,
   DecoySiteItem,
+  DecoyTemplateItem,
   FirewallNodePolicy,
   FirewallRuleItem,
   FxRateSnapshot,
@@ -1311,6 +1312,7 @@ export function useUpsertDecoyMutation() {
         : apiRequest<DecoySiteItem>('/api/v1/decoys', { method: 'POST', body: payload }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['decoys'] });
+      void qc.invalidateQueries({ queryKey: ['decoy-templates'] });
       void qc.invalidateQueries({ queryKey: ['certs'] });
     },
   });
@@ -1330,7 +1332,72 @@ export function useDeleteDecoyMutation() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['decoys'] });
+      void qc.invalidateQueries({ queryKey: ['decoy-templates'] });
       void qc.invalidateQueries({ queryKey: ['certs'] });
+    },
+  });
+}
+
+export function useDecoyTemplates() {
+  return useQuery({
+    queryKey: ['decoy-templates'],
+    queryFn: async () =>
+      unwrapList(
+        await apiRequest<DecoyTemplateItem[] | ListWrap<DecoyTemplateItem>>(
+          '/api/v1/decoy-templates',
+        ),
+      ),
+    retry: false,
+  });
+}
+
+export function useUploadDecoyTemplateMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: {
+      file: File;
+      name?: string;
+      slug?: string;
+      description?: string;
+    }) => {
+      const fd = new FormData();
+      fd.append('file', payload.file);
+      if (payload.name?.trim()) fd.append('name', payload.name.trim());
+      if (payload.slug?.trim()) fd.append('slug', payload.slug.trim());
+      if (payload.description?.trim()) fd.append('description', payload.description.trim());
+      const res = await fetch('/api/v1/decoy-templates/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: fd,
+      });
+      const text = await res.text();
+      const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (!res.ok) {
+        const msg =
+          typeof parsed.message === 'string' && parsed.message
+            ? parsed.message
+            : `上传模板失败 (HTTP ${res.status})`;
+        throw new Error(msg);
+      }
+      return parsed as unknown as DecoyTemplateItem;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['decoy-templates'] });
+      void qc.invalidateQueries({ queryKey: ['decoys'] });
+    },
+  });
+}
+
+export function useDeleteDecoyTemplateMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (slug: string) =>
+      apiRequest<{ deleted: string }>(`/api/v1/decoy-templates/${encodeURIComponent(slug)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['decoy-templates'] });
+      void qc.invalidateQueries({ queryKey: ['decoys'] });
     },
   });
 }

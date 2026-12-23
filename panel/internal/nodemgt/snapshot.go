@@ -331,7 +331,7 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 				keyPath = kp
 			}
 		}
-		payload.Decoys = append(payload.Decoys, wsproto.DecoySiteSpec{
+		spec := wsproto.DecoySiteSpec{
 			ID:           dc.ID,
 			Domain:       dc.Domain,
 			CertID:       dc.CertID,
@@ -340,7 +340,16 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 			Template:     normalizeDecoyTemplate(dc.Template),
 			EnableHTTP80: dc.EnableHTTP80,
 			MaxConns:     dc.MaxConns,
-		})
+		}
+		if slug, ok := extractCustomTemplateSlug(dc.Template); ok {
+			spec.Template = "custom"
+			spec.TemplateID = slug
+			if _, shaHex, exists := s.GetDecoyTemplateBundle(slug); exists {
+				spec.BundleURL = "/api/agent/decoy-templates/" + slug + "/bundle.zip"
+				spec.BundleSHA256 = shaHex
+			}
+		}
+		payload.Decoys = append(payload.Decoys, spec)
 	}
 
 	return payload, nil

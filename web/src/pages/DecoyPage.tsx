@@ -1,5 +1,6 @@
 import {
   ExternalLink,
+  FolderArchive,
   Globe,
   KeyRound,
   Link2,
@@ -10,8 +11,9 @@ import {
   RefreshCw,
   Shield,
   Trash2,
+  Upload,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   useBindRootCertMutation,
@@ -19,16 +21,20 @@ import {
   useCfCredentials,
   useCreateCertMutation,
   useDecoySites,
+  useDecoyTemplates,
   useDeleteCertMutation,
   useDeleteDecoyMutation,
+  useDeleteDecoyTemplateMutation,
   useInbounds,
   useRenewCertMutation,
   useServers,
+  useUploadDecoyTemplateMutation,
   useUpsertDecoyMutation,
 } from '@/api/endpoints';
-import type { CertItem, DecoySiteItem, InboundItem } from '@/api/types';
+import type { CertItem, DecoySiteItem, DecoyTemplateItem, InboundItem } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
   CardContent,
@@ -51,14 +57,21 @@ import { formatDateShort } from '@/lib/format';
 const NUMBER_INPUT_CLASS =
   'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70';
 
-type DecoyTab = 'sites' | 'certs';
+type DecoyTab = 'sites' | 'templates' | 'certs';
 
-const TEMPLATE_LABELS: Record<DecoySiteItem['template'], string> = {
+const TEMPLATE_LABELS: Record<string, string> = {
   corporate: '企业官网',
   blog: '技术博客',
   saas: 'SaaS 官网',
   status: 'API 状态页',
 };
+
+function formatBytesShort(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 function calcDaysLeft(iso: string | null | undefined): number | null {
   if (!iso) return null;
@@ -151,6 +164,7 @@ export function DecoyPage() {
     [certsQuery.data],
   );
   const decoysQuery = useDecoySites(asyncPollActive || hasPendingCert ? 2500 : false);
+  const templatesQuery = useDecoyTemplates();
   const serversQuery = useServers();
   const cfCredsQuery = useCfCredentials();
   const inboundsQuery = useInbounds();
@@ -163,10 +177,21 @@ export function DecoyPage() {
 
   const upsertDecoyMutation = useUpsertDecoyMutation();
   const deleteDecoyMutation = useDeleteDecoyMutation();
+  const uploadTemplateMutation = useUploadDecoyTemplateMutation();
+  const deleteTemplateMutation = useDeleteDecoyTemplateMutation();
   const createCertMutation = useCreateCertMutation();
   const bindRootCertMutation = useBindRootCertMutation();
   const renewCertMutation = useRenewCertMutation();
   const deleteCertMutation = useDeleteCertMutation();
+
+  const tplFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [tplUploadOpen, setTplUploadOpen] = useState(false);
+  const [tplUploadFile, setTplUploadFile] = useState<File | null>(null);
+  const [tplUploadName, setTplUploadName] = useState('');
+  const [tplUploadSlug, setTplUploadSlug] = useState('');
+  const [tplUploadDesc, setTplUploadDesc] = useState('');
+  const [tplUploadSelectForDecoy, setTplUploadSelectForDecoy] = useState(false);
+  const [tplSlugLocked, setTplSlugLocked] = useState(false);
 
   const [tab, setTab] = useState<DecoyTab>('sites');
   const [decoyOpen, setDecoyOpen] = useState(false);
@@ -202,10 +227,88 @@ export function DecoyPage() {
   const [errorState, setErrorState] = useState<unknown>(null);
 
   const decoys = useMemo(() => decoysQuery.data ?? [], [decoysQuery.data]);
+  const templates = useMemo(() => templatesQuery.data ?? [], [templatesQuery.data]);
   const certs = useMemo(() => certsQuery.data ?? [], [certsQuery.data]);
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const cfCreds = useMemo(() => cfCredsQuery.data ?? [], [cfCredsQuery.data]);
   const inbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
+
+  const templateLabelMap = useMemo(() => {
+    const m = new Map<string, string>(Object.entries(TEMPLATE_LABELS));
+    for (const t of templates) {
+      m.set(t.id, t.builtin ? t.name : `${t.name} (自定义)`);
+    }
+    return m;
+  }, [templates]);
+
+  const templateSelectOptions = useMemo(() => {
+    if (templates.length === 0) {
+      return [
+        { value: 'corporate', label: '企业官网 (Corporate)' },
+        { value: 'blog', label: '技术博客 (Blog)' },
+        { value: 'saas', label: 'SaaS 官网 (SaaS)' },
+        { value: 'status', label: 'API 状态页 (Status)' },
+      ];
+    }
+    return templates.map((t) => ({
+      value: t.id,
+      label: t.builtin ? t.name : `[自定义] ${t.name} (${t.file_count} 文件)`,
+    }));
+  }, [templates]);
+
+  const openUploadTemplateModal = (opts?: {
+    existing?: DecoyTemplateItem;
+    selectForDecoy?: boolean;
+  }) => {
+    setTplUploadFile(null);
+    setTplUploadName(opts?.existing?.name ?? '');
+    setTplUploadSlug(opts?.existing?.slug ?? '');
+    setTplUploadDesc(opts?.existing?.description ?? '');
+    setTplSlugLocked(Boolean(opts?.existing));
+    setTplUploadSelectForDecoy(Boolean(opts?.selectForDecoy));
+    setTplUploadOpen(true);
+  };
+
+  const handleUploadTemplateSubmit = async () => {
+    if (!tplUploadFile) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const created = await uploadTemplateMutation.mutateAsync({
+        file: tplUploadFile,
+        name: tplUploadName,
+        slug: tplUploadSlug,
+        description: tplUploadDesc,
+      });
+      setTplUploadOpen(false);
+      if (tplUploadSelectForDecoy) {
+        setDecoyDraft((prev) => ({ ...prev, template: created.id }));
+      }
+      setNotice(
+        `自定义模板「${created.name}」已上传（${created.file_count} 个文件，${formatBytesShort(created.size_bytes)}）${created.usage_count > 0 ? '，并已触发关联节点同步更新' : ''}`,
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleDeleteTemplate = async (tpl: DecoyTemplateItem) => {
+    const ok = await confirmAction({
+      title: '删除自定义伪装站模板',
+      description: `确认删除模板「${tpl.name}」（${tpl.id}）？删除后不可恢复。`,
+      confirmText: '确认删除',
+      destructive: true,
+    });
+    if (!ok) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      await deleteTemplateMutation.mutateAsync(tpl.slug);
+      setNotice(`已删除自定义模板「${tpl.name}」`);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
 
   const serverNameMap = useMemo(() => new Map(servers.map((s) => [s.uuid, s.name])), [servers]);
   const certMap = useMemo(() => new Map(certs.map((c) => [c.id, c])), [certs]);
@@ -628,6 +731,7 @@ export function DecoyPage() {
       <PageTabs
         tabs={[
           { key: 'sites', label: `伪装站列表 (${decoys.length})` },
+          { key: 'templates', label: `模板库 (${templates.length || 4})` },
           { key: 'certs', label: `证书与根证书 (${certs.length})` },
         ]}
         active={tab}
@@ -642,6 +746,11 @@ export function DecoyPage() {
               <Button onClick={openNewDecoy}>
                 <Plus className="h-3.5 w-3.5" />
                 <span>新建节点伪装站</span>
+              </Button>
+            ) : tab === 'templates' ? (
+              <Button onClick={() => openUploadTemplateModal()}>
+                <Upload className="h-3.5 w-3.5" />
+                <span>上传模板 ZIP</span>
               </Button>
             ) : (
               <Button onClick={openNewCert}>
@@ -735,7 +844,7 @@ export function DecoyPage() {
                         '节点 ACME';
                       const certStatus = boundCert?.status ?? matchedCert?.status;
                       const certError = boundCert?.last_error || matchedCert?.last_error || '';
-                      const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
+                      const tplLabel = templateLabelMap.get(d.template) ?? d.template;
 
                       return (
                         <TableRow key={d.id}>
@@ -856,7 +965,7 @@ export function DecoyPage() {
                     '节点 ACME';
                   const certStatus = boundCert?.status ?? matchedCert?.status;
                   const certError = boundCert?.last_error || matchedCert?.last_error || '';
-                  const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
+                  const tplLabel = templateLabelMap.get(d.template) ?? d.template;
                   const nodeLabel = d.node_name || serverNameMap.get(d.node_uuid) || d.node_uuid;
 
                   return (
@@ -990,7 +1099,127 @@ export function DecoyPage() {
         </div>
       )}
 
-      {/* TAB 2: Certs & Root Wildcard Certs */}
+      {/* TAB 2: Decoy Template Library (Built-in + User Uploaded ZIPs) */}
+      {tab === 'templates' && (
+        <div className="space-y-4">
+          <Card className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 font-semibold text-foreground">
+                <FolderArchive className="h-4 w-4 text-primary shrink-0" />
+                <span>自定义伪装站静态模板库</span>
+              </div>
+              <p className="text-muted-foreground leading-relaxed">
+                支持上传任意静态网站构建产物 <code className="font-mono">.zip</code>（需包含入口文件{' '}
+                <code className="font-mono">index.html</code>，上限 25 MB，自动剥离外层目录与系统隐藏文件）。切换模板后由节点 Agent 按 SHA256 鉴权拉取并本地缓存托管，无需 Caddy 或 root 权限。
+              </p>
+            </div>
+            <Button className="shrink-0" onClick={() => openUploadTemplateModal()}>
+              <Upload className="h-3.5 w-3.5" />
+              <span>上传模板 ZIP</span>
+            </Button>
+          </Card>
+
+          {templatesQuery.isLoading ? (
+            <LoadingBar text="正在加载模板库..." />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {templates.map((tpl) => (
+                <Card key={tpl.id} className="p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-sm text-foreground truncate">
+                            {tpl.name}
+                          </span>
+                          <Pill variant={tpl.builtin ? 'muted' : 'primary'}>
+                            {tpl.builtin ? '内置' : '自定义 ZIP'}
+                          </Pill>
+                        </div>
+                        <div className="font-mono text-[11px] text-muted-foreground truncate">
+                          {tpl.id}
+                        </div>
+                      </div>
+                      <Pill variant={tpl.usage_count > 0 ? 'success' : 'muted'} className="shrink-0">
+                        {tpl.usage_count > 0 ? `${tpl.usage_count} 站点使用` : '未使用'}
+                      </Pill>
+                    </div>
+
+                    {tpl.description && (
+                      <p className="text-muted-foreground leading-relaxed line-clamp-2">
+                        {tpl.description}
+                      </p>
+                    )}
+
+                    {!tpl.builtin && (
+                      <div className="rounded-lg bg-muted/40 border border-border/70 px-2.5 py-2 space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">文件 / 压缩包大小</span>
+                          <span className="font-mono text-foreground">
+                            {tpl.file_count} 文件 · {formatBytesShort(tpl.size_bytes)}
+                          </span>
+                        </div>
+                        {tpl.sha256 && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">SHA256</span>
+                            <span className="font-mono text-foreground">
+                              {tpl.sha256.slice(0, 12)}
+                            </span>
+                          </div>
+                        )}
+                        {tpl.updated_at && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">更新时间</span>
+                            <span className="tabular-nums text-foreground">
+                              {formatDateShort(tpl.updated_at)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/60">
+                    {tpl.builtin ? (
+                      <span className="text-[11px] text-muted-foreground">
+                        Agent 内嵌零依赖静态页
+                      </span>
+                    ) : (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openUploadTemplateModal({ existing: tpl })}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>更新 ZIP</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={tpl.usage_count > 0 || deleteTemplateMutation.isPending}
+                          title={
+                            tpl.usage_count > 0
+                              ? '正被伪装站使用，请先切换模板后再删除'
+                              : '删除自定义模板'
+                          }
+                          className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                          onClick={() => void handleDeleteTemplate(tpl)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{tpl.usage_count > 0 ? '使用中' : '删除'}</span>
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: Certs & Root Wildcard Certs */}
       {tab === 'certs' && (
         <div className="space-y-4">
           {/* Root Wildcard Certs Card */}
@@ -1638,21 +1867,26 @@ export function DecoyPage() {
             )}
           </div>
           <div className="space-y-1.5">
-            <Label>静态站点模板</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label>静态站点模板</Label>
+              <button
+                type="button"
+                onClick={() => openUploadTemplateModal({ selectForDecoy: true })}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+              >
+                <Upload className="h-3 w-3" />
+                <span>上传 ZIP 模板</span>
+              </button>
+            </div>
             <AppSelect
               value={decoyDraft.template}
               onValueChange={(next) =>
                 setDecoyDraft({
                   ...decoyDraft,
-                  template: next as DecoySiteItem['template'],
+                  template: next,
                 })
               }
-              options={[
-                { value: 'corporate', label: '企业官网 (Corporate)' },
-                { value: 'blog', label: '技术博客 (Blog)' },
-                { value: 'saas', label: 'SaaS 官网 (SaaS)' },
-                { value: 'status', label: 'API 状态页 (Status)' },
-              ]}
+              options={templateSelectOptions}
             />
           </div>
           <div className="space-y-1.5">
@@ -2012,6 +2246,123 @@ export function DecoyPage() {
               </div>
             </>
           )}
+        </div>
+      </Modal>
+      {/* Upload Custom Decoy Template ZIP Modal */}
+      <Modal
+        open={tplUploadOpen}
+        size="md"
+        title={tplSlugLocked ? `更新自定义模板 · ${tplUploadSlug}` : '上传伪装站模板压缩包 (.zip)'}
+        subtitle="上传静态网站构建产物压缩包（需含 index.html，最大 25MB），保存后可在新建/编辑伪装站时直接选用"
+        onClose={() => setTplUploadOpen(false)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setTplUploadOpen(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={!tplUploadFile || uploadTemplateMutation.isPending}
+              onClick={() => void handleUploadTemplateSubmit()}
+            >
+              {uploadTemplateMutation.isPending ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>上传解析中...</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>确认上传</span>
+                </>
+              )}
+            </Button>
+          </>
+        }
+      >
+        <input
+          ref={tplFileInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            setTplUploadFile(f);
+            const base = f.name.replace(/\.zip$/i, '');
+            if (!tplUploadName.trim()) {
+              setTplUploadName(base);
+            }
+            if (!tplSlugLocked && !tplUploadSlug.trim()) {
+              const autoSlug = base
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]+/g, '-')
+                .replace(/^-+|-+$/g, '')
+                .slice(0, 40);
+              if (autoSlug) setTplUploadSlug(autoSlug);
+            }
+            e.target.value = '';
+          }}
+        />
+        <div className="space-y-3.5">
+          <div className="space-y-1.5">
+            <Label>选择模板压缩包 (.zip) *</Label>
+            <button
+              type="button"
+              onClick={() => tplFileInputRef.current?.click()}
+              className="w-full rounded-xl border border-dashed border-border hover:border-primary/60 bg-muted/30 hover:bg-muted/50 px-4 py-5 text-center transition-colors"
+            >
+              <FolderArchive className="h-6 w-6 mx-auto text-primary mb-1.5" />
+              {tplUploadFile ? (
+                <div className="space-y-0.5">
+                  <div className="font-mono text-xs font-semibold text-foreground break-all">
+                    {tplUploadFile.name}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {formatBytesShort(tplUploadFile.size)} · 点击重新选择
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  <div className="text-xs font-medium text-foreground">
+                    点击选择本地 .zip 静态网站模板包
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    自动识别并剥离单层外包目录，剔除 __MACOSX / .DS_Store，上限 25MB
+                  </div>
+                </div>
+              )}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label>模板显示名称</Label>
+              <Input
+                value={tplUploadName}
+                onChange={(e) => setTplUploadName(e.target.value)}
+                placeholder="例如：极简摄影作品集"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>模板英文标识 (slug，选填)</Label>
+              <Input
+                value={tplUploadSlug}
+                disabled={tplSlugLocked}
+                onChange={(e) => setTplUploadSlug(e.target.value)}
+                placeholder="留空自动生成，如 portfolio"
+                className="font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>备注说明（选填）</Label>
+            <Input
+              value={tplUploadDesc}
+              onChange={(e) => setTplUploadDesc(e.target.value)}
+              placeholder="例如：HTML5 UP 静态个人主页模板"
+            />
+          </div>
         </div>
       </Modal>
     </section>

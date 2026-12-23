@@ -58,6 +58,12 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("PUT /api/v1/decoys/{id}", operateScoped(s.handleUpdateDecoy(deps.Audit)))
 	mux.Handle("DELETE /api/v1/decoys/{id}", operateScoped(s.handleDeleteDecoy(deps.Audit)))
 
+	// Custom Decoy Templates (ZIP upload + authenticated Agent bundle download)
+	mux.Handle("GET /api/v1/decoy-templates", readScoped(s.handleListDecoyTemplates))
+	mux.Handle("POST /api/v1/decoy-templates/upload", operateScoped(s.handleUploadDecoyTemplate(deps.Audit)))
+	mux.Handle("DELETE /api/v1/decoy-templates/{slug}", operateScoped(s.handleDeleteDecoyTemplate(deps.Audit)))
+	mux.HandleFunc("GET /api/agent/decoy-templates/{slug}/bundle.zip", s.handleAgentDownloadDecoyTemplate)
+
 	// Simple Single-Hop Outbounds & Parallel Probing
 	mux.Handle("GET /api/v1/outbounds", readScoped(s.handleListOutbounds))
 	mux.Handle("POST /api/v1/outbounds", operateScoped(s.handleCreateOutbound(deps.Audit)))

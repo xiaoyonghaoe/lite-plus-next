@@ -384,11 +384,25 @@ export interface DecoySiteItem {
   domain: string;
   cert_id: string | null;
   cf_credential_id: string | null;
-  template: 'corporate' | 'blog' | 'saas' | 'status';
+  template: string;
   enable_http80: boolean;
   max_conns: number;
   enabled: boolean;
   created_at: string;
+}
+
+export interface DecoyTemplateItem {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  builtin: boolean;
+  file_count: number;
+  size_bytes: number;
+  sha256?: string;
+  usage_count: number;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface CertItem {

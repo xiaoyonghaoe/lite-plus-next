@@ -32,6 +32,25 @@ func normalizeDecoyTemplate(raw string) string {
 	}
 }
 
+func (s *Service) validateAndNormalizeDecoyTemplate(raw string) (string, error) {
+	tmpl := strings.ToLower(strings.TrimSpace(raw))
+	if tmpl == "" {
+		return "corporate", nil
+	}
+	if slug, ok := extractCustomTemplateSlug(tmpl); ok {
+		if !s.customDecoyTemplateExists(slug) {
+			return "", apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("指定的自定义伪装站模板 %q 不存在", slug)).
+				WithField("template")
+		}
+		return customDecoyTemplatePrefix + slug, nil
+	}
+	if !containsString(allowedDecoyTemplates, tmpl) {
+		return "", apierr.BadRequest(apierr.CodeValidationFailed, "invalid decoy template").
+			WithField("template").WithAllowedValues("corporate", "blog", "saas", "status", "custom", "custom:<slug>")
+	}
+	return normalizeDecoyTemplate(tmpl), nil
+}
+
 // DecoyAntiSlowlorisBaseline documents the locked Agent decoy server hardening baseline (Spec 7.5 & Appendix A.1).
 type DecoyAntiSlowlorisBaseline struct {
 	HTTPSListen            string   `json:"https_listen"`
@@ -181,15 +200,10 @@ func (s *Service) CreateDecoySite(ctx context.Context, in DecoySiteInput) (*Deco
 		return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "decoy site domain cannot be a wildcard").WithField("domain")
 	}
 
-	tmpl := strings.ToLower(strings.TrimSpace(in.Template))
-	if tmpl == "" {
-		tmpl = "corporate"
+	tmpl, err := s.validateAndNormalizeDecoyTemplate(in.Template)
+	if err != nil {
+		return nil, nil, err
 	}
-	if !containsString(allowedDecoyTemplates, tmpl) {
-		return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid decoy template").
-			WithField("template").WithAllowedValues("corporate", "blog", "saas", "status", "custom")
-	}
-	tmpl = normalizeDecoyTemplate(tmpl)
 
 	maxConns := 128
 	if in.MaxConns != nil {
@@ -308,12 +322,11 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 	}
 	tmpl := existing.Template
 	if strings.TrimSpace(in.Template) != "" {
-		tmpl = strings.ToLower(strings.TrimSpace(in.Template))
-		if !containsString(allowedDecoyTemplates, tmpl) {
-			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid decoy template").
-				WithField("template").WithAllowedValues("corporate", "blog", "saas", "status", "custom")
+		validated, verr := s.validateAndNormalizeDecoyTemplate(in.Template)
+		if verr != nil {
+			return nil, nil, verr
 		}
-		tmpl = normalizeDecoyTemplate(tmpl)
+		tmpl = validated
 	}
 	maxConns := existing.MaxConns
 	if in.MaxConns != nil {

@@ -185,11 +185,15 @@ function CalendarGrid({
               className={cn(
                 'flex h-7 w-full items-center justify-center rounded-md text-xs tabular-nums transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ring',
                 isSelected
-                  ? 'bg-primary font-semibold text-primary-foreground shadow-sm hover:bg-primary/90'
+                  ? 'bg-primary font-semibold text-primary-foreground shadow-sm hover:opacity-90'
                   : cell.inCurrentMonth
-                    ? 'text-foreground hover:bg-accent hover:text-accent-foreground'
-                    : 'text-muted-foreground/45 hover:bg-accent/60 hover:text-muted-foreground',
-                !isSelected && isToday && 'font-semibold text-primary ring-1 ring-inset ring-primary/50',
+                    ? 'font-medium text-foreground hover:bg-accent hover:text-accent-foreground'
+                    : 'text-muted-foreground opacity-35 hover:bg-accent hover:opacity-75',
+                !isSelected &&
+                  isToday &&
+                  (cell.inCurrentMonth
+                    ? 'font-semibold text-primary ring-1 ring-inset ring-primary'
+                    : 'font-semibold text-primary opacity-65 ring-1 ring-inset ring-primary'),
               )}
             >
               {cell.day}
@@ -411,7 +415,7 @@ export function DatePicker({
                 onChange(getTodayYmd());
                 setOpen(false);
               }}
-              className="rounded-md px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+              className="rounded-md px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-accent"
             >
               今天
             </button>
@@ -576,7 +580,7 @@ export function DateTimePicker({
                   setViewMonth(now.getMonth());
                   emit(ymd, now.getHours(), now.getMinutes());
                 }}
-                className="rounded-md px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+                className="rounded-md px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-accent"
               >
                 此刻
               </button>
@@ -596,7 +600,7 @@ export function DateTimePicker({
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
+              className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground shadow-sm transition-colors hover:opacity-90"
             >
               确定
             </button>

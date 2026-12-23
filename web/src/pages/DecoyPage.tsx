@@ -66,6 +66,38 @@ function calcDaysLeft(iso: string | null | undefined): number | null {
   return Math.max(0, Math.ceil((ts - Date.now()) / 86_400_000));
 }
 
+function normalizeRootDomain(raw?: string | null): string {
+  return (raw ?? '').trim().toLowerCase().replace(/^\*\./, '').replace(/\.+$/, '');
+}
+
+function splitDomainByRoot(
+  domain: string,
+  rootDomain: string,
+): { prefix: string; matched: boolean } {
+  const cleanDomain = domain.trim().toLowerCase().replace(/\.+$/, '');
+  const cleanRoot = normalizeRootDomain(rootDomain);
+  if (!cleanRoot) return { prefix: cleanDomain, matched: false };
+  if (!cleanDomain) return { prefix: '', matched: true };
+  if (cleanDomain === cleanRoot) return { prefix: '@', matched: true };
+  if (cleanDomain.endsWith(`.${cleanRoot}`)) {
+    return { prefix: cleanDomain.slice(0, -(cleanRoot.length + 1)), matched: true };
+  }
+  return { prefix: cleanDomain, matched: false };
+}
+
+function buildDecoyFullDomain(input: string, rootDomain: string): string {
+  const trimmed = input.trim().toLowerCase().replace(/\.+$/, '');
+  const cleanRoot = normalizeRootDomain(rootDomain);
+  if (!cleanRoot) return trimmed;
+  if (!trimmed) return '';
+  if (trimmed === '@') return cleanRoot;
+  if (trimmed === cleanRoot || trimmed.endsWith(`.${cleanRoot}`)) {
+    return trimmed;
+  }
+  const cleanPrefix = trimmed.replace(/^\.+/, '');
+  return cleanPrefix ? `${cleanPrefix}.${cleanRoot}` : '';
+}
+
 interface DecoyDraft {
   id?: string;
   node_uuid: string;
@@ -164,6 +196,19 @@ export function DecoyPage() {
     [certs],
   );
 
+  const selectedDecoyCfCred = useMemo(
+    () => (decoyDraft.cf_credential_id ? cfCredMap.get(decoyDraft.cf_credential_id) : undefined),
+    [cfCredMap, decoyDraft.cf_credential_id],
+  );
+  const activeDecoyRootDomain = useMemo(
+    () => normalizeRootDomain(selectedDecoyCfCred?.root_domain),
+    [selectedDecoyCfCred],
+  );
+  const resolvedDecoyDomain = useMemo(
+    () => buildDecoyFullDomain(decoyDraft.domain, activeDecoyRootDomain),
+    [decoyDraft.domain, activeDecoyRootDomain],
+  );
+
   const autoMatchCfCred = (domain: string): string => {
     const clean = domain.trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
     let bestId = '';
@@ -220,12 +265,15 @@ export function DecoyPage() {
   };
 
   const openEditDecoy = (d: DecoySiteItem) => {
+    const credId = d.cf_credential_id ?? '';
+    const rootDomain = normalizeRootDomain(credId ? cfCredMap.get(credId)?.root_domain : '');
+    const split = rootDomain ? splitDomainByRoot(d.domain, rootDomain) : null;
     setDecoyDraft({
       id: d.id,
       node_uuid: d.node_uuid,
-      domain: d.domain,
+      domain: split?.matched ? split.prefix : d.domain,
       cert_id: d.cert_id ?? '',
-      cf_credential_id: d.cf_credential_id ?? '',
+      cf_credential_id: credId,
       sync_dns: false,
       template: d.template,
       enable_http80: d.enable_http80,
@@ -233,6 +281,33 @@ export function DecoyPage() {
       enabled: d.enabled,
     });
     setDecoyOpen(true);
+  };
+
+  const handleDecoyCfCredChange = (nextCredId: string) => {
+    setDecoyDraft((prev) => {
+      const prevRoot = normalizeRootDomain(
+        prev.cf_credential_id ? cfCredMap.get(prev.cf_credential_id)?.root_domain : '',
+      );
+      const nextRoot = normalizeRootDomain(
+        nextCredId ? cfCredMap.get(nextCredId)?.root_domain : '',
+      );
+      let nextDomain = prev.domain;
+      if (prevRoot && !nextRoot) {
+        nextDomain = buildDecoyFullDomain(prev.domain, prevRoot);
+      } else if (!prevRoot && nextRoot) {
+        const split = splitDomainByRoot(prev.domain, nextRoot);
+        nextDomain = split.matched ? split.prefix : prev.domain;
+      } else if (prevRoot && nextRoot && prevRoot !== nextRoot) {
+        const prevSplit = splitDomainByRoot(prev.domain, prevRoot);
+        nextDomain = prevSplit.prefix;
+      }
+      return {
+        ...prev,
+        cf_credential_id: nextCredId,
+        domain: nextDomain,
+        sync_dns: !prev.id && Boolean(nextCredId) ? true : Boolean(nextCredId && prev.sync_dns),
+      };
+    });
   };
 
   const handleToggleDecoyEnabled = (d: DecoySiteItem, nextEnabled: boolean) => {
@@ -265,7 +340,8 @@ export function DecoyPage() {
   const handleSaveDecoy = async () => {
     setErrorState(null);
     setNotice(null);
-    const domain = decoyDraft.domain.trim();
+    const domain = resolvedDecoyDomain;
+    if (!domain) return;
     const hasCf = Boolean(decoyDraft.cf_credential_id);
     const hasExplicitCert = Boolean(decoyDraft.cert_id);
     const willAutoCert = !hasExplicitCert && hasCf;
@@ -1231,7 +1307,11 @@ export function DecoyPage() {
       <Modal
         open={decoyOpen}
         size="md"
-        title={decoyDraft.id ? `编辑伪装站 · ${decoyDraft.domain}` : '新建节点伪装站'}
+        title={
+          decoyDraft.id
+            ? `编辑伪装站 · ${resolvedDecoyDomain || decoyDraft.domain}`
+            : '新建节点伪装站'
+        }
         subtitle="保存后秒级返回；匹配到 CF 凭证时将在后台异步同步 DNS 并自动签发/下发通配符证书"
         onClose={() => setDecoyOpen(false)}
         footer={
@@ -1241,7 +1321,7 @@ export function DecoyPage() {
             </Button>
             <Button
               disabled={
-                upsertDecoyMutation.isPending || !decoyDraft.domain.trim() || !decoyDraft.node_uuid
+                upsertDecoyMutation.isPending || !resolvedDecoyDomain || !decoyDraft.node_uuid
               }
               onClick={() => void handleSaveDecoy()}
             >
@@ -1264,37 +1344,81 @@ export function DecoyPage() {
             />
           </div>
           <div className="space-y-1.5">
-            <Label>伪装域名 *</Label>
-            <Input
-              type="text"
-              value={decoyDraft.domain}
-              onChange={(e) => {
-                const domain = e.target.value;
-                const matched = autoMatchCfCred(domain);
-                setDecoyDraft((prev) => ({
-                  ...prev,
-                  domain,
-                  cf_credential_id: matched || prev.cf_credential_id,
-                  sync_dns: !prev.id && matched ? true : prev.sync_dns,
-                }));
-              }}
-              placeholder="sub.example.com"
-              className="font-mono"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label>CF DNS 凭证（自动按根域匹配）</Label>
+            <Label>CF DNS 凭证（决定后缀域名）</Label>
             <AppSelect
               value={decoyDraft.cf_credential_id}
-              onValueChange={(next) => setDecoyDraft({ ...decoyDraft, cf_credential_id: next })}
+              onValueChange={handleDecoyCfCredChange}
               options={[
-                { value: '', label: '不使用 CF 自动化（纯手动解析）' },
+                { value: '', label: '不使用 CF 自动化（手动输入完整域名）' },
                 ...cfCreds.map((c) => ({
                   value: c.id,
                   label: `${c.name} (${c.root_domain})`,
                 })),
               ]}
             />
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label>伪装域名 *</Label>
+              {activeDecoyRootDomain && resolvedDecoyDomain && (
+                <span className="text-[11px] font-mono text-muted-foreground truncate">
+                  {resolvedDecoyDomain}
+                </span>
+              )}
+            </div>
+            {activeDecoyRootDomain ? (
+              <div className="flex items-stretch w-full">
+                <Input
+                  type="text"
+                  value={decoyDraft.domain}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const lower = raw.trim().toLowerCase().replace(/\.+$/, '');
+                    let nextVal = raw;
+                    if (lower === activeDecoyRootDomain) {
+                      nextVal = '@';
+                    } else if (lower.endsWith(`.${activeDecoyRootDomain}`)) {
+                      nextVal = lower.slice(0, -(activeDecoyRootDomain.length + 1));
+                    }
+                    setDecoyDraft((prev) => ({
+                      ...prev,
+                      domain: nextVal,
+                    }));
+                  }}
+                  placeholder={`输入前缀，如 ${serverNameMap.get(decoyDraft.node_uuid) || 'node1'}（填 @ 用根域）`}
+                  className="font-mono rounded-r-none border-r-0 flex-1 min-w-0"
+                />
+                <span className="inline-flex h-8 shrink-0 items-center rounded-r-md border border-input bg-muted/60 px-2.5 text-xs font-mono text-muted-foreground select-none">
+                  .{activeDecoyRootDomain}
+                </span>
+              </div>
+            ) : (
+              <Input
+                type="text"
+                value={decoyDraft.domain}
+                onChange={(e) => {
+                  const domain = e.target.value;
+                  const matched = autoMatchCfCred(domain);
+                  if (matched) {
+                    const root = normalizeRootDomain(cfCredMap.get(matched)?.root_domain);
+                    const split = splitDomainByRoot(domain, root);
+                    setDecoyDraft((prev) => ({
+                      ...prev,
+                      domain: split.matched ? split.prefix : domain,
+                      cf_credential_id: matched,
+                      sync_dns: !prev.id ? true : prev.sync_dns,
+                    }));
+                    return;
+                  }
+                  setDecoyDraft((prev) => ({
+                    ...prev,
+                    domain,
+                  }));
+                }}
+                placeholder="sub.example.com"
+                className="font-mono"
+              />
+            )}
           </div>
           <div className="space-y-1.5">
             <Label>静态站点模板</Label>
@@ -1314,6 +1438,15 @@ export function DecoyPage() {
               ]}
             />
           </div>
+          <div className="space-y-1.5">
+            <Label>独立并发连接上限</Label>
+            <NumberInput
+              min={16}
+              value={decoyDraft.max_conns}
+              onChange={(v) => setDecoyDraft({ ...decoyDraft, max_conns: v })}
+              className={NUMBER_INPUT_CLASS}
+            />
+          </div>
           <div className="space-y-1.5 sm:col-span-2">
             <Label>关联证书 (cert_id)</Label>
             <AppSelect
@@ -1330,15 +1463,6 @@ export function DecoyPage() {
               ]}
             />
           </div>
-          <div className="space-y-1.5">
-            <Label>独立并发连接上限</Label>
-            <NumberInput
-              min={16}
-              value={decoyDraft.max_conns}
-              onChange={(v) => setDecoyDraft({ ...decoyDraft, max_conns: v })}
-              className={NUMBER_INPUT_CLASS}
-            />
-          </div>
           <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border">
             <div className="min-w-0">
               <div className="font-medium text-foreground">启用伪装站</div>
@@ -1352,7 +1476,7 @@ export function DecoyPage() {
               ariaLabel="启用伪装站"
             />
           </div>
-          <div className="sm:col-span-2 flex items-center justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border">
+          <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border">
             <div className="min-w-0">
               <div className="font-medium text-foreground">开启公网 :80 → 301 HTTPS</div>
               <div className="text-[11px] text-muted-foreground">基于 CAP_NET_BIND_SERVICE</div>

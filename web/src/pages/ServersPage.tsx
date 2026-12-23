@@ -11,7 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/card';
-import { DatePicker, TimePicker } from '@/components/ui/date-picker';
+import { DatePicker } from '@/components/ui/date-picker';
 import { Input, Label } from '@/components/ui/input';
 import { AppSelect, type SelectOption } from '@/components/ui/select';
 import { SegmentedTabs, UnderlineTabs } from '@/components/ui/tabs';
@@ -59,7 +59,6 @@ interface ServerDraft {
   traffic_limit_gb: string;
   traffic_limit_type: ServerItem['traffic_limit_type'];
   traffic_reset_day: number;
-  traffic_reset_time: string;
   traffic_reset_tz: string;
   billing_price: string;
   billing_currency: string;
@@ -123,9 +122,24 @@ const REGION_COUNTRY_OPTIONS: readonly SelectOption[] = [
 ];
 
 const TRAFFIC_RESET_TZ_OPTIONS: readonly SelectOption[] = [
-  { value: 'Asia/Shanghai', label: 'Asia/Shanghai (UTC+8)' },
-  { value: 'UTC', label: 'UTC (格林威治)' },
-  { value: 'America/Los_Angeles', label: 'America/Los_Angeles' },
+  { value: 'Asia/Shanghai', label: 'Asia/Shanghai · 北京 / 上海 (UTC+8)' },
+  { value: 'Asia/Hong_Kong', label: 'Asia/Hong_Kong · 香港 (UTC+8)' },
+  { value: 'Asia/Taipei', label: 'Asia/Taipei · 台北 (UTC+8)' },
+  { value: 'Asia/Singapore', label: 'Asia/Singapore · 新加坡 (UTC+8)' },
+  { value: 'Asia/Tokyo', label: 'Asia/Tokyo · 东京 (UTC+9)' },
+  { value: 'Asia/Seoul', label: 'Asia/Seoul · 首尔 (UTC+9)' },
+  { value: 'UTC', label: 'UTC · 协调世界时 (UTC+0)' },
+  { value: 'Europe/London', label: 'Europe/London · 伦敦 (UTC+0/+1)' },
+  { value: 'Europe/Berlin', label: 'Europe/Berlin · 柏林 / 法兰克福 (UTC+1/+2)' },
+  { value: 'Europe/Amsterdam', label: 'Europe/Amsterdam · 阿姆斯特丹 (UTC+1/+2)' },
+  { value: 'Europe/Paris', label: 'Europe/Paris · 巴黎 (UTC+1/+2)' },
+  { value: 'Europe/Moscow', label: 'Europe/Moscow · 莫斯科 (UTC+3)' },
+  { value: 'America/Los_Angeles', label: 'America/Los_Angeles · 美西 / 洛杉矶 (UTC-8/-7)' },
+  { value: 'America/Denver', label: 'America/Denver · 美中西部 / 丹佛 (UTC-7/-6)' },
+  { value: 'America/Chicago', label: 'America/Chicago · 美中 / 芝加哥 (UTC-6/-5)' },
+  { value: 'America/New_York', label: 'America/New_York · 美东 / 纽约 (UTC-5/-4)' },
+  { value: 'America/Toronto', label: 'America/Toronto · 多伦多 (UTC-5/-4)' },
+  { value: 'Australia/Sydney', label: 'Australia/Sydney · 悉尼 (UTC+10/+11)' },
 ];
 
 const BILLING_CYCLE_OPTIONS: readonly SelectOption[] = [
@@ -189,6 +203,15 @@ function resourceBarColor(pct: number): string {
   return 'var(--primary)';
 }
 
+function formatBytesToGiBInput(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0';
+  const gib = bytes / 1024 ** 3;
+  if (gib >= 0.01) {
+    return gib.toFixed(2).replace(/\.?0+$/, '');
+  }
+  return gib.toFixed(4).replace(/\.?0+$/, '') || '0';
+}
+
 const EMPTY_DRAFT: ServerDraft = {
   name: '',
   region: '',
@@ -202,7 +225,6 @@ const EMPTY_DRAFT: ServerDraft = {
   traffic_limit_gb: '1024',
   traffic_limit_type: 'sum',
   traffic_reset_day: 1,
-  traffic_reset_time: '00:00',
   traffic_reset_tz: 'Asia/Shanghai',
   billing_price: '0',
   billing_currency: 'USD',
@@ -227,7 +249,6 @@ function toDraft(s: ServerItem): ServerDraft {
       s.traffic_limit_bytes > 0 ? String(Math.round(s.traffic_limit_bytes / 1024 ** 3)) : '0',
     traffic_limit_type: s.traffic_limit_type,
     traffic_reset_day: s.traffic_reset_day,
-    traffic_reset_time: (s.traffic_reset_time || '00:00').slice(0, 5),
     traffic_reset_tz: s.traffic_reset_tz || 'Asia/Shanghai',
     billing_price: (s.billing_price_micros / MICROS_PER_UNIT).toFixed(2),
     billing_currency: s.billing_currency || 'USD',
@@ -252,6 +273,7 @@ export function ServersPage() {
   const [editTab, setEditTab] = useState<EditTab>('basic');
   const [draft, setDraft] = useState<ServerDraft>(EMPTY_DRAFT);
   const [calibGb, setCalibGb] = useState('');
+  const [calibInitialGb, setCalibInitialGb] = useState('');
   const [calibNote, setCalibNote] = useState('');
   const [installUuid, setInstallUuid] = useState<string | null>(null);
   const [installRawToken, setInstallRawToken] = useState<string | null>(null);
@@ -350,6 +372,7 @@ export function ServersPage() {
     setDraft(EMPTY_DRAFT);
     setEditTab('basic');
     setCalibGb('');
+    setCalibInitialGb('');
     setCalibNote('');
     setEditOpen(true);
   };
@@ -357,7 +380,9 @@ export function ServersPage() {
   const openEdit = (srv: ServerItem) => {
     setDraft(toDraft(srv));
     setEditTab('basic');
-    setCalibGb('');
+    const initialGb = formatBytesToGiBInput(srv.month_used_bytes);
+    setCalibGb(initialGb);
+    setCalibInitialGb(initialGb);
     setCalibNote('');
     setEditOpen(true);
   };
@@ -379,6 +404,15 @@ export function ServersPage() {
     setNotice(null);
     const limitGb = Number(draft.traffic_limit_gb);
     const priceNum = Number(draft.billing_price);
+    const trimmedCalib = calibGb.trim();
+    const shouldCalibrate =
+      Boolean(draft.uuid) && trimmedCalib !== '' && trimmedCalib !== calibInitialGb.trim();
+    const targetCalibGb = shouldCalibrate ? Number(trimmedCalib) : NaN;
+    if (shouldCalibrate && (!Number.isFinite(targetCalibGb) || targetCalibGb < 0)) {
+      setErrorState(new Error('请输入有效的非负已用流量数值（GiB）'));
+      return;
+    }
+
     try {
       const saved = await upsertMutation.mutateAsync({
         uuid: draft.uuid,
@@ -395,7 +429,7 @@ export function ServersPage() {
           Number.isFinite(limitGb) && limitGb > 0 ? Math.round(limitGb * 1024 ** 3) : 0,
         traffic_limit_type: draft.traffic_limit_type,
         traffic_reset_day: Math.max(0, Math.min(31, Math.floor(draft.traffic_reset_day))),
-        traffic_reset_time: draft.traffic_reset_time.trim() || '00:00',
+        traffic_reset_time: '00:00:00',
         traffic_reset_tz: draft.traffic_reset_tz.trim() || 'Asia/Shanghai',
         billing_price_micros:
           Number.isFinite(priceNum) && priceNum > 0 ? Math.round(priceNum * MICROS_PER_UNIT) : 0,
@@ -408,12 +442,23 @@ export function ServersPage() {
             : null,
         auto_renewal: draft.auto_renewal,
       });
+
+      if (shouldCalibrate && draft.uuid) {
+        await calibrateMutation.mutateAsync({
+          uuid: draft.uuid,
+          target_bytes: Math.round(targetCalibGb * 1024 ** 3),
+          note: calibNote.trim() || '面板人工校准',
+        });
+      }
+
       setEditOpen(false);
       if (!draft.uuid && saved.uuid) {
         setInstallUuid(saved.uuid);
         setInstallRawToken(saved.agent_token ?? null);
         setInstallGraceUntil(saved.previous_token_expires_at ?? null);
         setNotice(`服务器「${draft.name}」已创建，已携带一次性 Agent Token 打开部署命令`);
+      } else if (shouldCalibrate) {
+        setNotice(`服务器「${draft.name}」已更新，并已保存流量校准`);
       } else {
         setNotice(`服务器「${draft.name}」已更新`);
       }
@@ -427,29 +472,12 @@ export function ServersPage() {
     setErrorState(null);
     setNotice(null);
     try {
-      await resetCalibMutation.mutateAsync(draft.uuid);
-      setCalibGb('');
+      const res = await resetCalibMutation.mutateAsync(draft.uuid);
+      const restoredGb = formatBytesToGiBInput(res.effective_bytes);
+      setCalibGb(restoredGb);
+      setCalibInitialGb(restoredGb);
       setCalibNote('');
       setNotice('已清除本周期人工校准差额，恢复原始计量数据');
-    } catch (err) {
-      setErrorState(err);
-    }
-  };
-
-  const handleCalibrate = async () => {
-    if (!draft.uuid) return;
-    const targetGb = Number(calibGb);
-    if (!Number.isFinite(targetGb) || targetGb < 0) return;
-    setErrorState(null);
-    try {
-      await calibrateMutation.mutateAsync({
-        uuid: draft.uuid,
-        target_bytes: Math.round(targetGb * 1024 ** 3),
-        note: calibNote.trim() || '面板人工校准',
-      });
-      setCalibGb('');
-      setCalibNote('');
-      setNotice('已写入非破坏性流量校准调整行');
     } catch (err) {
       setErrorState(err);
     }
@@ -994,10 +1022,10 @@ export function ServersPage() {
               取消
             </Button>
             <Button
-              disabled={upsertMutation.isPending || !draft.name.trim()}
+              disabled={upsertMutation.isPending || calibrateMutation.isPending || !draft.name.trim()}
               onClick={() => void handleSave()}
             >
-              {upsertMutation.isPending ? '保存中...' : '保存服务器信息'}
+              {upsertMutation.isPending || calibrateMutation.isPending ? '保存中...' : '保存服务器信息'}
             </Button>
           </>
         }
@@ -1167,8 +1195,8 @@ export function ServersPage() {
             </div>
 
             <div className="p-4 rounded-xl border border-border bg-muted/35 space-y-3">
-              <div className="font-semibold">流量重置时间与非破坏性校准</div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="font-semibold">流量重置日与非破坏性校准</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label className="text-muted-foreground">每月重置日（1~31，0=不重置）</Label>
                   <NumberInput
@@ -1177,14 +1205,6 @@ export function ServersPage() {
                     value={draft.traffic_reset_day}
                     onChange={(v) => setDraft({ ...draft, traffic_reset_day: v })}
                     className={`${NUMBER_INPUT_CLASS} tabular-nums`}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-muted-foreground">重置时刻</Label>
-                  <TimePicker
-                    value={draft.traffic_reset_time}
-                    onChange={(v) => setDraft({ ...draft, traffic_reset_time: v })}
-                    ariaLabel="重置时刻"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -1200,8 +1220,13 @@ export function ServersPage() {
 
               {draft.uuid && (
                 <div className="pt-2.5 border-t border-border space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-medium">流量校准（GiB · 按服务商后台填）</div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">流量校准（GiB · 按服务商后台填）</span>
+                      <span className="text-[11px] text-muted-foreground tabular-nums">
+                        当前已用 {formatBytes(editingServer?.month_used_bytes ?? 0)}
+                      </span>
+                    </div>
                     <Button
                       variant="link"
                       size="xs"
@@ -1213,31 +1238,30 @@ export function ServersPage() {
                     </Button>
                   </div>
                   <div className="text-[11px] text-muted-foreground">
-                    流量校准采用非破坏性差额记录（正差额计入今日，负差额逐日倒扣并保证净值 ≥ 0），不篡改原始采集指标。
+                    直接修改已用流量后，点击底部「保存服务器信息」一并写入非破坏性校准差额（正差额计入今日，负差额逐日倒扣并保证净值 ≥ 0），不篡改原始采集指标。
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <Input
-                      type="number"
-                      min={0}
-                      step="0.1"
-                      value={calibGb}
-                      onChange={(e) => setCalibGb(e.target.value)}
-                      placeholder="目标当前周期流量 (GiB)"
-                      className="font-mono"
-                    />
-                    <Input
-                      type="text"
-                      value={calibNote}
-                      onChange={(e) => setCalibNote(e.target.value)}
-                      placeholder="校准备注（如对齐厂商面板）"
-                    />
-                    <Button
-                      variant="outline"
-                      disabled={!calibGb || calibrateMutation.isPending}
-                      onClick={() => void handleCalibrate()}
-                    >
-                      提交校准
-                    </Button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label className="text-muted-foreground">当前周期已用流量（GiB）</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={calibGb}
+                        onChange={(e) => setCalibGb(e.target.value)}
+                        placeholder="目标当前周期流量 (GiB)"
+                        className="font-mono tabular-nums"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-muted-foreground">校准备注（选填）</Label>
+                      <Input
+                        type="text"
+                        value={calibNote}
+                        onChange={(e) => setCalibNote(e.target.value)}
+                        placeholder="如对齐厂商面板，保存时生效"
+                      />
+                    </div>
                   </div>
                 </div>
               )}

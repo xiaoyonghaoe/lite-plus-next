@@ -752,24 +752,6 @@ export interface DashboardSummary {
   daily_billed_30d: Array<{ date: string; gib: number }>;
 }
 
-export type KomariI18nText = string | Record<string, string>;
-
-export interface KomariThemeConfigRow {
-  key?: string;
-  type: 'title' | 'string' | 'input' | 'number' | 'select' | 'switch' | string;
-  name?: KomariI18nText;
-  help?: KomariI18nText;
-  options?: string;
-  default?: unknown;
-}
-
-export interface KomariThemeConfigSpec {
-  type: string;
-  icon?: string;
-  name?: KomariI18nText;
-  data?: KomariThemeConfigRow[];
-}
-
 export interface InstalledProbeTheme {
   short: string;
   name: string;
@@ -778,34 +760,38 @@ export interface InstalledProbeTheme {
   author: string;
   url?: string;
   preview_url?: string;
+  tags?: string[];
   builtin: boolean;
   active: boolean;
-  configuration?: KomariThemeConfigSpec;
   settings: Record<string, unknown>;
 }
 
-export interface KomariMarketTheme {
-  name: string;
+export interface CFSMMarketTheme {
+  id: string;
   short: string;
+  name: string;
+  title: string;
   description: string;
-  version: string;
   author: string;
   url: string;
+  branch: string;
+  tree_url: string;
+  cover: string;
   preview: string;
-  download: string;
-  sha256?: string;
+  tags?: string[];
+  stars?: number;
 }
 
-export interface KomariThemeMarketResponse {
+export interface CFSMThemeMarketResponse {
   schema: number;
-  updated_at: string;
   source_url: string;
-  themes: KomariMarketTheme[];
+  themes: CFSMMarketTheme[];
 }
 
 export interface ProbeThemesListResponse {
   active_theme: string;
   probe_url: string;
   market_url?: string;
+  theme_options?: Record<string, unknown>;
   themes: InstalledProbeTheme[];
 }

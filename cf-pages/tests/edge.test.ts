@@ -6,11 +6,10 @@ if (typeof crypto === 'undefined') {
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto });
 }
 import { handleEdgeRoute } from '../functions/[[path]]';
-import { handleNodesApi } from '../functions/api/nodes';
-import { handlePublicApi } from '../functions/api/public';
-import { handleRecentApi } from '../functions/api/recent';
-import { handleRecordsLoadApi } from '../functions/api/records/load';
-import { handleRecordsPingApi } from '../functions/api/records/ping';
+import { handleCfsmConfigApi } from '../functions/api/config';
+import { handleCfsmHistoryAllApi } from '../functions/api/history/all';
+import { handleCfsmServerApi } from '../functions/api/server';
+import { handleCfsmServersApi } from '../functions/api/servers';
 import { handleSshKnock } from '../functions/api/ssh/knock';
 import { detectTargetFromUA, handleSubscriptionRequest } from '../functions/lib/subscription';
 import { handleDefaultSubPath } from '../functions/s/[token]';
@@ -154,7 +153,6 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     const rootRes = await handleEdgeRoute(new Request('https://edge.example.com/'), env);
     assert.equal(rootRes.status, 200);
     const rootHtml = await rootRes.text();
-    assert.ok(rootHtml.includes('id="public-probe-root"'));
     assert.equal(rootHtml.includes('/api/ssh/knock'), false);
     assert.equal(rootHtml.includes('开启 SSH'), false);
     assert.equal(rootHtml.includes(adminUuid), false);
@@ -241,7 +239,7 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     assert.equal(await targetRes.text(), 'proxies:\n  - name: US-1\n');
   });
 
-  it('serves all 5 legacy Lite-Theme read-only JSON APIs exclusively from PUBLIC_KV', async () => {
+  it('serves all CFSM read-only JSON APIs exclusively from PUBLIC_KV', async () => {
     const { env, publicKv } = createMockEnv();
     const meta: ProbeMetaKV = {
       site_title: 'Lite-Plus',
@@ -283,17 +281,18 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
           total_down_bytes: 500000,
           month_used_bytes: 600000,
           month_limit_bytes: 1073741824,
-          latency_targets: [],
+          latency_targets: [{ id: 'ct1', name: '北京电信', rtt_ms: 142, loss_pct: 0, bars_1h: ['ok'] }],
         },
       ],
     };
+    const nowIso = new Date().toISOString();
     const history: ProbeHistoryKV = {
-      updated_at: '2026-12-21T00:00:00Z',
-      aggregate: [{ ts: '2026-12-21T00:00:00Z', up_bps: 1000, down_bps: 5000 }],
+      updated_at: nowIso,
+      aggregate: [{ ts: nowIso, up_bps: 1000, down_bps: 5000 }],
       by_node: {
         n1: {
-          load: [{ ts: '2026-12-21T00:00:00Z', cpu: 12.5, mem: 41.2, load: 0.35 }],
-          ping: [{ ts: '2026-12-21T00:00:00Z', target: '北京电信', rtt_ms: 142, loss_pct: 0 }],
+          load: [{ ts: nowIso, cpu: 12.5, mem: 41.2, load: 0.35 }],
+          ping: [{ ts: nowIso, target: '北京电信', rtt_ms: 142, loss_pct: 0 }],
         },
       },
     };
@@ -301,15 +300,11 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     await publicKv.put(PUBLIC_KV_KEYS.probeLive, JSON.stringify(live));
     await publicKv.put(PUBLIC_KV_KEYS.probeHistory, JSON.stringify(history));
 
-    const r1 = await handlePublicApi(env);
-    const r2 = await handleNodesApi(env);
-    const r3 = await handleRecentApi(new Request('https://edge.example.com/api/recent?uuid=n1'), env);
-    const r4 = await handleRecordsLoadApi(
-      new Request('https://edge.example.com/api/records/load?uuid=n1'),
-      env,
-    );
-    const r5 = await handleRecordsPingApi(
-      new Request('https://edge.example.com/api/records/ping?uuid=n1'),
+    const r1 = await handleCfsmConfigApi(env);
+    const r2 = await handleCfsmServersApi(env);
+    const r3 = await handleCfsmServerApi(new Request('https://edge.example.com/api/server?id=n1'), env);
+    const r4 = await handleCfsmHistoryAllApi(
+      new Request('https://edge.example.com/api/history/all?id=n1&hours=24'),
       env,
     );
 
@@ -317,9 +312,8 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     assert.equal(r2.status, 200);
     assert.equal(r3.status, 200);
     assert.equal(r4.status, 200);
-    assert.equal(r5.status, 200);
-    const pingBody = (await r5.json()) as { data: Array<{ target: string }> };
-    assert.equal(pingBody.data[0]?.target, '北京电信');
+    const histBody = (await r4.json()) as Array<{ ping_ct: number }>;
+    assert.equal(histBody[0]?.ping_ct, 142);
   });
 
   it('enforces custom SUB_PATH on /s/[token] and handles malformed/partial KVSubPayload safely', async () => {

@@ -160,16 +160,29 @@ type SanitizedProbeLiveNode struct {
 	LastSeenAt      string                 `json:"last_seen_at"`
 	CPUPct          float64                `json:"cpu_pct"`
 	MemPct          float64                `json:"mem_pct"`
+	MemUsedBytes    uint64                 `json:"mem_used_bytes,omitempty"`
 	SwapPct         float64                `json:"swap_pct"`
+	SwapUsedBytes   uint64                 `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes  uint64                 `json:"swap_total_bytes,omitempty"`
 	DiskPct         float64                `json:"disk_pct"`
+	DiskUsedBytes   uint64                 `json:"disk_used_bytes,omitempty"`
 	Load1           float64                `json:"load_1"`
+	Load5           float64                `json:"load_5,omitempty"`
+	Load15          float64                `json:"load_15,omitempty"`
 	NetUpBPS        uint64                 `json:"net_up_bps"`
 	NetDownBPS      uint64                 `json:"net_down_bps"`
 	TotalUpBytes    uint64                 `json:"total_up_bytes"`
 	TotalDownBytes  uint64                 `json:"total_down_bytes"`
 	MonthUsedBytes  int64                  `json:"month_used_bytes"`
+	MonthRxBytes    int64                  `json:"month_rx_bytes,omitempty"`
+	MonthTxBytes    int64                  `json:"month_tx_bytes,omitempty"`
 	MonthLimitBytes int64                  `json:"month_limit_bytes"`
 	TrafficResetDay int                    `json:"traffic_reset_day,omitempty"`
+	UptimeSec       uint64                 `json:"uptime_sec,omitempty"`
+	Processes       int                    `json:"processes,omitempty"`
+	TCPConns        int                    `json:"tcp_conns,omitempty"`
+	UDPConns        int                    `json:"udp_conns,omitempty"`
+	AgentVersion    string                 `json:"agent_version,omitempty"`
 	LatencyTargets  []SanitizedLatencyItem `json:"latency_targets"`
 	ReturnRoutes    []SanitizedRouteItem   `json:"return_routes,omitempty"`
 }
@@ -192,24 +205,38 @@ type SanitizedRouteItem struct {
 type SanitizedProbeMeta struct {
 	SiteTitle     string                   `json:"site_title"`
 	Theme         string                   `json:"theme,omitempty"`
+	ThemeOptions  map[string]any           `json:"theme_options,omitempty"`
 	ThemeSettings map[string]any           `json:"theme_settings,omitempty"`
+	CustomCTName  string                   `json:"custom_ct_name,omitempty"`
+	CustomCUName  string                   `json:"custom_cu_name,omitempty"`
+	CustomCMName  string                   `json:"custom_cm_name,omitempty"`
+	CustomBDName  string                   `json:"custom_bd_name,omitempty"`
 	UpdatedAt     string                   `json:"updated_at"`
 	Nodes         []SanitizedProbeMetaNode `json:"nodes"`
 }
 
 type SanitizedProbeMetaNode struct {
-	UUID           string `json:"uuid"`
-	Name           string `json:"name"`
-	Tags           string `json:"tags,omitempty"`
-	Weight         int    `json:"weight"`
-	Region         string `json:"region"`
-	PublicRemark   string `json:"public_remark,omitempty"`
-	BandwidthText  string `json:"bandwidth_text"`
-	OS             string `json:"os"`
-	Arch           string `json:"arch"`
-	CPUCores       int    `json:"cpu_cores"`
-	MemTotalBytes  uint64 `json:"mem_total_bytes"`
-	DiskTotalBytes uint64 `json:"disk_total_bytes"`
+	UUID            string `json:"uuid"`
+	Name            string `json:"name"`
+	Tags            string `json:"tags,omitempty"`
+	Weight          int    `json:"weight"`
+	Region          string `json:"region"`
+	PublicRemark    string `json:"public_remark,omitempty"`
+	BandwidthText   string `json:"bandwidth_text"`
+	OS              string `json:"os"`
+	Arch            string `json:"arch"`
+	CPUCores        int    `json:"cpu_cores"`
+	CPUModel        string `json:"cpu_model,omitempty"`
+	MemTotalBytes   uint64 `json:"mem_total_bytes"`
+	DiskTotalBytes  uint64 `json:"disk_total_bytes"`
+	HasIPv4         bool   `json:"has_ipv4,omitempty"`
+	HasIPv6         bool   `json:"has_ipv6,omitempty"`
+	TrafficCalcType string `json:"traffic_calc_type,omitempty"`
+	BillingPrice    string `json:"billing_price,omitempty"`
+	BillingCycle    string `json:"billing_cycle,omitempty"`
+	Currency        string `json:"currency,omitempty"`
+	ExpireDate      string `json:"expire_date,omitempty"`
+	AutoRenewal     bool   `json:"auto_renewal,omitempty"`
 }
 
 // SanitizedProbeHistory is written to PUBLIC_KV under "probe:history" (aligned with cf-pages/functions/types.ts ProbeHistoryKV).
@@ -231,10 +258,12 @@ type SanitizedNodeHistoryData struct {
 }
 
 type SanitizedLoadHistoryPoint struct {
-	TS   string  `json:"ts"`
-	CPU  float64 `json:"cpu"`
-	Mem  float64 `json:"mem"`
-	Load float64 `json:"load"`
+	TS        string  `json:"ts"`
+	CPU       float64 `json:"cpu"`
+	Mem       float64 `json:"mem"`
+	Load      float64 `json:"load"`
+	NetInBPS  uint64  `json:"net_in_bps,omitempty"`
+	NetOutBPS uint64  `json:"net_out_bps,omitempty"`
 }
 
 type SanitizedPingHistoryPoint struct {
@@ -274,10 +303,17 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 
 	live := &SanitizedProbeLive{UpdatedAt: nowStr, Nodes: make([]SanitizedProbeLiveNode, 0)}
 	activeTheme := s.GetActiveProbeTheme(ctx)
+	themeOpts := s.GetCFSMThemeOptions(ctx)
+	slots := s.resolveCFSMLatencySlots(ctx)
 	meta := &SanitizedProbeMeta{
 		SiteTitle:     siteTitle,
 		Theme:         activeTheme,
-		ThemeSettings: s.GetProbeThemeSettings(ctx, activeTheme),
+		ThemeOptions:  themeOpts,
+		ThemeSettings: themeOpts,
+		CustomCTName:  slots.slotNames["ct"],
+		CustomCUName:  slots.slotNames["cu"],
+		CustomCMName:  slots.slotNames["cm"],
+		CustomBDName:  slots.slotNames["bd"],
 		UpdatedAt:     nowStr,
 		Nodes:         make([]SanitizedProbeMetaNode, 0),
 	}
@@ -316,16 +352,40 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 		}
 		if tr, err := s.GetServerTraffic(ctx, srv.UUID); err == nil {
 			liveNode.MonthUsedBytes = tr.EffectiveBytes
+			liveNode.MonthRxBytes = tr.RawDownloadBytes
+			liveNode.MonthTxBytes = tr.RawUploadBytes
+			if tr.CalibrationDelta != 0 {
+				switch srv.TrafficLimitType {
+				case "up":
+					liveNode.MonthTxBytes = tr.EffectiveBytes
+				case "down":
+					liveNode.MonthRxBytes = tr.EffectiveBytes
+				default:
+					liveNode.MonthRxBytes = maxInt64(0, tr.EffectiveBytes-liveNode.MonthTxBytes)
+				}
+			}
 		}
 
+		priceStr := ""
+		if srv.BillingPriceMicros > 0 {
+			priceStr = fmt.Sprintf("%.2f", float64(srv.BillingPriceMicros)/1_000_000.0)
+		}
 		metaNode := SanitizedProbeMetaNode{
-			UUID:          srv.UUID,
-			Name:          srv.Name,
-			Tags:          srv.Tags,
-			Weight:        srv.Weight,
-			Region:        srv.EffectiveRegion,
-			PublicRemark:  srv.PublicRemark, // ONLY public_remark (NEVER private_remark!)
-			BandwidthText: srv.BandwidthText,
+			UUID:            srv.UUID,
+			Name:            srv.Name,
+			Tags:            srv.Tags,
+			Weight:          srv.Weight,
+			Region:          srv.EffectiveRegion,
+			PublicRemark:    srv.PublicRemark, // ONLY public_remark (NEVER private_remark!)
+			BandwidthText:   srv.BandwidthText,
+			HasIPv4:         strings.TrimSpace(srv.IPv4) != "",
+			HasIPv6:         strings.TrimSpace(srv.IPv6) != "",
+			TrafficCalcType: cfsmTrafficCalcType(srv.TrafficLimitType),
+			BillingPrice:    priceStr,
+			BillingCycle:    cfsmBillingCycle(srv.BillingCycleDays),
+			Currency:        cfsmCurrencySymbol(srv.BillingCurrency),
+			ExpireDate:      cfsmFormatDateOnly(srv.BillingExpiredAt),
+			AutoRenewal:     srv.AutoRenewal,
 		}
 
 		nodeHist := SanitizedNodeHistoryData{
@@ -342,11 +402,22 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 				liveNode.Arch = m.Arch
 				liveNode.CPUPct = m.CPUUsage
 				liveNode.Load1 = m.Load1
+				liveNode.Load5 = m.Load5
+				liveNode.Load15 = m.Load15
 				latestLoad = m.Load1
 				liveNode.NetUpBPS = m.NetOutRate
 				liveNode.NetDownBPS = m.NetInRate
 				liveNode.TotalUpBytes = m.NetOutTotal
 				liveNode.TotalDownBytes = m.NetInTotal
+				liveNode.MemUsedBytes = m.MemUsed
+				liveNode.SwapUsedBytes = m.SwapUsed
+				liveNode.SwapTotalBytes = m.SwapTotal
+				liveNode.DiskUsedBytes = m.DiskUsed
+				liveNode.UptimeSec = m.UptimeSec
+				liveNode.Processes = m.Processes
+				liveNode.TCPConns = m.TCPConns
+				liveNode.UDPConns = m.UDPConns
+				liveNode.AgentVersion = m.AgentVersion
 				if m.MemTotal > 0 {
 					liveNode.MemPct = float64(m.MemUsed) * 100.0 / float64(m.MemTotal)
 				}
@@ -359,6 +430,7 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 				metaNode.OS = m.OS
 				metaNode.Arch = m.Arch
 				metaNode.CPUCores = m.CPUCores
+				metaNode.CPUModel = m.CPUModel
 				metaNode.MemTotalBytes = m.MemTotal
 				metaNode.DiskTotalBytes = m.DiskTotal
 			}
@@ -428,10 +500,12 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 				avgDown := b.NetInSum / uint64(b.Count)
 
 				nodeHist.Load = append(nodeHist.Load, SanitizedLoadHistoryPoint{
-					TS:   db.FormatUTC(b.BucketStart.UTC()),
-					CPU:  avgCPU,
-					Mem:  avgMem,
-					Load: latestLoad,
+					TS:        db.FormatUTC(b.BucketStart.UTC()),
+					CPU:       avgCPU,
+					Mem:       avgMem,
+					Load:      latestLoad,
+					NetInBPS:  avgDown,
+					NetOutBPS: avgUp,
 				})
 
 				tsKey := b.BucketStart.UTC().Unix()
@@ -589,7 +663,7 @@ func (s *Service) SyncPublicProbeToKV(ctx context.Context, stateFlip bool) (push
 }
 
 // CFProbeThemeActive is stored in PUBLIC_KV under "probe:theme:active" (and per-theme manifest)
-// so deployed Cloudflare Pages can switch Komari themes live without redeploying!
+// so deployed Cloudflare Pages can switch CFSM themes live without redeploying!
 type CFProbeThemeActive struct {
 	Short        string            `json:"short"`
 	Version      string            `json:"version,omitempty"`
@@ -644,7 +718,7 @@ func (s *Service) triggerProbeThemeCFSyncAsync() {
 	}()
 }
 
-// SyncProbeThemeToKV syncs the currently active Komari probe theme's dist/ assets and manifest
+// SyncProbeThemeToKV syncs the currently active CFSM probe theme's assets and manifest
 // to Cloudflare PUBLIC_KV so a deployed CF Pages probe switches themes live with zero redeploys.
 // If the theme's bundle_sha256 is already uploaded in PUBLIC_KV, only the active pointer + probe:meta are updated.
 func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
@@ -659,9 +733,10 @@ func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
 	active := s.GetActiveProbeTheme(ctx)
 	nowStr := db.FormatUTC(s.now().UTC())
 
-	if active == "" || active == "default" {
+	if active == "" || active == "default" || active == builtinCFSMThemeID {
 		payload, _ := json.Marshal(CFProbeThemeActive{
-			Short:     "default",
+			Short:     builtinCFSMThemeID,
+			Version:   builtinCFSMThemeVersion,
 			UpdatedAt: nowStr,
 		})
 		if err := s.kv.Put(ctx, acct, ns, token, KVKeyProbeThemeActive, payload); err != nil {
@@ -671,7 +746,7 @@ func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 
-	distRoot := filepath.Join(s.probeThemesRoot(), active, "dist")
+	distRoot := filepath.Join(s.probeThemesRoot(), active)
 	type themeFile struct {
 		webPath     string
 		contentType string
@@ -686,12 +761,16 @@ func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
 		if d.IsDir() {
 			return nil
 		}
-		if strings.HasSuffix(strings.ToLower(d.Name()), ".map") {
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".map") || d.Name() == "cfsm-theme.json" {
 			return nil
 		}
 		rel, err := filepath.Rel(distRoot, p)
 		if err != nil {
 			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		if relSlash != "index.html" && !strings.HasPrefix(relSlash, "assets/") {
+			return nil
 		}
 		raw, err := os.ReadFile(p)
 		if err != nil {
@@ -700,7 +779,7 @@ func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
 		if len(raw) > maxKVThemeFileSize {
 			return nil
 		}
-		webPath := "/" + filepath.ToSlash(rel)
+		webPath := "/" + relSlash
 		sum := sha256.Sum256(raw)
 		files = append(files, themeFile{
 			webPath:     webPath,
@@ -711,7 +790,7 @@ func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("walk probe theme dist: %w", err)
+		return false, fmt.Errorf("walk cfsm theme dir: %w", err)
 	}
 	if len(files) == 0 {
 		return false, nil
@@ -730,7 +809,7 @@ func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
 	bundleSHA := hex.EncodeToString(bundleHasher.Sum(nil))
 
 	version := ""
-	if manifest, merr := s.readThemeManifest(active); merr == nil && manifest != nil {
+	if manifest, merr := s.readCFSMThemeManifest(active); merr == nil && manifest != nil {
 		version = strings.TrimSpace(manifest.Version)
 	}
 

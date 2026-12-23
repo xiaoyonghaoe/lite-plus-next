@@ -104,7 +104,7 @@ func WithDBPath(p string) Option {
 	}
 }
 
-// WithDataDir sets the writable data directory used to store installed Komari probe themes.
+// WithDataDir sets the writable data directory used to store installed CFSM probe themes.
 func WithDataDir(dir string) Option {
 	return func(s *Service) {
 		s.dataDir = strings.TrimSpace(dir)
@@ -326,7 +326,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("POST /api/v1/protection/groups/{id}/members/{uuid}/leave", sessionOnly(s.handleLeaveProtectionGroup))
 	mux.Handle("POST /api/v1/protection/groups/{id}/broadcast-ban", sessionOnly(s.handleBroadcastGroupBan))
 
-	// Komari-compatible Probe Theme Management (admin)
+	// CF-Server-Monitor (CFSM) Probe Theme Management (admin)
 	mux.Handle("GET /api/v1/probe/themes", readScoped(s.handleListProbeThemes))
 	mux.Handle("GET /api/v1/probe/themes/market", readScoped(s.handleGetProbeThemeMarket))
 	mux.Handle("PUT /api/v1/probe/themes/market-source", sessionOnly(s.handleSetProbeThemeMarketSource))
@@ -336,18 +336,13 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("PUT /api/v1/probe/themes/{short}/settings", sessionOnly(s.handleUpdateProbeThemeSettings))
 	mux.Handle("DELETE /api/v1/probe/themes/{short}", sessionOnly(s.handleDeleteProbeTheme))
 
-	// Read-only Komari-compatible Public Probe APIs & JSON-RPC 2.0 (HTTP POST + WebSocket)
-	mux.HandleFunc("GET /api/public", s.handleKomariPublic)
-	mux.HandleFunc("GET /api/me", s.handleKomariMe)
-	mux.HandleFunc("GET /api/version", s.handleKomariVersion)
-	mux.HandleFunc("GET /api/nodes", s.handleKomariNodes)
-	mux.HandleFunc("GET /api/clients", s.handleKomariClientsWS)
-	mux.HandleFunc("GET /api/task/ping", s.handleKomariPingTasks)
-	mux.HandleFunc("GET /api/recent", s.handleKomariRecent)
-	mux.HandleFunc("GET /api/recent/{uuid}", s.handleKomariRecent)
-	mux.HandleFunc("GET /api/records/load", s.handleKomariRecordsLoad)
-	mux.HandleFunc("GET /api/records/ping", s.handleKomariRecordsPing)
-	mux.HandleFunc("/api/rpc2", s.handleKomariRPC2)
+	// Native CF-Server-Monitor (CFSM) Public Probe APIs & Real-Time WebSocket
+	mux.HandleFunc("GET /api/config", s.handleCFSMConfig)
+	mux.HandleFunc("POST /api/theme_options", s.handleCFSMThemeOptions)
+	mux.HandleFunc("GET /api/servers", s.handleCFSMServers)
+	mux.HandleFunc("GET /api/server", s.handleCFSMServer)
+	mux.HandleFunc("GET /api/history/all", s.handleCFSMHistoryAll)
+	mux.HandleFunc("GET /api/ws", s.handleCFSMWebSocket)
 
 	if deps.RegisterDynamic != nil {
 		deps.RegisterDynamic(s.handleDynamicProbeTheme)

@@ -20,7 +20,7 @@ import type {
   InboundItem,
   InboundUpsertPayload,
   InstalledProbeTheme,
-  KomariThemeMarketResponse,
+  CFSMThemeMarketResponse,
   McpJsonRpcResponse,
   MonitorNodeReading,
   MonitorTargetItem,
@@ -2506,7 +2506,7 @@ export function useTotpDisableMutation() {
 }
 
 // ============================================================================
-// Komari-compatible Probe Theme Management
+// CF-Server-Monitor (CFSM) Probe Theme Management
 // ============================================================================
 export function useProbeThemes() {
   return useQuery({
@@ -2519,7 +2519,7 @@ export function useProbeThemes() {
 export function useProbeThemeMarket(enabled = true) {
   return useQuery({
     queryKey: ['probe', 'themes', 'market'],
-    queryFn: () => apiRequest<KomariThemeMarketResponse>('/api/v1/probe/themes/market'),
+    queryFn: () => apiRequest<CFSMThemeMarketResponse>('/api/v1/probe/themes/market'),
     enabled,
     staleTime: 5 * 60_000,
     retry: false,
@@ -2544,7 +2544,17 @@ export function useSetProbeThemeMarketSourceMutation() {
 export function useInstallProbeThemeUrlMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { url: string; sha256?: string; activate?: boolean }) =>
+    mutationFn: (payload: {
+      url: string;
+      id?: string;
+      title?: string;
+      description?: string;
+      author?: string;
+      branch?: string;
+      cover?: string;
+      tags?: string[];
+      activate?: boolean;
+    }) =>
       apiRequest<InstalledProbeTheme>('/api/v1/probe/themes/install-url', {
         method: 'POST',
         body: payload,

@@ -4,7 +4,7 @@
  * Hard Security Red Lines:
  * - Public subscription page `/<sub_path>/<token>` is strictly read-only (ZERO token rotation,
  *   ZERO panel origin callbacks).
- * - Public probe wall `/` NEVER renders SSH controls or leaks `probe_admin_uuid`.
+ * - Public CFSM probe `/` NEVER renders SSH controls or leaks `probe_admin_uuid`, and `/admin` & `/login` return 404.
  * - `SSH_SECRET_KV` (`ssh:totp_secret`, `ssh:totp_guard`, `ssh:cmd_queue`, `probe:admin_uuid`)
  *   is isolated from `PUBLIC_KV` and NEVER exposed to client JS.
  */
@@ -98,18 +98,29 @@ export interface ProbeLiveNode {
   last_seen_at: string;
   cpu_pct: number;
   mem_pct: number;
+  mem_used_bytes?: number;
   swap_pct: number;
+  swap_used_bytes?: number;
+  swap_total_bytes?: number;
   disk_pct: number;
+  disk_used_bytes?: number;
   load_1: number;
+  load_5?: number;
+  load_15?: number;
   net_up_bps: number;
   net_down_bps: number;
   total_up_bytes: number;
   total_down_bytes: number;
   month_used_bytes: number;
+  month_rx_bytes?: number;
+  month_tx_bytes?: number;
   month_limit_bytes: number;
-  reset_in_days?: number;
-  billing_monthly_label?: string;
-  expiry_days_left?: number | null;
+  traffic_reset_day?: number;
+  uptime_sec?: number;
+  processes?: number;
+  tcp_conn?: number;
+  udp_conn?: number;
+  agent_version?: string;
   latency_targets: ProbeLatencyTarget[];
   return_routes?: Array<{ isp: string; route: string; ok: boolean }>;
 }
@@ -134,7 +145,14 @@ export interface ProbeHistoryKV {
   by_node: Record<
     string,
     {
-      load: Array<{ ts: string; cpu: number; mem: number; load: number }>;
+      load: Array<{
+        ts: string;
+        cpu: number;
+        mem: number;
+        load: number;
+        net_in_bps?: number;
+        net_out_bps?: number;
+      }>;
       ping: Array<{ ts: string; target: string; rtt_ms: number | null; loss_pct: number }>;
     }
   >;
@@ -144,8 +162,12 @@ export interface ProbeMetaKV {
   site_title: string;
   site_description?: string;
   theme?: string;
+  theme_options?: Record<string, unknown>;
   theme_settings?: Record<string, unknown>;
-  allow_public_billing?: boolean;
+  custom_ct_name?: string;
+  custom_cu_name?: string;
+  custom_cm_name?: string;
+  custom_bd_name?: string;
   updated_at: string;
   nodes: Array<{
     uuid: string;
@@ -156,10 +178,19 @@ export interface ProbeMetaKV {
     os: string;
     arch: string;
     cpu_cores: number;
+    cpu_model?: string;
     mem_total_bytes: number;
     disk_total_bytes: number;
     bandwidth_text: string;
     weight: number;
+    has_ipv4?: boolean;
+    has_ipv6?: boolean;
+    traffic_calc_type?: string;
+    billing_price?: string;
+    billing_cycle?: string;
+    currency?: string;
+    expire_date?: string;
+    auto_renewal?: boolean;
   }>;
 }
 

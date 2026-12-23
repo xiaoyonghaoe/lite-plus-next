@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { handleEdgeRoute } from '../functions/[[path]]';
-import { handleMeApi } from '../functions/api/me';
-import { handleNodesApi } from '../functions/api/nodes';
-import { handlePublicApi } from '../functions/api/public';
-import { handleRecentApi } from '../functions/api/recent';
-import { handleRecentByUuidApi } from '../functions/api/recent/[uuid]';
-import { handleRecordsLoadApi } from '../functions/api/records/load';
-import { handleRecordsPingApi } from '../functions/api/records/ping';
-import { handleRpc2Api } from '../functions/api/rpc2';
-import { renderProbePageHtml } from '../functions/lib/probeHtml';
+import { handleCfsmConfigApi } from '../functions/api/config';
+import { handleCfsmHistoryAllApi } from '../functions/api/history/all';
+import { handleCfsmServerApi } from '../functions/api/server';
+import { handleCfsmServersApi } from '../functions/api/servers';
+import { handleCfsmThemeOptionsApi } from '../functions/api/theme_options';
+import { handleCfsmWsApi } from '../functions/api/ws';
 import { PUBLIC_KV_KEYS, type EdgeEnv } from '../functions/types';
 
 class MemoryKV {
@@ -33,8 +30,8 @@ class MemoryKV {
   }
 }
 
-describe('Domain 5: CF Pages robustness and probeHtml alignment', () => {
-  it('handles corrupt KV JSON gracefully across all 5 Legacy APIs without throwing 500', async () => {
+describe('Domain 5: CF Pages CFSM Protocol & Dynamic Theme Sync', () => {
+  it('handles corrupt KV JSON gracefully across all CFSM APIs without throwing 500', async () => {
     const publicKv = new MemoryKV();
     const sshKv = new MemoryKV();
     publicKv.store.set(PUBLIC_KV_KEYS.probeMeta, '{bad-json');
@@ -45,65 +42,59 @@ describe('Domain 5: CF Pages robustness and probeHtml alignment', () => {
       SSH_SECRET_KV: sshKv as unknown as KVNamespace,
     };
 
-    const resPublic = await handlePublicApi(env);
-    assert.equal(resPublic.status, 200);
-    const bodyPublic = (await resPublic.json()) as { meta: unknown; live: unknown };
-    assert.equal(bodyPublic.meta, null);
-    assert.equal(bodyPublic.live, null);
+    const resConfig = await handleCfsmConfigApi(env);
+    assert.equal(resConfig.status, 200);
+    const cfg = (await resConfig.json()) as { is_public: boolean; authorization: boolean };
+    assert.equal(cfg.is_public, true);
+    assert.equal(cfg.authorization, false);
 
-    const resNodes = await handleNodesApi(env);
-    assert.equal(resNodes.status, 200);
+    const resServers = await handleCfsmServersApi(env);
+    assert.equal(resServers.status, 200);
+    const srvs = (await resServers.json()) as { servers: unknown[] };
+    assert.deepEqual(srvs.servers, []);
 
-    const resRecent = await handleRecentApi(new Request('https://edge.test/api/recent/node-1'), env);
-    assert.equal(resRecent.status, 200);
+    const resServer = await handleCfsmServerApi(new Request('https://edge.test/api/server?id=missing'), env);
+    assert.equal(resServer.status, 404);
 
-    const resLoad = await handleRecordsLoadApi(
-      new Request('https://edge.test/api/records/load?uuid=node-1&hours=24'),
+    const resHist = await handleCfsmHistoryAllApi(
+      new Request('https://edge.test/api/history/all?id=node-1&hours=24'),
       env,
     );
-    assert.equal(resLoad.status, 200);
+    assert.equal(resHist.status, 200);
 
-    const resPing = await handleRecordsPingApi(
-      new Request('https://edge.test/api/records/ping?uuid=node-1&hours=24'),
-      env,
-    );
-    assert.equal(resPing.status, 200);
+    // Edge WebSocket returns 503 so CFSM themes fall back cleanly to polling
+    assert.equal((await handleCfsmWsApi()).status, 503);
+    // Edge POST /api/theme_options returns 401 (read-only isolation)
+    assert.equal((await handleCfsmThemeOptionsApi()).status, 401);
   });
 
-  it('aligns probeHtml layout (toolbar sort/view, region count, gradient SVG, monthly bar)', () => {
-    const html = renderProbePageHtml({
-      mode: 'public',
-      siteTitle: 'Lite-Plus Probe',
-    });
-    assert.ok(html.includes('id="region-count-label"'), 'expected region-count-label in hero');
-    assert.ok(html.includes('id="gradDown"') && html.includes('id="gradUp"'), 'expected SVG area gradients');
-    assert.ok(html.includes('id="sort-select"') && html.includes('id="layout-btn"'), 'expected toolbar sort/layout');
-    assert.ok(html.includes('本月流量'), 'expected monthly traffic progress row on node card front');
-    assert.ok(!html.includes('ssh-knock-btn'), 'public probe page must never render SSH buttons');
-  });
-
-  it('serves Komari JSON-RPC 2.0 (/api/rpc2), /api/me, /api/recent/:uuid and theme ASSETS cleanly', async () => {
+  it('serves native CFSM /api/config, /api/servers, /api/server, /api/history/all and bundled LuminaPlus ASSETS', async () => {
     const publicKv = new MemoryKV();
     const sshKv = new MemoryKV();
     publicKv.store.set(
       PUBLIC_KV_KEYS.probeMeta,
       JSON.stringify({
-        site_title: 'Aperture Demo',
-        theme: 'aperture',
-        theme_settings: { appearance: 'dark' },
-        updated_at: '2026-12-22T10:00:00Z',
+        site_title: 'LuminaPlus Edge',
+        theme: 'luminaplus',
+        theme_options: { desktopNodeViewMode: 'compact' },
+        updated_at: '2026-12-23T10:00:00Z',
         nodes: [
           {
             uuid: 'n1',
             name: 'Tokyo-1',
             region: 'JP',
-            os: 'Ubuntu',
+            os: 'Debian 12',
             arch: 'amd64',
             cpu_cores: 4,
-            mem_total_bytes: 4294967296,
-            disk_total_bytes: 85899345920,
+            mem_total_bytes: 4096 * 1048576,
+            disk_total_bytes: 81920 * 1048576,
             bandwidth_text: '1Gbps',
             weight: 10,
+            has_ipv4: true,
+            has_ipv6: false,
+            billing_price: '30.00',
+            billing_cycle: 'month',
+            currency: '¥',
           },
         ],
       }),
@@ -111,18 +102,19 @@ describe('Domain 5: CF Pages robustness and probeHtml alignment', () => {
     publicKv.store.set(
       PUBLIC_KV_KEYS.probeLive,
       JSON.stringify({
-        updated_at: '2026-12-22T10:00:00Z',
+        updated_at: '2026-12-23T10:00:00Z',
         nodes: [
           {
             uuid: 'n1',
             name: 'Tokyo-1',
             region: 'JP',
-            os: 'Ubuntu',
+            os: 'Debian 12',
             arch: 'amd64',
             online: true,
-            last_seen_at: '2026-12-22T10:00:00Z',
+            last_seen_at: '2026-12-23T10:00:00Z',
             cpu_pct: 25,
             mem_pct: 50,
+            mem_used_bytes: 2048 * 1048576,
             swap_pct: 0,
             disk_pct: 20,
             load_1: 0.4,
@@ -131,10 +123,23 @@ describe('Domain 5: CF Pages robustness and probeHtml alignment', () => {
             total_up_bytes: 10000,
             total_down_bytes: 20000,
             month_used_bytes: 30000,
-            month_limit_bytes: 1000000,
+            month_limit_bytes: 1000 * 1024 * 1024 * 1024,
             latency_targets: [{ id: 't1', name: '北京电信', rtt_ms: 48.5, loss_pct: 0, bars_1h: ['ok'] }],
           },
         ],
+      }),
+    );
+    publicKv.store.set(
+      PUBLIC_KV_KEYS.probeHistory,
+      JSON.stringify({
+        updated_at: '2026-12-23T10:00:00Z',
+        aggregate: [],
+        by_node: {
+          n1: {
+            load: [{ ts: new Date().toISOString(), cpu: 25, mem: 50, load: 0.4, net_in_bps: 2048, net_out_bps: 1024 }],
+            ping: [{ ts: new Date().toISOString(), target: '北京电信', rtt_ms: 48.5, loss_pct: 0 }],
+          },
+        },
       }),
     );
 
@@ -145,88 +150,107 @@ describe('Domain 5: CF Pages robustness and probeHtml alignment', () => {
         fetch: async (input: Request | string) => {
           const u = typeof input === 'string' ? input : input.url;
           if (u.endsWith('/index.html')) {
-            return new Response('<html>KOMARI_APERTURE_EDGE</html>', { status: 200 });
+            return new Response('<html><head><title>CFSM</title></head><body>LUMINAPLUS_BUNDLED</body></html>', {
+              status: 200,
+            });
           }
           return new Response('Not Found', { status: 404 });
         },
       },
     };
 
-    const meRes = await handleMeApi();
-    assert.equal(meRes.status, 200);
-    const meJson = (await meRes.json()) as { logged_in: boolean };
-    assert.equal(meJson.logged_in, false);
+    const cfgRes = await handleCfsmConfigApi(env);
+    const cfg = (await cfgRes.json()) as Record<string, unknown>;
+    assert.equal(cfg['custom_ct_name'], '北京电信');
+    assert.deepEqual(cfg['theme_options'], { desktopNodeViewMode: 'compact' });
 
-    const rpcRes = await handleRpc2Api(
-      new Request('https://edge.test/api/rpc2', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify([
-          { jsonrpc: '2.0', id: 1, method: 'common:getNodes' },
-          { jsonrpc: '2.0', id: 2, method: 'common:getNodesLatestStatus' },
-          { jsonrpc: '2.0', id: 3, method: 'common:getPublicInfo' },
-        ]),
-      }),
+    const srvsRes = await handleCfsmServersApi(env);
+    const srvs = (await srvsRes.json()) as {
+      servers: Array<Record<string, unknown>>;
+      stats: { online: number };
+    };
+    assert.equal(srvs.servers.length, 1);
+    assert.equal(srvs.stats.online, 1);
+    assert.equal(srvs.servers[0]?.['ram_total'], 4096);
+    assert.equal(srvs.servers[0]?.['ram_used'], 2048);
+    assert.equal(srvs.servers[0]?.['ping_ct'], 48.5);
+
+    const oneRes = await handleCfsmServerApi(new Request('https://edge.test/api/server?id=n1'), env);
+    assert.equal(oneRes.status, 200);
+
+    const histRes = await handleCfsmHistoryAllApi(
+      new Request('https://edge.test/api/history/all?id=n1&hours=24'),
       env,
     );
-    assert.equal(rpcRes.status, 200);
-    const rpcBatch = (await rpcRes.json()) as Array<{ id: number; result: Record<string, unknown> }>;
-    assert.equal(rpcBatch.length, 3);
-    assert.ok(rpcBatch[0]?.result['n1'], 'expected n1 in common:getNodes');
-    assert.ok(rpcBatch[1]?.result['n1'], 'expected n1 in common:getNodesLatestStatus');
-    assert.equal(rpcBatch[2]?.result['theme'], 'aperture');
+    assert.equal(histRes.status, 200);
+    const histRows = (await histRes.json()) as Array<Record<string, unknown>>;
+    assert.equal(histRows.length, 1);
 
-    const recentRes = await handleRecentByUuidApi('n1', env);
-    assert.equal(recentRes.status, 200);
-    const recentJson = (await recentRes.json()) as { data: unknown[] };
-    assert.equal(recentJson.data.length, 1);
+    // >24h history requires auth (401 on public edge)
+    const hist401 = await handleCfsmHistoryAllApi(
+      new Request('https://edge.test/api/history/all?id=n1&hours=48'),
+      env,
+    );
+    assert.equal(hist401.status, 401);
 
     const rootRes = await handleEdgeRoute(new Request('https://edge.test/'), env);
     assert.equal(rootRes.status, 200);
-    assert.ok((await rootRes.text()).includes('KOMARI_APERTURE_EDGE'));
+    const rootHtml = await rootRes.text();
+    assert.ok(rootHtml.includes('LUMINAPLUS_BUNDLED'));
+    assert.ok(rootHtml.includes('<title>LuminaPlus Edge</title>'));
   });
 
-  it('dynamically serves and switches Komari themes from PUBLIC_KV without redeploying CF Pages', async () => {
+  it('dynamically serves and switches custom CFSM themes from PUBLIC_KV without redeploying CF Pages', async () => {
     const publicKv = new MemoryKV();
     const sshKv = new MemoryKV();
     publicKv.store.set(
       PUBLIC_KV_KEYS.probeThemeActive,
       JSON.stringify({
-        short: 'aero',
-        version: '1.4.5',
+        short: 'emerald',
         files: {
           '/index.html': 'text/html; charset=utf-8',
           '/assets/app.js': 'application/javascript; charset=utf-8',
         },
       }),
     );
-    publicKv.store.set(`${PUBLIC_KV_KEYS.probeThemeFilePrefix}aero:/index.html`, '<html>AERO_KV_THEME</html>');
-    publicKv.store.set(`${PUBLIC_KV_KEYS.probeThemeFilePrefix}aero:/assets/app.js`, 'console.log("aero");');
+    publicKv.store.set(`${PUBLIC_KV_KEYS.probeThemeFilePrefix}emerald:/index.html`, '<html>EMERALD_KV_THEME</html>');
+    publicKv.store.set(`${PUBLIC_KV_KEYS.probeThemeFilePrefix}emerald:/assets/app.js`, 'console.log("emerald");');
 
     const env: EdgeEnv = {
       PUBLIC_KV: publicKv as unknown as KVNamespace,
       SSH_SECRET_KV: sshKv as unknown as KVNamespace,
+      ASSETS: {
+        fetch: async (input: Request | string) => {
+          const u = typeof input === 'string' ? input : input.url;
+          if (u.endsWith('/index.html')) {
+            return new Response('<html>LUMINAPLUS_DEFAULT</html>', { status: 200 });
+          }
+          return new Response('Not Found', { status: 404 });
+        },
+      },
     };
 
     const htmlRes = await handleEdgeRoute(new Request('https://edge.test/'), env);
     assert.equal(htmlRes.status, 200);
-    assert.ok((await htmlRes.text()).includes('AERO_KV_THEME'));
+    assert.ok((await htmlRes.text()).includes('EMERALD_KV_THEME'));
 
-    // Login / admin routes MUST remain disabled (404) on CF Pages public probe even with active KV theme!
-    const loginRes = await handleEdgeRoute(new Request('https://edge.test/login'), env);
-    assert.equal(loginRes.status, 404);
-    const adminRes = await handleEdgeRoute(new Request('https://edge.test/admin'), env);
-    assert.equal(adminRes.status, 404);
+    // Login / admin routes MUST remain disabled (404) on CF Pages public probe
+    assert.equal((await handleEdgeRoute(new Request('https://edge.test/login'), env)).status, 404);
+    assert.equal((await handleEdgeRoute(new Request('https://edge.test/admin'), env)).status, 404);
 
     const jsRes = await handleEdgeRoute(new Request('https://edge.test/assets/app.js'), env);
     assert.equal(jsRes.status, 200);
-    assert.equal(jsRes.headers.get('Content-Type'), 'application/javascript; charset=utf-8');
-    assert.ok((await jsRes.text()).includes('aero'));
+    assert.ok((await jsRes.text()).includes('emerald'));
 
-    // Switching back to default immediately falls back to built-in probeHtml without redeploying!
-    publicKv.store.set(PUBLIC_KV_KEYS.probeThemeActive, JSON.stringify({ short: 'default' }));
+    // Flag & OS icon fallbacks return SVG
+    const flagRes = await handleEdgeRoute(new Request('https://edge.test/flags/us.svg'), env);
+    assert.equal(flagRes.status, 200);
+    assert.ok((flagRes.headers.get('Content-Type') ?? '').includes('image/svg+xml'));
+
+    // Switching back to luminaplus immediately restores bundled LuminaPlus without redeploying
+    publicKv.store.set(PUBLIC_KV_KEYS.probeThemeActive, JSON.stringify({ short: 'luminaplus' }));
     const fallbackRes = await handleEdgeRoute(new Request('https://edge.test/'), env);
     assert.equal(fallbackRes.status, 200);
-    assert.ok((await fallbackRes.text()).includes('region-count-label'));
+    assert.ok((await fallbackRes.text()).includes('LUMINAPLUS_DEFAULT'));
   });
 });

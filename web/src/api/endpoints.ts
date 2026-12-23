@@ -1819,6 +1819,46 @@ export function useDeleteBillingRecordMutation() {
   });
 }
 
+export function useRenewServerBillingMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      server_uuid: string;
+      period: 'monthly' | 'quarterly' | 'yearly';
+      discount_percent: number;
+      paid_date: string;
+      amount_micros?: number;
+      currency?: string;
+      note?: string;
+    }) =>
+      apiRequest<{
+        server_uuid: string;
+        server_name: string;
+        period: string;
+        months: number;
+        discount_percent: number;
+        old_expired_at?: string;
+        new_expired_at: string;
+        record: BillingRecordItem;
+      }>(`/api/v1/billing/servers/${encodeURIComponent(payload.server_uuid)}/renew`, {
+        method: 'POST',
+        body: {
+          period: payload.period,
+          discount_percent: payload.discount_percent,
+          paid_date: payload.paid_date,
+          ...(payload.amount_micros !== undefined ? { amount_micros: payload.amount_micros } : {}),
+          ...(payload.currency ? { currency: payload.currency } : {}),
+          note: payload.note ?? '',
+        },
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['billing'] });
+      void qc.invalidateQueries({ queryKey: ['servers'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
+}
+
 // ============================================================================
 // Firewall & SSH Open Rules
 // ============================================================================

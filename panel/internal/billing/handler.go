@@ -37,6 +37,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("GET /api/v1/billing/overview", readScoped(s.handleGetOverview))
 	mux.Handle("GET /api/v1/billing/renewal-plan", readScoped(s.handleGetRenewalPlan))
 	mux.Handle("PUT /api/v1/billing/renewal-plan/selections", sessionOnly(s.handlePutRenewalSelections(deps.Audit)))
+	mux.Handle("POST /api/v1/billing/servers/{uuid}/renew", sessionOnly(s.handleManualRenewServer(deps.Audit)))
 
 	mux.Handle("POST /api/v1/billing/auto-renew/run", sessionOnly(s.handleRunAutoRenewal(deps.Audit)))
 	mux.Handle("POST /api/v1/billing/expiry-reminder/run", sessionOnly(s.handleRunExpiryReminder(deps.Audit)))
@@ -237,6 +238,44 @@ func (s *Service) handlePutRenewalSelections(auditSvc *audit.Service) http.Handl
 			return
 		}
 		apierr.WriteJSON(w, http.StatusOK, plan)
+	}
+}
+
+func (s *Service) handleManualRenewServer(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, _ := auth.PrincipalFromContext(r.Context())
+		uuid := r.PathValue("uuid")
+		var req ManualRenewRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+			return
+		}
+		res, err := s.ManualRenewServer(r.Context(), uuid, req)
+		if err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		if auditSvc != nil && p != nil {
+			_ = auditSvc.RecordMap(r.Context(), audit.Entry{
+				ActorType:    p.ActorType,
+				ActorID:      p.AdminID,
+				TokenID:      p.TokenID,
+				ClientName:   p.ClientName,
+				Action:       "billing.server.renew",
+				ResourceType: "server",
+				ResourceID:   res.ServerUUID,
+				IP:           auth.ClientIP(r),
+				Status:       audit.StatusOK,
+			}, map[string]any{
+				"period":           res.Period,
+				"months":           res.Months,
+				"discount_percent": res.DiscountPercent,
+				"amount_micros":    res.Record.AmountMicros,
+				"currency":         res.Record.Currency,
+				"new_expired_at":   res.NewExpiredAt,
+			})
+		}
+		apierr.WriteJSON(w, http.StatusOK, res)
 	}
 }
 

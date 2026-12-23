@@ -728,3 +728,227 @@ func (s *Service) GetOverview(ctx context.Context, year, month int, displayCurre
 		ServerUnitPrices:          unitPrices,
 	}, nil
 }
+
+// ManualRenewRequest renews a specific server for monthly/quarterly/yearly period with optional discount.
+type ManualRenewRequest struct {
+	Period          string   `json:"period"`                     // monthly | quarterly | yearly
+	DiscountPercent *float64 `json:"discount_percent,omitempty"` // 0..100; defaults: monthly=0, quarterly=10, yearly=20
+	PaidDate        string   `json:"paid_date,omitempty"`        // YYYY-MM-DD (Beijing date; default today)
+	AmountMicros    *int64   `json:"amount_micros,omitempty"`    // optional override; otherwise computed from server price * period * (1 - discount/100)
+	Currency        string   `json:"currency,omitempty"`         // defaults to server billing_currency
+	Note            string   `json:"note,omitempty"`
+}
+
+// ManualRenewResult reports the updated expiry and newly created renewal billing record.
+type ManualRenewResult struct {
+	ServerUUID      string        `json:"server_uuid"`
+	ServerName      string        `json:"server_name"`
+	Period          string        `json:"period"`
+	Months          int           `json:"months"`
+	DiscountPercent float64       `json:"discount_percent"`
+	OldExpiredAt    string        `json:"old_expired_at,omitempty"`
+	NewExpiredAt    string        `json:"new_expired_at"`
+	Record          BillingRecord `json:"record"`
+}
+
+// ManualRenewServer atomically advances a server's billing_expired_at and inserts a cash-basis renewal record.
+func (s *Service) ManualRenewServer(ctx context.Context, serverUUID string, req ManualRenewRequest) (*ManualRenewResult, error) {
+	uuid := strings.TrimSpace(serverUUID)
+	if uuid == "" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "server_uuid is required").WithField("server_uuid")
+	}
+
+	period := strings.ToLower(strings.TrimSpace(req.Period))
+	if period == "" {
+		period = "monthly"
+	}
+	var months int
+	var defaultDiscount float64
+	var periodLabel string
+	switch period {
+	case "monthly":
+		months = 1
+		defaultDiscount = 0
+		periodLabel = "月付"
+	case "quarterly":
+		months = 3
+		defaultDiscount = 10
+		periodLabel = "季付"
+	case "yearly":
+		months = 12
+		defaultDiscount = 20
+		periodLabel = "年付"
+	default:
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid renewal period").
+			WithField("period").WithAllowedValues("monthly", "quarterly", "yearly")
+	}
+
+	discount := defaultDiscount
+	if req.DiscountPercent != nil {
+		discount = *req.DiscountPercent
+	}
+	if discount < 0 || discount > 100 {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "discount_percent must be between 0 and 100").
+			WithField("discount_percent")
+	}
+
+	nowUTC := s.now().UTC()
+	nowCST := nowUTC.In(BeijingTZ)
+	paidDate := strings.TrimSpace(req.PaidDate)
+	if paidDate == "" {
+		paidDate = nowCST.Format("2006-01-02")
+	}
+	if _, err := time.Parse("2006-01-02", paidDate); err != nil {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "paid_date must be YYYY-MM-DD").WithField("paid_date")
+	}
+
+	var (
+		srvName    string
+		srvPrice   int64
+		srvCur     string
+		srvCycle   int
+		srvExpRaw  sql.NullString
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT name, billing_price_micros, billing_currency, billing_cycle_days, billing_expired_at
+		FROM servers WHERE uuid = ?
+	`, uuid).Scan(&srvName, &srvPrice, &srvCur, &srvCycle, &srvExpRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, apierr.NotFound(apierr.CodeNotFound, "server not found").WithField("server_uuid")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load server for renewal: %w", err)
+	}
+
+	currency := NormalizeCurrency(req.Currency)
+	if strings.TrimSpace(req.Currency) == "" {
+		currency = NormalizeCurrency(srvCur)
+	}
+
+	var amountMicros int64
+	if req.AmountMicros != nil {
+		amountMicros = *req.AmountMicros
+		if amountMicros < 0 {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "amount_micros must be >= 0").WithField("amount_micros")
+		}
+	} else {
+		var baseMicros int64
+		if srvPrice > 0 {
+			if cycleMonths := renewalCycleBucketMonths(srvCycle); cycleMonths > 0 {
+				baseMicros = RoundRatHalfUp(big.NewRat(srvPrice*int64(months), int64(cycleMonths)))
+			} else if srvCycle > 0 {
+				baseMicros = RoundRatHalfUp(big.NewRat(srvPrice*int64(months*30), int64(srvCycle)))
+			} else {
+				baseMicros = srvPrice * int64(months)
+			}
+		}
+		if baseMicros > 0 {
+			factor := (100.0 - discount) / 100.0
+			amountMicros = int64(float64(baseMicros)*factor + 0.5)
+		}
+	}
+
+	// Calculate new expiry date using month-end clamping.
+	// If existing expiry is set and not overdue by more than 30 days, extend from existing expiry;
+	// otherwise anchor from today (preserving end-of-day CST).
+	var oldExpStr string
+	anchorCST := time.Date(nowCST.Year(), nowCST.Month(), nowCST.Day(), 23, 59, 59, 0, BeijingTZ)
+	if srvExpRaw.Valid && strings.TrimSpace(srvExpRaw.String) != "" {
+		oldExpStr = strings.TrimSpace(srvExpRaw.String)
+		if expUTC, perr := db.ParseUTC(oldExpStr); perr == nil {
+			if nowUTC.Sub(expUTC) <= 30*24*time.Hour {
+				anchorCST = expUTC.In(BeijingTZ)
+			}
+		}
+	}
+	// AdvanceBillingDate with cycleDays=30 uses 1-month bucket and exact month-end clamping.
+	newExpCST := AdvanceBillingDate(anchorCST, 30, months)
+	if !newExpCST.After(nowCST) {
+		anchorCST = time.Date(nowCST.Year(), nowCST.Month(), nowCST.Day(), anchorCST.Hour(), anchorCST.Minute(), anchorCST.Second(), 0, BeijingTZ)
+		newExpCST = AdvanceBillingDate(anchorCST, 30, months)
+	}
+	newExpStr := db.FormatUTC(newExpCST.UTC())
+
+	fxSnap, err := s.GetLatestFX(ctx)
+	if err != nil {
+		return nil, err
+	}
+	fxRateUSD := "1"
+	if currency != "USD" {
+		if r, ok := fxSnap.Rates[currency]; ok && r != "" {
+			fxRateUSD = r
+		}
+	}
+
+	note := strings.TrimSpace(req.Note)
+	autoTag := fmt.Sprintf("%s续费 (%d个月)", periodLabel, months)
+	if discount > 0 {
+		discStr := strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", discount), "0"), ".")
+		autoTag = fmt.Sprintf("%s续费 (%d个月 · 优惠%s%%)", periodLabel, months, discStr)
+	}
+	if note == "" {
+		note = autoTag
+	} else {
+		note = autoTag + " · " + note
+	}
+
+	recID, err := crypto.NewUUIDv4()
+	if err != nil {
+		return nil, err
+	}
+	nowStr := db.FormatUTC(nowUTC)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin renew tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE servers
+		SET billing_expired_at = ?, updated_at = ?
+		WHERE uuid = ?
+	`, newExpStr, nowStr, uuid); err != nil {
+		return nil, fmt.Errorf("update server billing_expired_at: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO billing_records (
+			id, server_uuid, server_name, paid_date, type,
+			amount_micros, currency, fx_rate_usd, note, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, recID, uuid, srvName, paidDate, RecordTypeRenewal,
+		amountMicros, currency, fxRateUSD, note, nowStr, nowStr); err != nil {
+		return nil, fmt.Errorf("insert renewal billing_record: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit renew tx: %w", err)
+	}
+
+	srvUUIDCopy := uuid
+	return &ManualRenewResult{
+		ServerUUID:      uuid,
+		ServerName:      srvName,
+		Period:          period,
+		Months:          months,
+		DiscountPercent: discount,
+		OldExpiredAt:    oldExpStr,
+		NewExpiredAt:    newExpStr,
+		Record: BillingRecord{
+			ID:                  recID,
+			ServerUUID:          &srvUUIDCopy,
+			ServerName:          srvName,
+			PaidDate:            paidDate,
+			Type:                RecordTypeRenewal,
+			AmountMicros:        amountMicros,
+			Currency:            currency,
+			FXRateUSD:           fxRateUSD,
+			DisplayCurrency:     currency,
+			DisplayAmountMicros: amountMicros,
+			Note:                note,
+			CreatedAt:           nowStr,
+			UpdatedAt:           nowStr,
+		},
+	}, nil
+}

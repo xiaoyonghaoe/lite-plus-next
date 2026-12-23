@@ -247,9 +247,9 @@ export function CfsmThemeManager() {
             value={subTab}
             onValueChange={(v) => setSubTab(v as 'installed' | 'market' | 'custom')}
             tabs={[
-              { value: 'installed', label: `已安装主题 (${installedThemes.length})` },
-              { value: 'market', label: `CFSM 主题商店 (${marketQuery.data?.themes.length ?? 0})` },
-              { value: 'custom', label: 'GitHub 链接 / ZIP 安装' },
+              { key: 'installed', label: `已安装主题 (${installedThemes.length})` },
+              { key: 'market', label: `CFSM 主题商店 (${marketQuery.data?.themes.length ?? 0})` },
+              { key: 'custom', label: 'GitHub 链接 / ZIP 安装' },
             ]}
           />
           {subTab === 'market' && (

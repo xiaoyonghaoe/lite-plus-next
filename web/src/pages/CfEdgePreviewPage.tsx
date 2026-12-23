@@ -58,8 +58,8 @@ export function CfEdgePreviewPage() {
           active={pageTab}
           onChange={(v) => setPageTab(v as 'themes' | 'ssh')}
           tabs={[
-            { id: 'themes', label: 'CFSM 探针与主题库' },
-            { id: 'ssh', label: '边缘 SSH 应急通道' },
+            { key: 'themes', label: 'CFSM 探针与主题库' },
+            { key: 'ssh', label: '边缘 SSH 应急通道' },
           ]}
         />
         <div className="flex items-center gap-2 text-xs text-muted-foreground">

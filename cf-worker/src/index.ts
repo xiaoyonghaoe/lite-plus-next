@@ -108,16 +108,17 @@ export async function handleWorkerFetch(
   ) {
     if (env.ASSETS) {
       try {
-        const assetRes = await env.ASSETS.fetch(request);
-        if (assetRes.status === 304) {
-          return assetRes;
-        }
+        // Fetch clean canonical asset path (strips query cache-busters & conditional headers)
+        // so real bundled SVG flags/icons always return 200 OK instead of falling through on 304.
+        const canonicalAssetReq = new Request(new URL(path, url.origin).toString(), {
+          method: 'GET',
+        });
+        const assetRes = await env.ASSETS.fetch(canonicalAssetReq);
         if (assetRes.ok) {
           const headers = new Headers(assetRes.headers);
           headers.set('Cache-Control', 'public, max-age=604800');
           return new Response(assetRes.body, {
-            status: assetRes.status,
-            statusText: assetRes.statusText,
+            status: 200,
             headers,
           });
         }
@@ -134,7 +135,7 @@ export async function handleWorkerFetch(
           status: 200,
           headers: {
             'Content-Type': 'image/svg+xml; charset=utf-8',
-            'Cache-Control': 'public, max-age=86400',
+            'Cache-Control': 'no-store',
           },
         },
       );
@@ -146,7 +147,7 @@ export async function handleWorkerFetch(
           status: 200,
           headers: {
             'Content-Type': 'image/svg+xml; charset=utf-8',
-            'Cache-Control': 'public, max-age=86400',
+            'Cache-Control': 'no-store',
           },
         },
       );

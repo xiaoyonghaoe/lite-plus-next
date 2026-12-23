@@ -1173,7 +1173,7 @@ func (s *Service) handleCFSMThemeOptions(w http.ResponseWriter, r *http.Request)
 		apierr.WriteJSON(w, http.StatusUnauthorized, map[string]any{"error": "Unauthorized", "code": 401})
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
 		apierr.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "invalidThemeOptionsFormat", "code": 400})
 		return

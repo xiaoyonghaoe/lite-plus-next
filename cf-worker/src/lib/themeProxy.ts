@@ -156,8 +156,10 @@ export function patchEdgeCFSMHtml(
       out = `${headAdditions.join('\n')}\n${out}`;
     }
   }
-  // On read-only CF Worker edge probe, cleanly neutralize /admin and /login links.
-  const guardSnippet = `<script>(function(){document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!el)return;var href=(el.getAttribute('href')||'').trim();if(href==='/login'||href==='/admin'||href.indexOf('/admin/')===0||href.indexOf('/admin#')===0){e.preventDefault();e.stopPropagation();}},true);})();</script>`;
+  // On read-only CF Worker edge probe:
+  // 1) cleanly neutralize /admin and /login links;
+  // 2) append ?v=2 to /flags/*.svg images to automatically bust any stale browser-cached fallback SVGs.
+  const guardSnippet = `<script>(function(){document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!el)return;var href=(el.getAttribute('href')||'').trim();if(href==='/login'||href==='/admin'||href.indexOf('/admin/')===0||href.indexOf('/admin#')===0){e.preventDefault();e.stopPropagation();}},true);function bump(root){if(!root||!root.querySelectorAll)return;var imgs=root.querySelectorAll('img[src^="/flags/"]');for(var i=0;i<imgs.length;i++){var s=imgs[i].getAttribute('src')||'';if(s.indexOf('?')===-1)imgs[i].setAttribute('src',s+'?v=2');}}bump(document);new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var nodes=ms[i].addedNodes;for(var j=0;j<nodes.length;j++){var n=nodes[j];if(n&&n.nodeType===1){if(n.tagName==='IMG'){var s=n.getAttribute('src')||'';if(s.indexOf('/flags/')===0&&s.indexOf('?')===-1)n.setAttribute('src',s+'?v=2');}else bump(n);}}}}).observe(document.documentElement,{childList:true,subtree:true});})();</script>`;
   const bodyClose = out.toLowerCase().lastIndexOf('</body>');
   return bodyClose >= 0
     ? `${out.slice(0, bodyClose)}${guardSnippet}${out.slice(bodyClose)}`

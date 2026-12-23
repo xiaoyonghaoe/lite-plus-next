@@ -325,24 +325,29 @@ describe('Domain 5: Cloudflare Worker CFSM Protocol & Online Theme Proxy', () =>
       assert.ok((jsRes.headers.get('Cache-Control') ?? '').includes('immutable'));
       assert.ok((await jsRes.text()).includes('emerald-worker'));
 
-      // Flag & OS icon 304 Not Modified revalidation must pass through (never fall back to text badge)
-      const envWith304Flag: EdgeEnv = {
+      // Flag & OS icon canonical asset fetch strips ?v=2 cache-buster and serves real bundled SVG
+      const envWithCanonicalFlag: EdgeEnv = {
         ...env,
         ASSETS: {
           fetch: async (input: Request | string) => {
             const u = typeof input === 'string' ? input : input.url;
-            if (u.endsWith('/flags/us.svg')) {
-              return new Response(null, { status: 304, headers: { ETag: '"abc"' } });
+            if (u === 'https://edge.test/flags/us.svg') {
+              return new Response('<svg id="flag-icons-us"></svg>', {
+                status: 200,
+                headers: { 'Content-Type': 'image/svg+xml' },
+              });
             }
             return new Response('Not Found', { status: 404 });
           },
         },
       };
-      const flag304 = await handleWorkerFetch(
-        new Request('https://edge.test/flags/us.svg', { headers: { 'If-None-Match': '"abc"' } }),
-        envWith304Flag,
+      const flagReal = await handleWorkerFetch(
+        new Request('https://edge.test/flags/us.svg?v=2', { headers: { 'If-None-Match': '"stale"' } }),
+        envWithCanonicalFlag,
       );
-      assert.equal(flag304.status, 304);
+      assert.equal(flagReal.status, 200);
+      assert.ok((await flagReal.text()).includes('flag-icons-us'));
+      assert.equal(flagReal.headers.get('Cache-Control'), 'public, max-age=604800');
 
       // Custom background photo CSS injection via theme_options.custom_bg
       publicKv.store.set(

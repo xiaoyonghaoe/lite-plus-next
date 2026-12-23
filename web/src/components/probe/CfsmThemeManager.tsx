@@ -4,6 +4,7 @@ import {
   Calendar,
   ExternalLink,
   Eye,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -11,8 +12,10 @@ import {
   Settings2,
   Star,
   Store,
+  Upload,
+  X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchProbeThemeCommits,
   useActivateProbeThemeMutation,
@@ -31,12 +34,69 @@ import { Pill } from '@/components/ui/Pill';
 import { AppSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/Switch';
 
+async function compressImageToDataUrl(file: File, maxWidth: number): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('请选择图片文件（JPG / PNG / WebP）');
+  }
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取本地图片失败'));
+    reader.readAsDataURL(file);
+  });
+
+  // Load into Image & resize via Canvas to keep KV payload compact (~100-300 KB)
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('无法解析该图片文件'));
+    el.src = dataUrl;
+  });
+
+  const scale = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+  ctx.drawImage(img, 0, 0, w, h);
+
+  // Prefer WebP for smaller size, fall back to JPEG
+  let out = canvas.toDataURL('image/webp', 0.82);
+  if (!out.startsWith('data:image/webp')) {
+    out = canvas.toDataURL('image/jpeg', 0.82);
+  }
+  if (out.length > 900_000) {
+    out = canvas.toDataURL('image/jpeg', 0.68);
+  }
+  if (out.length > 1_200_000) {
+    throw new Error('压缩后图片仍超过 1MB，请换一张分辨率较小的图片或改用外链 URL');
+  }
+  return out;
+}
+
+function isPreviewableBg(val: string): boolean {
+  const s = val.trim();
+  return (
+    s.startsWith('https://') ||
+    s.startsWith('http://') ||
+    s.startsWith('/') ||
+    s.startsWith('data:image/')
+  );
+}
+
 export function CfsmThemeManager() {
   const themesQuery = useProbeThemes();
   const marketQuery = useProbeThemeMarket(true);
   const setMarketSourceMutation = useSetProbeThemeMarketSourceMutation();
   const activateMutation = useActivateProbeThemeMutation();
   const saveSettingsMutation = useSaveProbeThemeSettingsMutation();
+
+  const desktopBgFileRef = useRef<HTMLInputElement | null>(null);
+  const mobileBgFileRef = useRef<HTMLInputElement | null>(null);
 
   const [customUrl, setCustomUrl] = useState('');
   const [search, setSearch] = useState('');
@@ -52,6 +112,7 @@ export function CfsmThemeManager() {
   const [optionsModalOpen, setOptionsModalOpen] = useState(false);
   const [customBgInput, setCustomBgInput] = useState('');
   const [customBgMobileInput, setCustomBgMobileInput] = useState('');
+  const [compressingBg, setCompressingBg] = useState<'desktop' | 'mobile' | null>(null);
   const [optionsJsonText, setOptionsJsonText] = useState('{}');
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [marketUrlInput, setMarketUrlInput] = useState('');
@@ -65,6 +126,22 @@ export function CfsmThemeManager() {
   const builtinUrl =
     themesQuery.data?.builtin_url ||
     'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/6c9c78e314b887a9b9a1907017594c9c1f601a2c';
+
+  const savedCustomBg =
+    typeof themesQuery.data?.theme_options?.custom_bg === 'string'
+      ? themesQuery.data.theme_options.custom_bg
+      : '';
+  const savedCustomBgMobile =
+    typeof themesQuery.data?.theme_options?.custom_bg_mobile === 'string'
+      ? themesQuery.data.theme_options.custom_bg_mobile
+      : '';
+
+  // Auto-echo active online theme_url into the custom URL input on load / theme switch
+  useEffect(() => {
+    if (themesQuery.data) {
+      setCustomUrl(themesQuery.data.active_theme_url || '');
+    }
+  }, [themesQuery.data]);
 
   const marketThemes = useMemo(() => marketQuery.data?.themes ?? [], [marketQuery.data]);
 
@@ -182,8 +259,25 @@ export function CfsmThemeManager() {
     const opts = { ...(themesQuery.data?.theme_options ?? {}) };
     setCustomBgInput(typeof opts.custom_bg === 'string' ? opts.custom_bg : '');
     setCustomBgMobileInput(typeof opts.custom_bg_mobile === 'string' ? opts.custom_bg_mobile : '');
+    // Keep JSON editor clean by omitting huge base64 custom_bg fields (managed by dedicated controls above)
+    delete opts.custom_bg;
+    delete opts.custom_bg_mobile;
     setOptionsJsonText(JSON.stringify(opts, null, 2));
     setOptionsModalOpen(true);
+  };
+
+  const handlePickBgFile = async (target: 'desktop' | 'mobile', file: File) => {
+    setError(null);
+    setCompressingBg(target);
+    try {
+      const dataUrl = await compressImageToDataUrl(file, target === 'desktop' ? 1920 : 1080);
+      if (target === 'desktop') setCustomBgInput(dataUrl);
+      else setCustomBgMobileInput(dataUrl);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setCompressingBg(null);
+    }
   };
 
   const handleSaveThemeOptions = async () => {
@@ -222,9 +316,34 @@ export function CfsmThemeManager() {
     }
   };
 
+  const activeBgPreview = savedCustomBg || savedCustomBgMobile;
+
   return (
     <div className="space-y-4">
       <FeedbackBanner error={error} success={feedback} />
+
+      <input
+        ref={desktopBgFileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handlePickBgFile('desktop', f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={mobileBgFileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handlePickBgFile('mobile', f);
+          e.target.value = '';
+        }}
+      />
 
       {/* 1. Security Warning Banner */}
       <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.06] px-4 py-3 flex items-start gap-3">
@@ -239,18 +358,35 @@ export function CfsmThemeManager() {
         </div>
       </div>
 
-      {/* 2. Current Active Theme Card */}
+      {/* 2. Current Active Theme & Wallpaper Echo Card */}
       <Card className="p-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-muted-foreground">当前主题</span>
-              <Pill variant="success">
-                {isBuiltin ? '内置 LuminaPlus' : activeTheme}
-              </Pill>
-            </div>
-            <div className="text-xs sm:text-[13px] font-mono text-foreground break-all">
-              {isBuiltin ? `内置主题（${builtinUrl}）` : activeThemeUrl}
+          <div className="flex items-center gap-3 min-w-0">
+            {activeBgPreview && isPreviewableBg(activeBgPreview) && (
+              <button
+                type="button"
+                title="点击编辑背景图"
+                onClick={openOptionsModal}
+                className="relative h-12 w-20 rounded-lg border overflow-hidden shrink-0 bg-muted/40 hover:opacity-90 transition-opacity"
+              >
+                <img
+                  src={activeBgPreview}
+                  alt="当前背景图预览"
+                  className="h-full w-full object-cover"
+                />
+              </button>
+            )}
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-muted-foreground">当前主题</span>
+                <Pill variant="success">
+                  {isBuiltin ? '内置 LuminaPlus' : activeTheme}
+                </Pill>
+                {activeBgPreview && <Pill variant="primary">已配置照片背景</Pill>}
+              </div>
+              <div className="text-xs sm:text-[13px] font-mono text-foreground break-all">
+                {isBuiltin ? `内置主题（${builtinUrl}）` : activeThemeUrl}
+              </div>
             </div>
           </div>
 
@@ -293,7 +429,7 @@ export function CfsmThemeManager() {
           <Input
             value={customUrl}
             onChange={(e) => setCustomUrl(e.target.value)}
-            placeholder={activeThemeUrl || builtinUrl}
+            placeholder={builtinUrl}
             className="flex-1 h-9 text-xs font-mono"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && customUrl.trim()) {
@@ -583,7 +719,7 @@ export function CfsmThemeManager() {
         </div>
       )}
 
-      {/* Modal: Background & theme_options */}
+      {/* Modal: Background Photo Upload / Preview & theme_options */}
       <Modal
         open={optionsModalOpen}
         onClose={() => setOptionsModalOpen(false)}
@@ -595,7 +731,7 @@ export function CfsmThemeManager() {
             </Button>
             <Button
               size="sm"
-              disabled={saveSettingsMutation.isPending}
+              disabled={saveSettingsMutation.isPending || compressingBg !== null}
               onClick={() => void handleSaveThemeOptions()}
             >
               {saveSettingsMutation.isPending ? '保存中...' : '保存并同步 KV'}
@@ -603,31 +739,131 @@ export function CfsmThemeManager() {
           </>
         }
       >
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <Label className="text-xs">桌面端背景图片 URL（custom_bg）</Label>
+        <div className="space-y-4">
+          {/* Desktop Wallpaper */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs flex items-center gap-1.5">
+                <ImageIcon className="h-3.5 w-3.5 text-primary" />
+                <span>桌面端背景图片（custom_bg）</span>
+              </Label>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={compressingBg === 'desktop'}
+                  onClick={() => desktopBgFileRef.current?.click()}
+                >
+                  {compressingBg === 'desktop' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Upload className="h-3 w-3" />
+                  )}
+                  <span>{compressingBg === 'desktop' ? '压缩中...' : '上传本地照片'}</span>
+                </Button>
+                {customBgInput && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-muted-foreground"
+                    onClick={() => setCustomBgInput('')}
+                  >
+                    <X className="h-3 w-3" />
+                    <span>清除</span>
+                  </Button>
+                )}
+              </div>
+            </div>
             <Input
-              value={customBgInput}
+              value={
+                customBgInput.startsWith('data:image/')
+                  ? `[已上传本地照片 · ${Math.round(customBgInput.length / 1024)} KB]`
+                  : customBgInput
+              }
+              readOnly={customBgInput.startsWith('data:image/')}
               onChange={(e) => setCustomBgInput(e.target.value)}
-              placeholder="https://example.com/wallpaper.jpg（留空不使用照片背景）"
+              placeholder="粘贴图片 URL（https://...），或点击右上角「上传本地照片」"
               className="font-mono text-xs"
             />
+            {isPreviewableBg(customBgInput) && (
+              <div className="relative aspect-[16/7] w-full rounded-lg border overflow-hidden bg-muted/40">
+                <img
+                  src={customBgInput}
+                  alt="桌面端背景图预览"
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs">移动端背景图片 URL（custom_bg_mobile，选填）</Label>
+
+          {/* Mobile Wallpaper */}
+          <div className="space-y-2 pt-2 border-t">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs">移动端背景图片（custom_bg_mobile，选填）</Label>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={compressingBg === 'mobile'}
+                  onClick={() => mobileBgFileRef.current?.click()}
+                >
+                  {compressingBg === 'mobile' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Upload className="h-3 w-3" />
+                  )}
+                  <span>{compressingBg === 'mobile' ? '压缩中...' : '上传本地照片'}</span>
+                </Button>
+                {customBgMobileInput && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-muted-foreground"
+                    onClick={() => setCustomBgMobileInput('')}
+                  >
+                    <X className="h-3 w-3" />
+                    <span>清除</span>
+                  </Button>
+                )}
+              </div>
+            </div>
             <Input
-              value={customBgMobileInput}
+              value={
+                customBgMobileInput.startsWith('data:image/')
+                  ? `[已上传本地照片 · ${Math.round(customBgMobileInput.length / 1024)} KB]`
+                  : customBgMobileInput
+              }
+              readOnly={customBgMobileInput.startsWith('data:image/')}
               onChange={(e) => setCustomBgMobileInput(e.target.value)}
               placeholder="留空则自动复用桌面端背景图片"
               className="font-mono text-xs"
             />
+            {isPreviewableBg(customBgMobileInput) && (
+              <div className="relative h-24 w-40 rounded-lg border overflow-hidden bg-muted/40">
+                <img
+                  src={customBgMobileInput}
+                  alt="移动端背景图预览"
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
           </div>
-          <div className="space-y-1.5 pt-1 border-t">
-            <Label className="text-xs">高级 theme_options JSON（如 accent / cardStyle / announcement / footer）</Label>
+
+          {/* Advanced theme_options JSON */}
+          <div className="space-y-1.5 pt-2 border-t">
+            <Label className="text-xs">
+              高级 theme_options JSON（如 accent / cardStyle / announcement / footer）
+            </Label>
             <Textarea
               value={optionsJsonText}
               onChange={(e) => setOptionsJsonText(e.target.value)}
-              rows={7}
+              rows={5}
               className="font-mono text-xs"
             />
           </div>

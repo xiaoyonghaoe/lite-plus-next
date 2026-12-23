@@ -11,6 +11,7 @@ import { TooltipProvider } from './components/ui/overlays';
 import { AppShell } from './layouts/AppShell';
 import { InstallPage } from './pages/InstallPage';
 import { LoginPage } from './pages/LoginPage';
+import { PublicProbePage } from './pages/PublicProbePage';
 
 // Route-level code splitting for all 15 management SPA views
 const DashboardPage = lazy(() =>
@@ -94,8 +95,11 @@ function RootGate() {
   if (!me) {
     return (
       <Routes>
+        <Route path="/" element={<PublicProbePage />} />
         <Route path="/login" element={<LoginPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="/admin" element={<Navigate to="/login" replace />} />
+        <Route path="/admin/*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     );
   }

@@ -224,14 +224,8 @@ func (s *Service) CreateDecoySite(ctx context.Context, in DecoySiteInput) (*Deco
 			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "referenced cert_id not found").WithField("cert_id")
 		}
 	} else if !in.ClearCert && !in.DisableCFAuto && wantAutoCert {
-		if in.Async {
-			if existingCertID := s.findDirectNodeCertForDecoy(ctx, in.NodeUUID, domain); existingCertID != "" {
-				certID = existingCertID
-			}
-		} else {
-			if existingCertID := s.findOrBindExistingCertForDecoy(ctx, in.NodeUUID, domain); existingCertID != "" {
-				certID = existingCertID
-			}
+		if existingCertID := s.findDirectNodeCertForDecoy(ctx, in.NodeUUID, domain); existingCertID != "" {
+			certID = existingCertID
 		}
 	}
 
@@ -360,14 +354,8 @@ func (s *Service) UpdateDecoySite(ctx context.Context, id string, in DecoySiteIn
 	}
 	wantAutoCert := in.AutoCert == nil || *in.AutoCert
 	if certID == "" && !in.ClearCert && !in.DisableCFAuto && wantAutoCert {
-		if in.Async {
-			if existingCertID := s.findDirectNodeCertForDecoy(ctx, existing.NodeUUID, domain); existingCertID != "" {
-				certID = existingCertID
-			}
-		} else {
-			if existingCertID := s.findOrBindExistingCertForDecoy(ctx, existing.NodeUUID, domain); existingCertID != "" {
-				certID = existingCertID
-			}
+		if existingCertID := s.findDirectNodeCertForDecoy(ctx, existing.NodeUUID, domain); existingCertID != "" {
+			certID = existingCertID
 		}
 	}
 	customPath := existing.CustomBundlePath
@@ -428,7 +416,7 @@ func (s *Service) findDirectNodeCertForDecoy(ctx context.Context, nodeUUID, doma
 		SELECT id FROM certs
 		WHERE node_uuid = ? AND status = 'issued'
 		  AND (LOWER(COALESCE(share_domain, '')) = LOWER(?) OR LOWER(domain) = LOWER(?))
-		ORDER BY updated_at DESC LIMIT 1
+		ORDER BY CASE WHEN mode = 'acme' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1
 	`, nodeUUID, domain, domain).Scan(&directID); err == nil && directID != "" {
 		return directID
 	}
@@ -499,106 +487,72 @@ func (s *Service) provisionDecoyAsync(decoyID, nodeUUID, domain, ipv4, ipv6, cfC
 }
 
 func (s *Service) autoIssueAndBindDecoyCert(ctx context.Context, nodeUUID, domain, cfCredID string) string {
-	// Fast path: check again in case an issued node or root wildcard cert already exists.
-	if existingID := s.findOrBindExistingCertForDecoy(ctx, nodeUUID, domain); existingID != "" {
+	// Fast path: reuse an already-issued direct certificate on this node for domain.
+	if existingID := s.findDirectNodeCertForDecoy(ctx, nodeUUID, domain); existingID != "" {
 		return existingID
 	}
 	if cfCredID == "" || s.cfSvc == nil {
 		return ""
 	}
 
-	cred, err := s.cfSvc.GetCredential(ctx, cfCredID)
-	if err != nil || cred == nil || strings.TrimSpace(cred.RootDomain) == "" {
-		return ""
-	}
-	rootDomain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cred.RootDomain)), "*.")
+	// Default path: issue a node-local ACME certificate (private key generated & kept exclusively on Agent).
+	var acmeCertID, status string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, status FROM certs
+		WHERE mode = 'acme' AND node_uuid = ? AND LOWER(domain) = LOWER(?)
+		ORDER BY updated_at DESC LIMIT 1
+	`, nodeUUID, domain).Scan(&acmeCertID, &status)
 
-	// Primary path: single-level subdomain covered by root wildcard (*.rootDomain).
-	if _, verr := ValidateSingleLevelShareDomain(rootDomain, domain); verr == nil {
-		var rootCertID, status string
-		err := s.db.QueryRowContext(ctx, `
-			SELECT id, status FROM certs
-			WHERE mode = 'root' AND (root_cert_id IS NULL OR root_cert_id = '') AND LOWER(domain) = LOWER(?)
-			ORDER BY updated_at DESC LIMIT 1
-		`, rootDomain).Scan(&rootCertID, &status)
-
-		switch {
-		case err == nil && status == "issued":
-			// Ready to bind immediately below.
-		case err == nil && status == "pending":
-			// Another goroutine is already issuing this wildcard cert; wait up to 150s for it.
-			deadline := time.Now().Add(150 * time.Second)
-			for time.Now().Before(deadline) {
-				select {
-				case <-ctx.Done():
-					return ""
-				case <-time.After(2 * time.Second):
-				}
-				var st string
-				if qerr := s.db.QueryRowContext(ctx, `SELECT status FROM certs WHERE id = ?`, rootCertID).Scan(&st); qerr != nil {
-					return ""
-				}
-				if st == "issued" {
-					status = "issued"
-					break
-				}
-				if st == "failed" {
-					return ""
-				}
+	switch {
+	case err == nil && status == "issued":
+		return acmeCertID
+	case err == nil && status == "pending":
+		// Another goroutine is already issuing this node ACME cert; wait up to 150s for it.
+		deadline := time.Now().Add(150 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return ""
+			case <-time.After(2 * time.Second):
 			}
-		default:
-			// Create new root cert (or reuse failed row) and run ACME DNS-01 issuance.
-			if rootCertID == "" {
-				newID, gerr := crypto.NewUUIDv4()
-				if gerr != nil {
-					return ""
-				}
-				nowStr := db.FormatUTC(s.now())
-				if _, ierr := s.db.ExecContext(ctx, `
-					INSERT INTO certs(id, mode, domain, cf_credential_id, status, auto_renew, created_at, updated_at)
-					VALUES(?, 'root', ?, ?, 'pending', 1, ?, ?)
-				`, newID, rootDomain, cfCredID, nowStr, nowStr); ierr != nil {
-					return ""
-				}
-				rootCertID = newID
-			} else {
-				_, _ = s.db.ExecContext(ctx, `
-					UPDATE certs SET cf_credential_id = ?, status = 'pending', last_error = '', updated_at = ? WHERE id = ?
-				`, cfCredID, db.FormatUTC(s.now()), rootCertID)
-			}
-			if ierr := s.issueRootCert(ctx, rootCertID, rootDomain, cfCredID); ierr != nil {
-				_, _ = s.db.ExecContext(ctx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
-					ierr.Error(), db.FormatUTC(s.now()), rootCertID)
+			var st string
+			if qerr := s.db.QueryRowContext(ctx, `SELECT status FROM certs WHERE id = ?`, acmeCertID).Scan(&st); qerr != nil {
 				return ""
 			}
-			status = "issued"
-		}
-
-		if status == "issued" && rootCertID != "" {
-			if bound, berr := s.BindRootCertToNode(ctx, rootCertID, BindRootCertInput{
-				NodeUUID:    nodeUUID,
-				ShareDomain: domain,
-			}); berr == nil && bound != nil {
-				return bound.ID
+			if st == "issued" {
+				return acmeCertID
+			}
+			if st == "failed" {
+				return ""
 			}
 		}
 		return ""
+	default:
+		if acmeCertID == "" {
+			newID, gerr := crypto.NewUUIDv4()
+			if gerr != nil {
+				return ""
+			}
+			nowStr := db.FormatUTC(s.now())
+			if _, ierr := s.db.ExecContext(ctx, `
+				INSERT INTO certs(id, mode, domain, node_uuid, cf_credential_id, status, auto_renew, created_at, updated_at)
+				VALUES(?, 'acme', ?, ?, ?, 'pending', 1, ?, ?)
+			`, newID, domain, nodeUUID, cfCredID, nowStr, nowStr); ierr != nil {
+				return ""
+			}
+			acmeCertID = newID
+		} else {
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE certs SET cf_credential_id = ?, status = 'pending', last_error = '', updated_at = ? WHERE id = ?
+			`, cfCredID, db.FormatUTC(s.now()), acmeCertID)
+		}
+		if ierr := s.issueNodeACMECert(ctx, acmeCertID, nodeUUID, domain, cfCredID); ierr != nil {
+			_, _ = s.db.ExecContext(ctx, `UPDATE certs SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`,
+				ierr.Error(), db.FormatUTC(s.now()), acmeCertID)
+			return ""
+		}
+		return acmeCertID
 	}
-
-	// Fallback path for multi-level subdomains (not covered by *.rootDomain): issue node-local ACME cert.
-	autoRenew := true
-	issued, _, cerr := s.CreateCert(ctx, CertInput{
-		Mode:           "acme",
-		Domain:         domain,
-		NodeUUID:       nodeUUID,
-		CFCredentialID: cfCredID,
-		AutoRenew:      &autoRenew,
-		Async:          false,
-	})
-	if cerr == nil && issued != nil && issued.Status == "issued" {
-		return issued.ID
-	}
-	return ""
 }
 
 func (s *Service) DeleteDecoySite(ctx context.Context, id string, deleteDNS bool) error {

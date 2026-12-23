@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +34,8 @@ import (
 const (
 	settingProbeActiveTheme       = "probe_active_theme"
 	settingProbeThemeSettingsPref = "probe_theme_settings:"
+	settingProbeThemeMarketURL    = "probe_theme_market_url"
+	defaultKomariThemeMarketURL   = "https://raw.githubusercontent.com/komari-monitor/theme-market/main/v1.json"
 
 	maxThemeZipBytes          = 50 << 20  // 50 MiB compressed upload/download cap
 	maxThemeUncompressedBytes = 100 << 20 // 100 MiB total extracted size cap
@@ -90,10 +94,32 @@ type InstalledProbeTheme struct {
 	Settings      map[string]any         `json:"settings"`
 }
 
+// KomariMarketTheme represents one theme entry from Komari's official theme-market v1.json schema.
+type KomariMarketTheme struct {
+	Name        string `json:"name"`
+	Short       string `json:"short"`
+	Description string `json:"description"`
+	Version     string `json:"version"`
+	Author      string `json:"author"`
+	URL         string `json:"url"`
+	Preview     string `json:"preview"`
+	Download    string `json:"download"`
+	SHA256      string `json:"sha256,omitempty"`
+}
+
+// KomariThemeMarketResponse is returned by GET /api/v1/probe/themes/market.
+type KomariThemeMarketResponse struct {
+	Schema    int                 `json:"schema"`
+	UpdatedAt string              `json:"updated_at"`
+	SourceURL string              `json:"source_url"`
+	Themes    []KomariMarketTheme `json:"themes"`
+}
+
 // ProbeThemesListResponse is returned by GET /api/v1/probe/themes.
 type ProbeThemesListResponse struct {
 	ActiveTheme string                `json:"active_theme"`
 	ProbeURL    string                `json:"probe_url"`
+	MarketURL   string                `json:"market_url"`
 	Themes      []InstalledProbeTheme `json:"themes"`
 }
 
@@ -279,6 +305,7 @@ func (s *Service) ListProbeThemes(ctx context.Context) (*ProbeThemesListResponse
 	return &ProbeThemesListResponse{
 		ActiveTheme: active,
 		ProbeURL:    "/probe",
+		MarketURL:   s.GetProbeThemeMarketURL(ctx),
 		Themes:      themes,
 	}, nil
 }
@@ -489,9 +516,103 @@ func (s *Service) InstallKomariThemeFromZip(ctx context.Context, zipBytes []byte
 	return nil, errors.New("installed theme not found after extraction")
 }
 
+// GetProbeThemeMarketURL returns the configured Komari theme-market JSON URL (defaults to official v1.json).
+func (s *Service) GetProbeThemeMarketURL(ctx context.Context) string {
+	if saved := s.getSystemSetting(ctx, settingProbeThemeMarketURL); saved != "" {
+		return saved
+	}
+	return defaultKomariThemeMarketURL
+}
+
+// SetProbeThemeMarketURL updates or resets (when empty) the Komari theme-market JSON URL.
+func (s *Service) SetProbeThemeMarketURL(ctx context.Context, rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		trimmed = defaultKomariThemeMarketURL
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", apierr.BadRequest(apierr.CodeValidationFailed, "请输入有效的主题市场 JSON 地址（https://...）").WithField("url")
+	}
+	if err := validatePublicDownloadHost(ctx, u.Hostname()); err != nil {
+		return "", err
+	}
+	if err := s.putSystemSetting(ctx, settingProbeThemeMarketURL, u.String()); err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
+// FetchProbeThemeMarket fetches and parses a Komari theme-market v1.json catalog.
+func (s *Service) FetchProbeThemeMarket(ctx context.Context, overrideURL string) (*KomariThemeMarketResponse, error) {
+	sourceURL := strings.TrimSpace(overrideURL)
+	if sourceURL == "" {
+		sourceURL = s.GetProbeThemeMarketURL(ctx)
+	}
+	u, err := url.Parse(sourceURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "无效的主题市场源地址").WithField("url")
+	}
+	if err := validatePublicDownloadHost(ctx, u.Hostname()); err != nil {
+		return nil, err
+	}
+	client := &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 6 {
+				return errors.New("too many redirects")
+			}
+			if req.URL.Scheme != "https" && req.URL.Scheme != "http" {
+				return errors.New("unsupported redirect scheme")
+			}
+			return validatePublicDownloadHost(req.Context(), req.URL.Hostname())
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "Lite-Plus-Next-ThemeMarket/2.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, apierr.Internal(fmt.Sprintf("拉取 Komari 主题市场源失败: %v", err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("主题市场源返回 HTTP %d", resp.StatusCode))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Schema    int                 `json:"schema"`
+		UpdatedAt string              `json:"updated_at"`
+		Themes    []KomariMarketTheme `json:"themes"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("解析主题市场 JSON 失败: %v", err))
+	}
+	if payload.Themes == nil {
+		payload.Themes = []KomariMarketTheme{}
+	}
+	return &KomariThemeMarketResponse{
+		Schema:    payload.Schema,
+		UpdatedAt: payload.UpdatedAt,
+		SourceURL: u.String(),
+		Themes:    payload.Themes,
+	}, nil
+}
+
 // InstallKomariThemeFromURL downloads a Komari theme zip from a direct HTTPS zip URL
 // or a GitHub repository URL (automatically resolving its latest release zip asset).
 func (s *Service) InstallKomariThemeFromURL(ctx context.Context, rawURL string) (*InstalledProbeTheme, error) {
+	return s.InstallKomariThemeFromURLWithSHA256(ctx, rawURL, "")
+}
+
+// InstallKomariThemeFromURLWithSHA256 downloads a Komari theme zip and optionally verifies its SHA-256 digest.
+func (s *Service) InstallKomariThemeFromURLWithSHA256(ctx context.Context, rawURL, expectedSHA256 string) (*InstalledProbeTheme, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "请输入有效的 GitHub 仓库地址或主题 .zip 下载链接").WithField("url")
@@ -543,6 +664,13 @@ func (s *Service) InstallKomariThemeFromURL(ctx context.Context, rawURL string) 
 	}
 	if len(zipBytes) > maxThemeZipBytes {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "主题压缩包超过 50 MiB 上限")
+	}
+	if want := strings.ToLower(strings.TrimSpace(expectedSHA256)); want != "" {
+		sum := sha256.Sum256(zipBytes)
+		got := hex.EncodeToString(sum[:])
+		if got != want {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("主题包 SHA-256 校验失败（期望 %s，实际 %s）", want[:min(12, len(want))], got[:12]))
+		}
 	}
 	return s.InstallKomariThemeFromZip(ctx, zipBytes)
 }
@@ -678,6 +806,32 @@ func (s *Service) handleListProbeThemes(w http.ResponseWriter, r *http.Request) 
 	apierr.WriteJSON(w, http.StatusOK, res)
 }
 
+func (s *Service) handleGetProbeThemeMarket(w http.ResponseWriter, r *http.Request) {
+	res, err := s.FetchProbeThemeMarket(r.Context(), r.URL.Query().Get("url"))
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, res)
+}
+
+func (s *Service) handleSetProbeThemeMarketSource(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := decodeThemeJSON(r, &req); err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	saved, err := s.SetProbeThemeMarketURL(r.Context(), req.URL)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	s.recordAudit(r, "probe.theme.market_source", "probe_theme", "market", "ok", map[string]any{"url": saved})
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{"market_url": saved})
+}
+
 func (s *Service) handleUploadProbeTheme(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxThemeZipBytes+1<<20)
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
@@ -703,6 +857,7 @@ func (s *Service) handleUploadProbeTheme(w http.ResponseWriter, r *http.Request)
 	if r.FormValue("activate") == "1" || r.FormValue("activate") == "true" {
 		if err := s.SetActiveProbeTheme(r.Context(), installed.Short); err == nil {
 			installed.Active = true
+			s.triggerProbeThemeCFSyncAsync()
 		}
 	}
 	s.recordAudit(r, "probe.theme.upload", "probe_theme", installed.Short, "ok", map[string]any{"version": installed.Version})
@@ -723,13 +878,14 @@ func decodeThemeJSON(r *http.Request, dst any) error {
 func (s *Service) handleInstallProbeThemeURL(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		URL      string `json:"url"`
+		SHA256   string `json:"sha256"`
 		Activate bool   `json:"activate"`
 	}
 	if err := decodeThemeJSON(r, &req); err != nil {
 		apierr.WriteError(w, err)
 		return
 	}
-	installed, err := s.InstallKomariThemeFromURL(r.Context(), req.URL)
+	installed, err := s.InstallKomariThemeFromURLWithSHA256(r.Context(), req.URL, req.SHA256)
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
@@ -737,6 +893,7 @@ func (s *Service) handleInstallProbeThemeURL(w http.ResponseWriter, r *http.Requ
 	if req.Activate {
 		if err := s.SetActiveProbeTheme(r.Context(), installed.Short); err == nil {
 			installed.Active = true
+			s.triggerProbeThemeCFSyncAsync()
 		}
 	}
 	s.recordAudit(r, "probe.theme.install_url", "probe_theme", installed.Short, "ok", map[string]any{"url": req.URL, "version": installed.Version})
@@ -755,6 +912,7 @@ func (s *Service) handleSetActiveProbeTheme(w http.ResponseWriter, r *http.Reque
 		apierr.WriteError(w, err)
 		return
 	}
+	s.triggerProbeThemeCFSyncAsync()
 	s.recordAudit(r, "probe.theme.activate", "probe_theme", req.Short, "ok", nil)
 	res, err := s.ListProbeThemes(r.Context())
 	if err != nil {
@@ -776,15 +934,20 @@ func (s *Service) handleUpdateProbeThemeSettings(w http.ResponseWriter, r *http.
 		apierr.WriteError(w, err)
 		return
 	}
+	s.triggerProbeThemeCFSyncAsync()
 	s.recordAudit(r, "probe.theme.settings", "probe_theme", short, "ok", nil)
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"short": short, "settings": saved})
 }
 
 func (s *Service) handleDeleteProbeTheme(w http.ResponseWriter, r *http.Request) {
 	short := r.PathValue("short")
+	wasActive := s.GetActiveProbeTheme(r.Context()) == short
 	if err := s.DeleteProbeTheme(r.Context(), short); err != nil {
 		apierr.WriteError(w, err)
 		return
+	}
+	if wasActive {
+		s.triggerProbeThemeCFSyncAsync()
 	}
 	s.recordAudit(r, "probe.theme.delete", "probe_theme", short, "ok", nil)
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"deleted": short})
@@ -1603,7 +1766,7 @@ func renderBuiltinProbeFallbackHTML(siteTitle string) string {
 	if strings.TrimSpace(siteTitle) == "" {
 		siteTitle = "Lite-Plus Next"
 	}
-	return fmt.Sprintf(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>%s · 公开探针</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;padding:24px}.wrap{max-width:1040px;margin:0 auto}.hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px}.row{display:flex;justify-content:space-between;font-size:12px;margin-top:8px;color:#475569}.badge{font-size:11px;padding:2px 8px;border-radius:999px;font-weight:600}.on{background:#dcfce7;color:#15803d}.off{background:#fee2e2;color:#b91c1c}</style></head><body><div class="wrap"><div class="hdr"><h2 style="margin:0">%s · 实时节点状态</h2><span id="meta" style="font-size:12px;color:#64748b">加载中...</span></div><div id="grid" class="grid"></div></div><script>
+	return fmt.Sprintf(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>%s · 公开探针</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;padding:24px}.wrap{max-width:1040px;margin:0 auto}.hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px}.hdr-r{display:flex;align-items:center;gap:10px}.login-btn{display:inline-flex;align-items:center;gap:4px;padding:6px 14px;border-radius:8px;background:#2563eb;color:#fff;font-size:12px;font-weight:600;text-decoration:none}.login-btn:hover{background:#1d4ed8}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px}.row{display:flex;justify-content:space-between;font-size:12px;margin-top:8px;color:#475569}.badge{font-size:11px;padding:2px 8px;border-radius:999px;font-weight:600}.on{background:#dcfce7;color:#15803d}.off{background:#fee2e2;color:#b91c1c}</style></head><body><div class="wrap"><div class="hdr"><h2 style="margin:0">%s · 实时节点状态</h2><div class="hdr-r"><span id="meta" style="font-size:12px;color:#64748b">加载中...</span><a class="login-btn" href="/login" target="_top">登录</a></div></div><div id="grid" class="grid"></div></div><script>
 async function load(){
   const [nRes,sRes]=await Promise.all([
     fetch('/api/rpc2',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'common:getNodes'})}).then(r=>r.json()),

@@ -6,8 +6,57 @@ import {
   type EdgeEnv,
   type ProbeLiveKV,
   type ProbeMetaKV,
+  type ProbeThemeActiveKV,
   type SSHNodeStatusKV,
 } from './types';
+
+async function loadActiveKVTheme(env: EdgeEnv): Promise<ProbeThemeActiveKV | null> {
+  try {
+    const raw = await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeThemeActive);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ProbeThemeActiveKV>;
+    if (!parsed.short || parsed.short === 'default' || !parsed.files) return null;
+    return parsed as ProbeThemeActiveKV;
+  } catch {
+    return null;
+  }
+}
+
+async function serveKVThemeFile(
+  env: EdgeEnv,
+  theme: ProbeThemeActiveKV,
+  webPath: string,
+): Promise<Response | null> {
+  const files = theme.files ?? {};
+  const contentType = files[webPath];
+  if (!contentType) return null;
+  const kvKey = `${PUBLIC_KV_KEYS.probeThemeFilePrefix}${theme.short}:${webPath}`;
+  const buf = await env.PUBLIC_KV.get(kvKey, 'arrayBuffer');
+  if (!buf) return null;
+  const isHtml = webPath === '/index.html' || contentType.startsWith('text/html');
+  if (isHtml) {
+    // On CF Pages public probe, admin/panel login MUST remain disabled (read-only edge isolation).
+    const htmlText = new TextDecoder().decode(buf);
+    const guardSnippet = `<script>(function(){document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('a[href],button'):null;if(!el)return;var href=(el.getAttribute('href')||'').trim();if(href==='/login'||href==='/admin'||href.indexOf('/admin/')===0){e.preventDefault();e.stopPropagation();}},true);})();</script>`;
+    const patched = htmlText.includes('</body>')
+      ? htmlText.replace('</body>', `${guardSnippet}</body>`)
+      : `${htmlText}${guardSnippet}`;
+    return new Response(patched, {
+      status: 200,
+      headers: {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+  return new Response(buf, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=86400',
+    },
+  });
+}
 
 function constantTimeMatch(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -20,53 +69,17 @@ function constantTimeMatch(a: string, b: string): boolean {
 
 export async function handleEdgeRoute(request: Request, env: EdgeEnv): Promise<Response> {
   const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const rawPath = url.pathname || '/';
+  const path = rawPath.replace(/\/+$/, '') || '/';
+  const segments = path === '/' ? [] : path.slice(1).split('/');
 
-  // 1. Root Public Probe (`/`) or Komari theme SPA `/instance/<uuid>` — strictly read-only, ZERO SSH controls or admin UUID
-  if (path === '/' || path.startsWith('/instance/')) {
-    // If a Komari theme dist/ was bundled into CF Pages static assets, serve its index.html directly.
-    if (env.ASSETS) {
-      try {
-        const assetUrl = new URL('/index.html', url.origin);
-        const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: 'GET' }));
-        if (assetRes.ok) {
-          return assetRes;
-        }
-      } catch {
-        // Fall back to built-in probeHtml renderer
-      }
-    }
-    if (path === '/') {
-      const metaRaw = await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta);
-      let siteTitle = 'Lite-Plus Next';
-      if (metaRaw) {
-        try {
-          const meta = JSON.parse(metaRaw) as Partial<ProbeMetaKV>;
-          if (meta.site_title) siteTitle = meta.site_title;
-        } catch {
-          // Ignore malformed meta JSON and fall back to default title
-        }
-      }
-      const html = renderProbePageHtml({ mode: 'public', siteTitle });
-      return new Response(html, {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-        },
-      });
-    }
-  }
-
-  const segments = path.slice(1).split('/');
-
-  // 2. Configurable subscription prefix `/<sub_path>/<token>`
+  // 1. Configurable subscription prefix `/<sub_path>/<token>`
   const configuredSubPath = (env.SUB_PATH ?? 's').replace(/^\/+|\/+$/g, '');
   if (segments.length === 2 && segments[0] === configuredSubPath && segments[1]) {
     return handleSubscriptionRequest(request, env, segments[1]);
   }
 
-  // 3. Hidden Admin Probe (`/<probe_admin_uuid>`) — strictly verified against SSH_SECRET_KV
+  // 2. Hidden Admin Probe (`/<probe_admin_uuid>`) — strictly verified against SSH_SECRET_KV
   if (segments.length === 1 && segments[0]) {
     const candidate = segments[0];
     const expectedUUID = await env.SSH_SECRET_KV.get(SSH_SECRET_KV_KEYS.probeAdminUUID);
@@ -125,7 +138,68 @@ export async function handleEdgeRoute(request: Request, env: EdgeEnv): Promise<R
     }
   }
 
-  // 4. Static assets belonging to an uploaded Komari theme (e.g. /_next/*, /assets/*)
+  // 3. Dynamically synced Komari theme served directly from PUBLIC_KV (supports live theme switching with zero CF redeploy!)
+  // Explicitly block /login and /admin routes on CF Pages so edge probe login is completely non-functional.
+  if (path === '/login' || path === '/admin' || path.startsWith('/admin/')) {
+    return new Response('Not Found', { status: 404 });
+  }
+  const kvTheme = await loadActiveKVTheme(env);
+  if (kvTheme) {
+    // Exact asset match (e.g. /assets/index.js, /_next/..., /favicon.ico, /logo.png)
+    if (path !== '/' && kvTheme.files?.[rawPath]) {
+      const res = await serveKVThemeFile(env, kvTheme, rawPath);
+      if (res) return res;
+    }
+    if (path !== '/' && path !== rawPath && kvTheme.files?.[path]) {
+      const res = await serveKVThemeFile(env, kvTheme, path);
+      if (res) return res;
+    }
+    // Root `/` or Komari SPA route (`/instance/<uuid>`, etc., excluding `/api/*` and missing static files with extensions)
+    const lastSeg = segments[segments.length - 1] ?? '';
+    const hasFileExt = lastSeg.includes('.');
+    if (path === '/' || path.startsWith('/instance/') || (!path.startsWith('/api/') && !hasFileExt)) {
+      const indexRes = await serveKVThemeFile(env, kvTheme, '/index.html');
+      if (indexRes) return indexRes;
+    }
+  }
+
+  // 4. Root Public Probe (`/`) or Komari theme SPA `/instance/<uuid>` — strictly read-only, ZERO SSH controls or admin UUID
+  if (path === '/' || path.startsWith('/instance/')) {
+    // If a Komari theme dist/ was statically bundled into CF Pages assets, serve its index.html directly.
+    if (env.ASSETS) {
+      try {
+        const assetUrl = new URL('/index.html', url.origin);
+        const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: 'GET' }));
+        if (assetRes.ok) {
+          return assetRes;
+        }
+      } catch {
+        // Fall back to built-in probeHtml renderer
+      }
+    }
+    if (path === '/') {
+      const metaRaw = await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta);
+      let siteTitle = 'Lite-Plus Next';
+      if (metaRaw) {
+        try {
+          const meta = JSON.parse(metaRaw) as Partial<ProbeMetaKV>;
+          if (meta.site_title) siteTitle = meta.site_title;
+        } catch {
+          // Ignore malformed meta JSON and fall back to default title
+        }
+      }
+      const html = renderProbePageHtml({ mode: 'public', siteTitle });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+  }
+
+  // 5. Static assets belonging to a statically bundled Komari theme (e.g. /_next/*, /assets/*)
   if (env.ASSETS && (path.startsWith('/_next/') || path.startsWith('/assets/') || path.startsWith('/themes/'))) {
     try {
       const assetRes = await env.ASSETS.fetch(request);

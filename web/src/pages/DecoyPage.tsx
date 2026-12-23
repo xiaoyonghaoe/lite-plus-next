@@ -1,4 +1,5 @@
 import {
+  ExternalLink,
   Globe,
   KeyRound,
   Link2,
@@ -25,7 +26,7 @@ import {
   useServers,
   useUpsertDecoyMutation,
 } from '@/api/endpoints';
-import type { CertItem, DecoySiteItem } from '@/api/types';
+import type { CertItem, DecoySiteItem, InboundItem } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -96,6 +97,25 @@ function buildDecoyFullDomain(input: string, rootDomain: string): string {
   }
   const cleanPrefix = trimmed.replace(/^\.+/, '');
   return cleanPrefix ? `${cleanPrefix}.${cleanRoot}` : '';
+}
+
+function buildCertFullDomain(
+  input: string,
+  rootDomain: string,
+  mode: CertItem['mode'],
+): string {
+  const trimmed = input.trim().toLowerCase().replace(/\.+$/, '');
+  const cleanRoot = normalizeRootDomain(rootDomain);
+  if (mode === 'file' || !cleanRoot) return trimmed;
+  if (mode === 'root') {
+    if (!trimmed || trimmed === '*' || trimmed === '@') return `*.${cleanRoot}`;
+    if (trimmed === cleanRoot || trimmed === `*.${cleanRoot}` || trimmed.endsWith(`.${cleanRoot}`)) {
+      return trimmed;
+    }
+    const cleanPrefix = trimmed.replace(/^\.+/, '');
+    return cleanPrefix ? `${cleanPrefix}.${cleanRoot}` : `*.${cleanRoot}`;
+  }
+  return buildDecoyFullDomain(input, cleanRoot);
 }
 
 interface DecoyDraft {
@@ -207,6 +227,29 @@ export function DecoyPage() {
   const resolvedDecoyDomain = useMemo(
     () => buildDecoyFullDomain(decoyDraft.domain, activeDecoyRootDomain),
     [decoyDraft.domain, activeDecoyRootDomain],
+  );
+
+  const selectedCertCfCred = useMemo(
+    () => (certDraft.cf_credential_id ? cfCredMap.get(certDraft.cf_credential_id) : undefined),
+    [cfCredMap, certDraft.cf_credential_id],
+  );
+  const activeCertRootDomain = useMemo(
+    () =>
+      certDraft.mode === 'file' ? '' : normalizeRootDomain(selectedCertCfCred?.root_domain),
+    [certDraft.mode, selectedCertCfCred],
+  );
+  const resolvedCertDomain = useMemo(
+    () => buildCertFullDomain(certDraft.domain, activeCertRootDomain, certDraft.mode),
+    [certDraft.domain, activeCertRootDomain, certDraft.mode],
+  );
+
+  const bindRootDomain = useMemo(
+    () => normalizeRootDomain(bindCertTarget?.domain),
+    [bindCertTarget?.domain],
+  );
+  const resolvedBindShareDomain = useMemo(
+    () => buildDecoyFullDomain(bindShareDomain, bindRootDomain),
+    [bindShareDomain, bindRootDomain],
   );
 
   const autoMatchCfCred = (domain: string): string => {
@@ -365,7 +408,7 @@ export function DecoyPage() {
       if (willAutoCert) {
         setAsyncPollActive(true);
         setNotice(
-          `伪装站「${domain}」已保存，后台正在异步${decoyDraft.sync_dns ? '同步 CF DNS 并' : ''}自动签发/下发证书`,
+          `伪装站「${domain}」已保存，后台正在异步${decoyDraft.sync_dns ? '同步 CF DNS 并' : ''}签发单节点 ACME 证书（私钥不离节点）`,
         );
       } else {
         setNotice(`伪装站「${domain}」已保存，后台正在异步下发至 Agent 内置双回环 Web Server`);
@@ -375,17 +418,112 @@ export function DecoyPage() {
     }
   };
 
+  const openNewCert = () => {
+    const defaultCfId = cfCreds[0]?.id ?? '';
+    setCertDraft({
+      mode: 'root',
+      domain: '',
+      node_uuid: servers[0]?.uuid ?? '',
+      root_cert_id: '',
+      share_domain: '',
+      cf_credential_id: defaultCfId,
+      cert_path: '',
+      key_path: '',
+    });
+    setCertOpen(true);
+  };
+
+  const openBindRootCert = (c: CertItem) => {
+    const firstSrv = servers[0];
+    setBindCertTarget(c);
+    setBindNodeUuid(firstSrv?.uuid ?? '');
+    setBindShareDomain(firstSrv?.name || 'node1');
+  };
+
+  const handleCertCfCredChange = (nextCredId: string) => {
+    setCertDraft((prev) => {
+      const prevRoot = normalizeRootDomain(
+        prev.cf_credential_id ? cfCredMap.get(prev.cf_credential_id)?.root_domain : '',
+      );
+      const nextRoot = normalizeRootDomain(
+        nextCredId ? cfCredMap.get(nextCredId)?.root_domain : '',
+      );
+      let nextDomain = prev.domain;
+      if (prevRoot && !nextRoot) {
+        nextDomain = buildCertFullDomain(prev.domain, prevRoot, prev.mode);
+      } else if (!prevRoot && nextRoot) {
+        const cleanVal = prev.domain.trim().toLowerCase().replace(/\.+$/, '');
+        if (cleanVal === `*.${nextRoot}`) {
+          nextDomain = '*';
+        } else {
+          const split = splitDomainByRoot(prev.domain, nextRoot);
+          nextDomain = split.matched ? split.prefix : prev.domain;
+        }
+      } else if (prevRoot && nextRoot && prevRoot !== nextRoot) {
+        const cleanVal = prev.domain.trim().toLowerCase().replace(/\.+$/, '');
+        if (cleanVal === `*.${prevRoot}`) {
+          nextDomain = '*';
+        } else {
+          const split = splitDomainByRoot(prev.domain, prevRoot);
+          nextDomain = split.prefix;
+        }
+      }
+      return {
+        ...prev,
+        cf_credential_id: nextCredId,
+        domain: nextDomain,
+      };
+    });
+  };
+
+  const handleCertModeChange = (nextMode: CertItem['mode']) => {
+    setCertDraft((prev) => {
+      const curRoot =
+        prev.mode === 'file'
+          ? ''
+          : normalizeRootDomain(
+              prev.cf_credential_id ? cfCredMap.get(prev.cf_credential_id)?.root_domain : '',
+            );
+      if (nextMode === 'file') {
+        return {
+          ...prev,
+          mode: nextMode,
+          domain: curRoot ? buildCertFullDomain(prev.domain, curRoot, prev.mode) : prev.domain,
+        };
+      }
+      const nextCfId = prev.cf_credential_id || cfCreds[0]?.id || '';
+      const nextRoot = normalizeRootDomain(
+        nextCfId ? cfCredMap.get(nextCfId)?.root_domain : '',
+      );
+      let nextDomain = prev.domain;
+      if (prev.mode === 'file' && nextRoot) {
+        const split = splitDomainByRoot(prev.domain, nextRoot);
+        nextDomain = split.matched ? split.prefix : prev.domain;
+      } else if (nextMode === 'acme' && nextDomain.trim() === '*') {
+        nextDomain = '';
+      }
+      return {
+        ...prev,
+        mode: nextMode,
+        cf_credential_id: nextCfId,
+        domain: nextDomain,
+      };
+    });
+  };
+
   const handleCreateCert = async () => {
     setErrorState(null);
     setNotice(null);
+    const domain = resolvedCertDomain;
+    if (!domain) return;
     try {
       await createCertMutation.mutateAsync({
         mode: certDraft.mode,
-        domain: certDraft.domain.trim(),
-        node_uuid: certDraft.node_uuid || null,
+        domain,
+        node_uuid: certDraft.mode === 'root' ? null : certDraft.node_uuid || null,
         root_cert_id: certDraft.root_cert_id || null,
         share_domain: certDraft.share_domain.trim(),
-        cf_credential_id: certDraft.cf_credential_id || null,
+        cf_credential_id: certDraft.mode === 'file' ? null : certDraft.cf_credential_id || null,
         cert_path: certDraft.cert_path.trim(),
         key_path: certDraft.key_path.trim(),
       });
@@ -393,10 +531,10 @@ export function DecoyPage() {
       if (certDraft.mode !== 'file') {
         setAsyncPollActive(true);
         setNotice(
-          `证书「${certDraft.domain || certDraft.share_domain}」已提交后台异步签发，状态将自动刷新`,
+          `证书「${domain || certDraft.share_domain}」已提交后台异步签发，状态将自动刷新`,
         );
       } else {
-        setNotice(`证书「${certDraft.domain || certDraft.share_domain}」已保存绑定`);
+        setNotice(`证书「${domain || certDraft.share_domain}」已保存绑定`);
       }
     } catch (err) {
       setErrorState(err);
@@ -404,18 +542,18 @@ export function DecoyPage() {
   };
 
   const handleBindRootCert = async () => {
-    if (!bindCertTarget || !bindNodeUuid || !bindShareDomain.trim()) return;
+    if (!bindCertTarget || !bindNodeUuid || !resolvedBindShareDomain) return;
     setErrorState(null);
     setNotice(null);
     try {
       await bindRootCertMutation.mutateAsync({
         root_cert_id: bindCertTarget.id,
         node_uuid: bindNodeUuid,
-        share_domain: bindShareDomain.trim(),
+        share_domain: resolvedBindShareDomain,
       });
       setBindCertTarget(null);
       setNotice(
-        `已将通配符证书「${bindCertTarget.domain}」绑定至节点并下发子域 ${bindShareDomain.trim()}`,
+        `已将通配符证书「${bindCertTarget.domain}」绑定至节点并下发子域 ${resolvedBindShareDomain}`,
       );
     } catch (err) {
       setErrorState(err);
@@ -456,6 +594,35 @@ export function DecoyPage() {
     return { matched: matchedRoot };
   };
 
+  const findDecoyFallbackInbounds = (d: DecoySiteItem): InboundItem[] =>
+    inbounds.filter((inb) => {
+      if (inb.node_uuid !== d.node_uuid) return false;
+      const s = inb.settings ?? {};
+      if (inb.security === 'reality') {
+        const dest = (s.reality_dest ?? '').toLowerCase();
+        return dest.includes('127.0.0.1:8443') || dest.endsWith(':8443');
+      }
+      const fb = `${s.fallback ?? ''} ${s.masquerade ?? ''}`.toLowerCase();
+      if (
+        fb.includes('127.0.0.1:8080') ||
+        fb.includes('127.0.0.1:8443') ||
+        fb.includes('localhost:8080') ||
+        fb.includes('localhost:8443')
+      ) {
+        return true;
+      }
+      if (s.fallback_enabled) {
+        const dest = (s.fallback_dest ?? '127.0.0.1:8080').toLowerCase();
+        return (
+          dest.includes('127.0.0.1:8080') ||
+          dest.includes('127.0.0.1:8443') ||
+          dest.includes('localhost:8080') ||
+          dest.includes('localhost:8443')
+        );
+      }
+      return false;
+    });
+
   return (
     <section className="space-y-4 text-xs">
       <PageTabs
@@ -477,7 +644,7 @@ export function DecoyPage() {
                 <span>新建节点伪装站</span>
               </Button>
             ) : (
-              <Button onClick={() => setCertOpen(true)}>
+              <Button onClick={openNewCert}>
                 <Plus className="h-3.5 w-3.5" />
                 <span>签发 / 绑定证书</span>
               </Button>
@@ -539,7 +706,7 @@ export function DecoyPage() {
           ) : decoys.length === 0 ? (
             <EmptyState
               title="暂无节点伪装站"
-              description="配置节点级内置伪装站后，可在入站 REALITY/TLS 面板一键引用 127.0.0.1:8443 或 :8080"
+              description="伪装站仅在本机回环监听（127.0.0.1:8443 / :8080，公网不可直连），在入站配置 REALITY/TLS 回落后即可通过入站公网端口访问"
             />
           ) : (
             <>
@@ -550,7 +717,7 @@ export function DecoyPage() {
                     <TableRow>
                       <TableHead className="px-4">所属节点</TableHead>
                       <TableHead className="px-4">绑定域名 &amp; CF DNS</TableHead>
-                      <TableHead className="px-4">监听地址（供入站回落）</TableHead>
+                      <TableHead className="px-4">对外访问（经入站回落）</TableHead>
                       <TableHead className="px-4">关联证书 &amp; 模板</TableHead>
                       <TableHead className="px-4">防慢连接 / :80 跳转</TableHead>
                       <TableHead className="px-4">运行状态</TableHead>
@@ -560,11 +727,12 @@ export function DecoyPage() {
                   <TableBody>
                     {decoys.map((d) => {
                       const { bound: boundCert, matched: matchedCert } = findDecoyCert(d);
+                      const fallbackInbounds = findDecoyFallbackInbounds(d);
                       const certLabel =
                         boundCert?.share_domain ||
                         boundCert?.domain ||
                         matchedCert?.domain ||
-                        '自动通配符';
+                        '节点 ACME';
                       const certStatus = boundCert?.status ?? matchedCert?.status;
                       const certError = boundCert?.last_error || matchedCert?.last_error || '';
                       const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
@@ -582,8 +750,39 @@ export function DecoyPage() {
                               </Pill>
                             )}
                           </TableCell>
-                          <TableCell className="px-4 font-mono whitespace-nowrap text-muted-foreground">
-                            127.0.0.1:8443 (HTTPS) · :8080 (HTTP)
+                          <TableCell className="px-4 whitespace-nowrap">
+                            {fallbackInbounds.length > 0 ? (
+                              <div className="inline-flex flex-wrap items-center gap-1.5">
+                                {fallbackInbounds.slice(0, 2).map((inb) => {
+                                  const port = inb.public_port || inb.port;
+                                  const url = `https://${d.domain}${port === 443 ? '' : `:${port}`}`;
+                                  return (
+                                    <a
+                                      key={inb.id}
+                                      href={url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title={`经入站「${inb.name}」(:${port}) 内部回落至本机 127.0.0.1:${inb.security === 'reality' ? '8443' : '8080'}（公网不可直连回环端口）`}
+                                      className="inline-flex items-center gap-1 font-mono text-primary hover:underline"
+                                    >
+                                      <span>{url}</span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  );
+                                })}
+                                {fallbackInbounds.length > 2 && (
+                                  <Pill variant="muted">+{fallbackInbounds.length - 2}</Pill>
+                                )}
+                              </div>
+                            ) : (
+                              <span
+                                title="伪装站仅在节点本机监听 127.0.0.1:8443 (HTTPS) / 127.0.0.1:8080 (HTTP)，公网无法直接访问；请在「入站管理」开启回落后通过入站端口访问"
+                                className="inline-flex items-center gap-1.5 text-muted-foreground"
+                              >
+                                <span>待入站引用</span>
+                                <Pill variant="muted">仅本机回环 · 不可直连</Pill>
+                              </span>
+                            )}
                           </TableCell>
                           <TableCell className="px-4 whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
@@ -649,11 +848,12 @@ export function DecoyPage() {
               <div className="md:hidden space-y-2.5">
                 {decoys.map((d) => {
                   const { bound: boundCert, matched: matchedCert } = findDecoyCert(d);
+                  const fallbackInbounds = findDecoyFallbackInbounds(d);
                   const certLabel =
                     boundCert?.share_domain ||
                     boundCert?.domain ||
                     matchedCert?.domain ||
-                    '自动通配符';
+                    '节点 ACME';
                   const certStatus = boundCert?.status ?? matchedCert?.status;
                   const certError = boundCert?.last_error || matchedCert?.last_error || '';
                   const tplLabel = TEMPLATE_LABELS[d.template] ?? d.template;
@@ -721,9 +921,36 @@ export function DecoyPage() {
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-muted-foreground shrink-0">监听地址</span>
+                          <span className="text-muted-foreground shrink-0">对外访问</span>
+                          {fallbackInbounds.length > 0 ? (
+                            <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+                              {fallbackInbounds.slice(0, 2).map((inb) => {
+                                const port = inb.public_port || inb.port;
+                                const url = `https://${d.domain}${port === 443 ? '' : `:${port}`}`;
+                                return (
+                                  <a
+                                    key={inb.id}
+                                    href={url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 font-mono text-primary hover:underline truncate"
+                                  >
+                                    <span className="truncate">{url}</span>
+                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                  </a>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground text-right">
+                              待入站引用（公网不可直连）
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">内部回落</span>
                           <span className="font-mono text-muted-foreground">
-                            127.0.0.1:8443 · :8080
+                            仅本机 :8443 / :8080
                           </span>
                         </div>
                       </div>
@@ -875,12 +1102,7 @@ export function DecoyPage() {
                                   variant="outline"
                                   size="xs"
                                   disabled={c.status !== 'issued'}
-                                  onClick={() => {
-                                    const rootSuffix = c.domain.replace(/^\*\./, '');
-                                    setBindCertTarget(c);
-                                    setBindNodeUuid(servers[0]?.uuid ?? '');
-                                    setBindShareDomain(`node1.${rootSuffix}`);
-                                  }}
+                                  onClick={() => openBindRootCert(c)}
                                 >
                                   <Link2 className="h-3 w-3" />
                                   <span>绑定节点</span>
@@ -1014,12 +1236,7 @@ export function DecoyPage() {
                             variant="outline"
                             size="sm"
                             disabled={c.status !== 'issued'}
-                            onClick={() => {
-                              const rootSuffix = c.domain.replace(/^\*\./, '');
-                              setBindCertTarget(c);
-                              setBindNodeUuid(servers[0]?.uuid ?? '');
-                              setBindShareDomain(`node1.${rootSuffix}`);
-                            }}
+                            onClick={() => openBindRootCert(c)}
                           >
                             <Link2 className="h-3.5 w-3.5" />
                             <span>绑定节点</span>
@@ -1312,7 +1529,7 @@ export function DecoyPage() {
             ? `编辑伪装站 · ${resolvedDecoyDomain || decoyDraft.domain}`
             : '新建节点伪装站'
         }
-        subtitle="保存后秒级返回；匹配到 CF 凭证时将在后台异步同步 DNS 并自动签发/下发通配符证书"
+        subtitle="保存后秒级返回；匹配到 CF 凭证时将在后台异步同步 DNS 并默认签发单节点 ACME 证书（私钥不离节点）"
         onClose={() => setDecoyOpen(false)}
         footer={
           <>
@@ -1453,7 +1670,7 @@ export function DecoyPage() {
               value={decoyDraft.cert_id}
               onValueChange={(next) => setDecoyDraft({ ...decoyDraft, cert_id: next })}
               options={[
-                { value: '', label: '自动匹配 / 后台异步签发 Root 通配符证书' },
+                { value: '', label: '自动签发单节点 ACME 证书（默认 · 私钥不离节点）' },
                 ...certs.map((c) => ({
                   value: c.id,
                   label: `[${c.mode}] ${c.share_domain || c.domain}${
@@ -1561,7 +1778,9 @@ export function DecoyPage() {
               取消
             </Button>
             <Button
-              disabled={bindRootCertMutation.isPending || !bindNodeUuid || !bindShareDomain.trim()}
+              disabled={
+                bindRootCertMutation.isPending || !bindNodeUuid || !resolvedBindShareDomain
+              }
               onClick={() => void handleBindRootCert()}
             >
               {bindRootCertMutation.isPending ? '下发中...' : '确认绑定并下发'}
@@ -1574,7 +1793,13 @@ export function DecoyPage() {
             <Label>目标节点 *</Label>
             <AppSelect
               value={bindNodeUuid}
-              onValueChange={setBindNodeUuid}
+              onValueChange={(next) => {
+                setBindNodeUuid(next);
+                const srvName = serverNameMap.get(next);
+                if (srvName && (!bindShareDomain.trim() || servers.some((s) => s.name === bindShareDomain.trim()))) {
+                  setBindShareDomain(srvName);
+                }
+              }}
               placeholder="请选择节点"
               options={[
                 { value: '', label: '请选择节点' },
@@ -1583,14 +1808,46 @@ export function DecoyPage() {
             />
           </div>
           <div className="space-y-1.5">
-            <Label>分配单级子域名 (share_domain) *</Label>
-            <Input
-              type="text"
-              value={bindShareDomain}
-              onChange={(e) => setBindShareDomain(e.target.value)}
-              placeholder="us1.example.com"
-              className="font-mono"
-            />
+            <div className="flex items-center justify-between gap-2">
+              <Label>分配单级子域名 (share_domain) *</Label>
+              {bindRootDomain && resolvedBindShareDomain && (
+                <span className="text-[11px] font-mono text-muted-foreground truncate">
+                  {resolvedBindShareDomain}
+                </span>
+              )}
+            </div>
+            {bindRootDomain ? (
+              <div className="flex items-stretch w-full">
+                <Input
+                  type="text"
+                  value={bindShareDomain}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const lower = raw.trim().toLowerCase().replace(/\.+$/, '');
+                    if (lower === bindRootDomain) {
+                      setBindShareDomain('@');
+                    } else if (lower.endsWith(`.${bindRootDomain}`)) {
+                      setBindShareDomain(lower.slice(0, -(bindRootDomain.length + 1)));
+                    } else {
+                      setBindShareDomain(raw);
+                    }
+                  }}
+                  placeholder={`输入前缀，如 ${serverNameMap.get(bindNodeUuid) || 'node1'}（填 @ 用根域）`}
+                  className="font-mono rounded-r-none border-r-0 flex-1 min-w-0"
+                />
+                <span className="inline-flex h-8 shrink-0 items-center rounded-r-md border border-input bg-muted/60 px-2.5 text-xs font-mono text-muted-foreground select-none">
+                  .{bindRootDomain}
+                </span>
+              </div>
+            ) : (
+              <Input
+                type="text"
+                value={bindShareDomain}
+                onChange={(e) => setBindShareDomain(e.target.value)}
+                placeholder="us1.example.com"
+                className="font-mono"
+              />
+            )}
           </div>
         </div>
       </Modal>
@@ -1607,7 +1864,14 @@ export function DecoyPage() {
             <Button variant="outline" onClick={() => setCertOpen(false)}>
               取消
             </Button>
-            <Button disabled={createCertMutation.isPending} onClick={() => void handleCreateCert()}>
+            <Button
+              disabled={
+                createCertMutation.isPending ||
+                !resolvedCertDomain ||
+                (certDraft.mode !== 'root' && !certDraft.node_uuid)
+              }
+              onClick={() => void handleCreateCert()}
+            >
               提交
             </Button>
           </>
@@ -1618,9 +1882,7 @@ export function DecoyPage() {
             <Label>证书模式</Label>
             <AppSelect
               value={certDraft.mode}
-              onValueChange={(next) =>
-                setCertDraft({ ...certDraft, mode: next as CertItem['mode'] })
-              }
+              onValueChange={(next) => handleCertModeChange(next as CertItem['mode'])}
               options={[
                 { value: 'root', label: 'root（面板通配符证书 CF DNS-01 统签）' },
                 { value: 'file', label: 'file（节点本地文件路径）' },
@@ -1628,24 +1890,14 @@ export function DecoyPage() {
               ]}
             />
           </div>
-          <div className="space-y-1.5">
-            <Label>域名 *</Label>
-            <Input
-              type="text"
-              value={certDraft.domain}
-              onChange={(e) => setCertDraft({ ...certDraft, domain: e.target.value })}
-              placeholder={certDraft.mode === 'root' ? '*.example.com' : 'node.example.com'}
-              className="font-mono"
-            />
-          </div>
           {certDraft.mode !== 'file' && (
-            <div className="space-y-1.5">
-              <Label>CF DNS 凭证</Label>
+            <div className={`space-y-1.5 ${certDraft.mode === 'root' ? 'sm:col-span-2' : ''}`}>
+              <Label>CF DNS 凭证（决定后缀域名）</Label>
               <AppSelect
                 value={certDraft.cf_credential_id}
-                onValueChange={(next) => setCertDraft({ ...certDraft, cf_credential_id: next })}
+                onValueChange={handleCertCfCredChange}
                 options={[
-                  { value: '', label: '自动匹配' },
+                  { value: '', label: '自动匹配（手动输入完整域名）' },
                   ...cfCreds.map((c) => ({
                     value: c.id,
                     label: `${c.name} (${c.root_domain})`,
@@ -1656,7 +1908,7 @@ export function DecoyPage() {
           )}
           {certDraft.mode !== 'root' && (
             <div className="space-y-1.5">
-              <Label>绑定节点</Label>
+              <Label>绑定节点 *</Label>
               <AppSelect
                 value={certDraft.node_uuid}
                 onValueChange={(next) => setCertDraft({ ...certDraft, node_uuid: next })}
@@ -1668,6 +1920,74 @@ export function DecoyPage() {
               />
             </div>
           )}
+          <div className={`space-y-1.5 ${certDraft.mode === 'file' ? '' : 'sm:col-span-2'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <Label>域名 *</Label>
+              {activeCertRootDomain && resolvedCertDomain && (
+                <span className="text-[11px] font-mono text-muted-foreground truncate">
+                  {resolvedCertDomain}
+                </span>
+              )}
+            </div>
+            {activeCertRootDomain ? (
+              <div className="flex items-stretch w-full">
+                <Input
+                  type="text"
+                  value={certDraft.domain}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const lower = raw.trim().toLowerCase().replace(/\.+$/, '');
+                    let nextVal = raw;
+                    if (lower === `*.${activeCertRootDomain}`) {
+                      nextVal = '*';
+                    } else if (lower === activeCertRootDomain) {
+                      nextVal = '@';
+                    } else if (lower.endsWith(`.${activeCertRootDomain}`)) {
+                      nextVal = lower.slice(0, -(activeCertRootDomain.length + 1));
+                    }
+                    setCertDraft((prev) => ({ ...prev, domain: nextVal }));
+                  }}
+                  placeholder={
+                    certDraft.mode === 'root'
+                      ? `留空或填 * 签发 *.${activeCertRootDomain}，或填子域前缀`
+                      : `输入前缀，如 ${serverNameMap.get(certDraft.node_uuid) || 'node1'}（填 @ 用根域）`
+                  }
+                  className="font-mono rounded-r-none border-r-0 flex-1 min-w-0"
+                />
+                <span className="inline-flex h-8 shrink-0 items-center rounded-r-md border border-input bg-muted/60 px-2.5 text-xs font-mono text-muted-foreground select-none">
+                  .{activeCertRootDomain}
+                </span>
+              </div>
+            ) : (
+              <Input
+                type="text"
+                value={certDraft.domain}
+                onChange={(e) => {
+                  const domain = e.target.value;
+                  if (certDraft.mode !== 'file') {
+                    const matched = autoMatchCfCred(domain);
+                    if (matched) {
+                      const root = normalizeRootDomain(cfCredMap.get(matched)?.root_domain);
+                      const lower = domain.trim().toLowerCase().replace(/\.+$/, '');
+                      const nextPrefix =
+                        lower === `*.${root}`
+                          ? '*'
+                          : splitDomainByRoot(domain, root).prefix;
+                      setCertDraft((prev) => ({
+                        ...prev,
+                        domain: nextPrefix,
+                        cf_credential_id: matched,
+                      }));
+                      return;
+                    }
+                  }
+                  setCertDraft((prev) => ({ ...prev, domain }));
+                }}
+                placeholder={certDraft.mode === 'root' ? '*.example.com' : 'node.example.com'}
+                className="font-mono"
+              />
+            )}
+          </div>
           {certDraft.mode === 'file' && (
             <>
               <div className="space-y-1.5">

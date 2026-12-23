@@ -324,6 +324,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 
 	// Komari-compatible Probe Theme Management (admin)
 	mux.Handle("GET /api/v1/probe/themes", readScoped(s.handleListProbeThemes))
+	mux.Handle("GET /api/v1/probe/themes/market", readScoped(s.handleGetProbeThemeMarket))
+	mux.Handle("PUT /api/v1/probe/themes/market-source", sessionOnly(s.handleSetProbeThemeMarketSource))
 	mux.Handle("POST /api/v1/probe/themes/upload", sessionOnly(s.handleUploadProbeTheme))
 	mux.Handle("POST /api/v1/probe/themes/install-url", sessionOnly(s.handleInstallProbeThemeURL))
 	mux.Handle("PUT /api/v1/probe/themes/active", sessionOnly(s.handleSetActiveProbeTheme))

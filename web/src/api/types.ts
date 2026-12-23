@@ -784,8 +784,28 @@ export interface InstalledProbeTheme {
   settings: Record<string, unknown>;
 }
 
+export interface KomariMarketTheme {
+  name: string;
+  short: string;
+  description: string;
+  version: string;
+  author: string;
+  url: string;
+  preview: string;
+  download: string;
+  sha256?: string;
+}
+
+export interface KomariThemeMarketResponse {
+  schema: number;
+  updated_at: string;
+  source_url: string;
+  themes: KomariMarketTheme[];
+}
+
 export interface ProbeThemesListResponse {
   active_theme: string;
   probe_url: string;
+  market_url?: string;
   themes: InstalledProbeTheme[];
 }

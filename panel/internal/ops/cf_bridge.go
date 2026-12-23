@@ -10,10 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
@@ -22,16 +26,20 @@ import (
 )
 
 const (
-	KVKeyProbeLive    = "probe:live"
-	KVKeyProbeHistory = "probe:history"
-	KVKeyProbeMeta    = "probe:meta"
-	KVKeySSHCmdQueue  = "ssh:cmd_queue"
-	KVKeySSHStatusPfx = "ssh:status:"
+	KVKeyProbeLive             = "probe:live"
+	KVKeyProbeHistory          = "probe:history"
+	KVKeyProbeMeta             = "probe:meta"
+	KVKeyProbeThemeActive      = "probe:theme:active"
+	KVKeyProbeThemeManifestPfx = "probe:theme:manifest:"
+	KVKeyProbeThemeFilePfx     = "probe:theme:file:"
+	KVKeySSHCmdQueue           = "ssh:cmd_queue"
+	KVKeySSHStatusPfx          = "ssh:status:"
 
 	cfPublicKVTokenAAD = "cf_edge_config:public_kv_token"
 	cfSSHKVTokenAAD    = "cf_edge_config:ssh_kv_token"
 	sshCmdMaxWindow    = 2 * time.Minute
 	sshQueuePollEvery  = 12 * time.Second
+	maxKVThemeFileSize = 20 << 20 // 20 MiB per-file safety cap (CF KV limit is 25 MiB)
 )
 
 // KVClient abstracts Cloudflare Workers KV REST operations for testability and decoupling.
@@ -97,7 +105,7 @@ func (c *CloudflareKVClient) Put(ctx context.Context, accountID, namespaceID, ap
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+apiToken)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
@@ -531,8 +539,18 @@ func (s *Service) SyncPublicProbeToKV(ctx context.Context, stateFlip bool) (push
 	s.mu.Lock()
 	shouldPushLive := s.lastProbeLive.IsZero() || now.Sub(s.lastProbeLive) >= liveInterval
 	shouldPushHist := s.lastProbeHist.IsZero() || now.Sub(s.lastProbeHist) >= 30*time.Minute
-	metaNodesBytes, _ := json.Marshal(meta.Nodes)
-	metaSum := sha256.Sum256(metaNodesBytes)
+	metaHashPayload, _ := json.Marshal(struct {
+		SiteTitle     string                   `json:"site_title"`
+		Theme         string                   `json:"theme"`
+		ThemeSettings map[string]any           `json:"theme_settings"`
+		Nodes         []SanitizedProbeMetaNode `json:"nodes"`
+	}{
+		SiteTitle:     meta.SiteTitle,
+		Theme:         meta.Theme,
+		ThemeSettings: meta.ThemeSettings,
+		Nodes:         meta.Nodes,
+	})
+	metaSum := sha256.Sum256(metaHashPayload)
 	metaHash := hex.EncodeToString(metaSum[:])
 	shouldPushMeta := metaHash != s.lastProbeMetaH
 	s.mu.Unlock()
@@ -568,6 +586,215 @@ func (s *Service) SyncPublicProbeToKV(ctx context.Context, stateFlip bool) (push
 		pushedKeys = append(pushedKeys, KVKeyProbeMeta)
 	}
 	return pushedKeys, nil
+}
+
+// CFProbeThemeActive is stored in PUBLIC_KV under "probe:theme:active" (and per-theme manifest)
+// so deployed Cloudflare Pages can switch Komari themes live without redeploying!
+type CFProbeThemeActive struct {
+	Short        string            `json:"short"`
+	Version      string            `json:"version,omitempty"`
+	BundleSHA256 string            `json:"bundle_sha256,omitempty"`
+	Files        map[string]string `json:"files,omitempty"`
+	UpdatedAt    string            `json:"updated_at"`
+}
+
+func probeThemeContentType(webPath string) string {
+	switch strings.ToLower(filepath.Ext(webPath)) {
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".ico":
+		return "image/x-icon"
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".ttf":
+		return "font/ttf"
+	case ".wasm":
+		return "application/wasm"
+	default:
+		if ct := mime.TypeByExtension(filepath.Ext(webPath)); ct != "" {
+			return ct
+		}
+		return "application/octet-stream"
+	}
+}
+
+func (s *Service) triggerProbeThemeCFSyncAsync() {
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		_, _ = s.SyncProbeThemeToKV(bgCtx)
+	}()
+}
+
+// SyncProbeThemeToKV syncs the currently active Komari probe theme's dist/ assets and manifest
+// to Cloudflare PUBLIC_KV so a deployed CF Pages probe switches themes live with zero redeploys.
+// If the theme's bundle_sha256 is already uploaded in PUBLIC_KV, only the active pointer + probe:meta are updated.
+func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
+	if s.kv == nil {
+		return false, nil
+	}
+	acct, ns, token, _, ok, err := s.loadPublicKVCreds(ctx)
+	if err != nil || !ok {
+		return false, err
+	}
+
+	active := s.GetActiveProbeTheme(ctx)
+	nowStr := db.FormatUTC(s.now().UTC())
+
+	if active == "" || active == "default" {
+		payload, _ := json.Marshal(CFProbeThemeActive{
+			Short:     "default",
+			UpdatedAt: nowStr,
+		})
+		if err := s.kv.Put(ctx, acct, ns, token, KVKeyProbeThemeActive, payload); err != nil {
+			return false, err
+		}
+		_, _ = s.SyncPublicProbeToKV(ctx, false)
+		return true, nil
+	}
+
+	distRoot := filepath.Join(s.probeThemesRoot(), active, "dist")
+	type themeFile struct {
+		webPath     string
+		contentType string
+		data        []byte
+		hashHex     string
+	}
+	var files []themeFile
+	err = filepath.WalkDir(distRoot, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".map") {
+			return nil
+		}
+		rel, err := filepath.Rel(distRoot, p)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if len(raw) > maxKVThemeFileSize {
+			return nil
+		}
+		webPath := "/" + filepath.ToSlash(rel)
+		sum := sha256.Sum256(raw)
+		files = append(files, themeFile{
+			webPath:     webPath,
+			contentType: probeThemeContentType(webPath),
+			data:        raw,
+			hashHex:     hex.EncodeToString(sum[:]),
+		})
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("walk probe theme dist: %w", err)
+	}
+	if len(files) == 0 {
+		return false, nil
+	}
+
+	sort.Slice(files, func(i, j int) bool { return files[i].webPath < files[j].webPath })
+	bundleHasher := sha256.New()
+	fileMap := make(map[string]string, len(files))
+	for _, f := range files {
+		_, _ = bundleHasher.Write([]byte(f.webPath))
+		_, _ = bundleHasher.Write([]byte("="))
+		_, _ = bundleHasher.Write([]byte(f.hashHex))
+		_, _ = bundleHasher.Write([]byte("\n"))
+		fileMap[f.webPath] = f.contentType
+	}
+	bundleSHA := hex.EncodeToString(bundleHasher.Sum(nil))
+
+	version := ""
+	if manifest, merr := s.readThemeManifest(active); merr == nil && manifest != nil {
+		version = strings.TrimSpace(manifest.Version)
+	}
+
+	manifestKey := KVKeyProbeThemeManifestPfx + active
+	needUpload := true
+	if prevRaw, found, gerr := s.kv.Get(ctx, acct, ns, token, manifestKey); gerr == nil && found {
+		var prev CFProbeThemeActive
+		if json.Unmarshal(prevRaw, &prev) == nil && prev.BundleSHA256 == bundleSHA && len(prev.Files) == len(fileMap) {
+			needUpload = false
+		}
+	}
+
+	if needUpload {
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		var firstErr error
+		var errMu sync.Mutex
+		for _, f := range files {
+			f := f
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				errMu.Lock()
+				if firstErr != nil {
+					errMu.Unlock()
+					return
+				}
+				errMu.Unlock()
+				key := KVKeyProbeThemeFilePfx + active + ":" + f.webPath
+				if perr := s.kv.Put(ctx, acct, ns, token, key, f.data); perr != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = perr
+					}
+					errMu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return false, firstErr
+		}
+	}
+
+	activeDoc := CFProbeThemeActive{
+		Short:        active,
+		Version:      version,
+		BundleSHA256: bundleSHA,
+		Files:        fileMap,
+		UpdatedAt:    nowStr,
+	}
+	activeRaw, _ := json.Marshal(activeDoc)
+	if needUpload {
+		if err := s.kv.Put(ctx, acct, ns, token, manifestKey, activeRaw); err != nil {
+			return false, err
+		}
+	}
+	if err := s.kv.Put(ctx, acct, ns, token, KVKeyProbeThemeActive, activeRaw); err != nil {
+		return false, err
+	}
+	_, _ = s.SyncPublicProbeToKV(ctx, false)
+	return true, nil
 }
 
 // ============================================================================

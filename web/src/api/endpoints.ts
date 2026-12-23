@@ -20,6 +20,7 @@ import type {
   InboundItem,
   InboundUpsertPayload,
   InstalledProbeTheme,
+  KomariThemeMarketResponse,
   McpJsonRpcResponse,
   MonitorNodeReading,
   MonitorTargetItem,
@@ -2515,10 +2516,35 @@ export function useProbeThemes() {
   });
 }
 
+export function useProbeThemeMarket(enabled = true) {
+  return useQuery({
+    queryKey: ['probe', 'themes', 'market'],
+    queryFn: () => apiRequest<KomariThemeMarketResponse>('/api/v1/probe/themes/market'),
+    enabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+export function useSetProbeThemeMarketSourceMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (url: string) =>
+      apiRequest<{ market_url: string }>('/api/v1/probe/themes/market-source', {
+        method: 'PUT',
+        body: { url },
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['probe', 'themes'] });
+      void qc.invalidateQueries({ queryKey: ['probe', 'themes', 'market'] });
+    },
+  });
+}
+
 export function useInstallProbeThemeUrlMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { url: string; activate?: boolean }) =>
+    mutationFn: (payload: { url: string; sha256?: string; activate?: boolean }) =>
       apiRequest<InstalledProbeTheme>('/api/v1/probe/themes/install-url', {
         method: 'POST',
         body: payload,

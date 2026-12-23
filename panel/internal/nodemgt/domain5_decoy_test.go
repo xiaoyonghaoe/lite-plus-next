@@ -2,11 +2,17 @@ package nodemgt_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"testing"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/cf"
 	"github.com/lite-plus/lite-plus-next/panel/internal/nodemgt"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
 func TestDomain5DecoyClearCertDisableCFAutoAndFileCertSnapshotPaths(t *testing.T) {
@@ -68,9 +74,36 @@ func TestDomain5DecoyClearCertDisableCFAutoAndFileCertSnapshotPaths(t *testing.T
 	}
 }
 
-func TestCreateDecoySiteAsyncAutoIssuesAndBindsRootCert(t *testing.T) {
+func TestCreateDecoySiteAsyncAutoIssuesAndBindsACMECert(t *testing.T) {
 	ctx := context.Background()
-	_, _, _, cfSvc, svc := setupTestEnv(t)
+	_, _, hub, cfSvc, svc := setupTestEnv(t)
+
+	hub.rpcHandler = func(_ string, frameType string, payload any) (wsproto.Frame, error) {
+		if frameType == wsproto.TypeProxyCertCSR {
+			req, _ := payload.(wsproto.ProxyCertCSRRequest)
+			priv, err := rsa.GenerateKey(rand.Reader, 2048)
+			if err != nil {
+				return wsproto.Frame{}, err
+			}
+			cn := ""
+			if len(req.Domains) > 0 {
+				cn = req.Domains[0]
+			}
+			csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+				Subject:  pkix.Name{CommonName: cn},
+				DNSNames: req.Domains,
+			}, priv)
+			if err != nil {
+				return wsproto.Frame{}, err
+			}
+			csrPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}))
+			return wsproto.NewFrame(wsproto.TypeProxyCertCSR, "resp", 1, wsproto.ProxyCertCSRResponse{
+				CertID: req.CertID,
+				CSRPEM: csrPEM,
+			})
+		}
+		return wsproto.NewFrame(frameType, "resp", 1, wsproto.GenericAckResponse{OK: true})
+	}
 
 	if _, err := cfSvc.CreateCredential(ctx, cf.CredentialInput{
 		Name:       "Primary CF",
@@ -95,7 +128,7 @@ func TestCreateDecoySiteAsyncAutoIssuesAndBindsRootCert(t *testing.T) {
 		t.Fatalf("expected matched cf_credential_id on decoy, got empty")
 	}
 
-	// Wait for background goroutine to issue root wildcard cert, bind node child cert, and link decoy_sites.cert_id.
+	// Wait for background goroutine to issue node-local ACME cert and link decoy_sites.cert_id.
 	deadline := time.Now().Add(5 * time.Second)
 	var latest *nodemgt.DecoySite
 	for time.Now().Before(deadline) {
@@ -113,10 +146,10 @@ func TestCreateDecoySiteAsyncAutoIssuesAndBindsRootCert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCert(%s): %v", latest.CertID, err)
 	}
-	if boundCert.Mode != "root" || boundCert.Status != "issued" || boundCert.ShareDomain != "edge1.example.com" || boundCert.NodeUUID != "node-relay" {
-		t.Fatalf("unexpected auto-bound cert: %+v", boundCert)
+	if boundCert.Mode != "acme" || boundCert.Status != "issued" || boundCert.Domain != "edge1.example.com" || boundCert.NodeUUID != "node-relay" {
+		t.Fatalf("unexpected auto-bound ACME cert: %+v", boundCert)
 	}
-	if boundCert.RootCertID == "" {
-		t.Fatalf("expected child cert referencing parent root cert, got %+v", boundCert)
+	if boundCert.RootCertID != "" {
+		t.Fatalf("expected node-local ACME cert without root_cert_id, got %+v", boundCert)
 	}
 }

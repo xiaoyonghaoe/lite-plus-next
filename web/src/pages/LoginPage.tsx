@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Sun,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -48,6 +48,16 @@ import { cn } from '@/lib/utils';
 export function LoginPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
+
+  useEffect(() => {
+    try {
+      if (window.self !== window.top && window.top) {
+        window.top.location.assign('/login');
+      }
+    } catch {
+      // ignore cross-origin iframe
+    }
+  }, []);
   const loginMutation = useLoginMutation();
   const totpMutation = useLoginTotpMutation();
 
@@ -134,7 +144,17 @@ export function LoginPage() {
 
   return (
     <div className="min-h-[100dvh] auth-backdrop flex flex-col px-4 py-6 relative">
-      <div className="w-full max-w-[390px] sm:max-w-none mx-auto flex items-center justify-end gap-2 mb-4 sm:mb-0 sm:fixed sm:top-4 sm:right-4 sm:z-20 sm:w-auto">
+      <div className="w-full max-w-[390px] sm:max-w-none mx-auto flex items-center justify-between sm:justify-end gap-2 mb-4 sm:mb-0 sm:fixed sm:top-4 sm:left-4 sm:right-4 sm:z-20 sm:pointer-events-none">
+        <Button
+          variant="outline"
+          size="default"
+          onClick={() => navigate('/')}
+          className="h-9 sm:h-8 gap-1.5 px-2.5 bg-card/90 backdrop-blur sm:mr-auto sm:pointer-events-auto"
+        >
+          <ArrowLeft className="h-3.5 w-3.5 text-muted-foreground" />
+          <span>返回探针</span>
+        </Button>
+        <div className="flex items-center gap-2 sm:pointer-events-auto">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -190,6 +210,7 @@ export function LoginPage() {
         >
           {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
         </Button>
+        </div>
       </div>
       <div className="flex-1 flex flex-col items-center justify-center w-full">
         <Card className="w-full max-w-[390px] shadow-lg">

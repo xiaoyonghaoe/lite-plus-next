@@ -15,8 +15,13 @@ import { PUBLIC_KV_KEYS, type EdgeEnv } from '../functions/types';
 class MemoryKV {
   public readonly store = new Map<string, string>();
 
-  async get(key: string): Promise<string | null> {
-    return this.store.get(key) ?? null;
+  async get(key: string, type?: string): Promise<string | ArrayBuffer | null> {
+    const val = this.store.get(key) ?? null;
+    if (val === null) return null;
+    if (type === 'arrayBuffer') {
+      return new TextEncoder().encode(val).buffer as ArrayBuffer;
+    }
+    return val;
   }
 
   async put(key: string, value: string): Promise<void> {
@@ -179,5 +184,49 @@ describe('Domain 5: CF Pages robustness and probeHtml alignment', () => {
     const rootRes = await handleEdgeRoute(new Request('https://edge.test/'), env);
     assert.equal(rootRes.status, 200);
     assert.ok((await rootRes.text()).includes('KOMARI_APERTURE_EDGE'));
+  });
+
+  it('dynamically serves and switches Komari themes from PUBLIC_KV without redeploying CF Pages', async () => {
+    const publicKv = new MemoryKV();
+    const sshKv = new MemoryKV();
+    publicKv.store.set(
+      PUBLIC_KV_KEYS.probeThemeActive,
+      JSON.stringify({
+        short: 'aero',
+        version: '1.4.5',
+        files: {
+          '/index.html': 'text/html; charset=utf-8',
+          '/assets/app.js': 'application/javascript; charset=utf-8',
+        },
+      }),
+    );
+    publicKv.store.set(`${PUBLIC_KV_KEYS.probeThemeFilePrefix}aero:/index.html`, '<html>AERO_KV_THEME</html>');
+    publicKv.store.set(`${PUBLIC_KV_KEYS.probeThemeFilePrefix}aero:/assets/app.js`, 'console.log("aero");');
+
+    const env: EdgeEnv = {
+      PUBLIC_KV: publicKv as unknown as KVNamespace,
+      SSH_SECRET_KV: sshKv as unknown as KVNamespace,
+    };
+
+    const htmlRes = await handleEdgeRoute(new Request('https://edge.test/'), env);
+    assert.equal(htmlRes.status, 200);
+    assert.ok((await htmlRes.text()).includes('AERO_KV_THEME'));
+
+    // Login / admin routes MUST remain disabled (404) on CF Pages public probe even with active KV theme!
+    const loginRes = await handleEdgeRoute(new Request('https://edge.test/login'), env);
+    assert.equal(loginRes.status, 404);
+    const adminRes = await handleEdgeRoute(new Request('https://edge.test/admin'), env);
+    assert.equal(adminRes.status, 404);
+
+    const jsRes = await handleEdgeRoute(new Request('https://edge.test/assets/app.js'), env);
+    assert.equal(jsRes.status, 200);
+    assert.equal(jsRes.headers.get('Content-Type'), 'application/javascript; charset=utf-8');
+    assert.ok((await jsRes.text()).includes('aero'));
+
+    // Switching back to default immediately falls back to built-in probeHtml without redeploying!
+    publicKv.store.set(PUBLIC_KV_KEYS.probeThemeActive, JSON.stringify({ short: 'default' }));
+    const fallbackRes = await handleEdgeRoute(new Request('https://edge.test/'), env);
+    assert.equal(fallbackRes.status, 200);
+    assert.ok((await fallbackRes.text()).includes('region-count-label'));
   });
 });

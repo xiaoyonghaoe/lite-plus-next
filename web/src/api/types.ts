@@ -788,8 +788,17 @@ export interface CFSMThemeMarketResponse {
   themes: CFSMMarketTheme[];
 }
 
+export interface CFSMThemeCommit {
+  commit_id: string;
+  short_sha: string;
+  release_date: string;
+  message: string;
+  tree_url: string;
+}
+
 export interface ProbeThemesListResponse {
   active_theme: string;
+  active_theme_url?: string;
   probe_url: string;
   market_url?: string;
   theme_options?: Record<string, unknown>;

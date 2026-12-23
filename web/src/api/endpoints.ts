@@ -20,6 +20,7 @@ import type {
   InboundItem,
   InboundUpsertPayload,
   InstalledProbeTheme,
+  CFSMThemeCommit,
   CFSMThemeMarketResponse,
   McpJsonRpcResponse,
   MonitorNodeReading,
@@ -2524,6 +2525,12 @@ export function useProbeThemeMarket(enabled = true) {
     staleTime: 5 * 60_000,
     retry: false,
   });
+}
+
+export function fetchProbeThemeCommits(url: string, branch?: string) {
+  const qs = new URLSearchParams({ url });
+  if (branch) qs.set('branch', branch);
+  return apiRequest<{ commits: CFSMThemeCommit[] }>(`/api/v1/probe/themes/commits?${qs.toString()}`);
 }
 
 export function useSetProbeThemeMarketSourceMutation() {

@@ -72,6 +72,7 @@ export function NumberInput({
     <input
       {...rest}
       type="text"
+      autoComplete="off"
       inputMode={decimalOK ? 'decimal' : 'numeric'}
       value={displayed}
       onFocus={(e) => {

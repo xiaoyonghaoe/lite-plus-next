@@ -287,3 +287,9 @@ textarea:disabled {
   background: var(--border);
   border-radius: 999px;
 }
+
+/* Visually masks non-login secrets/tokens without using type="password",
+ * preventing Chrome/Safari/Edge Password Managers from autofilling panel login credentials. */
+.secret-masked {
+  -webkit-text-security: disc;
+}

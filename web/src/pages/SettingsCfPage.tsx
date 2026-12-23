@@ -24,7 +24,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/card';
-import { Input, Label } from '@/components/ui/input';
+import { Input, Label, SecretInput } from '@/components/ui/input';
 import { AppSelect } from '@/components/ui/select';
 import { useMe, useSetPasswordEnabledMutation } from '../api/auth';
 import {
@@ -597,8 +597,7 @@ export function SettingsCfPage() {
               <Label className="text-muted-foreground">
                 KV API Token {edge.has_public_kv_token ? '(已加密配置)' : ''}
               </Label>
-              <Input
-                type="password"
+              <SecretInput
                 value={pubKvToken}
                 onChange={(e) => setPubKvToken(e.target.value)}
                 placeholder={
@@ -806,8 +805,7 @@ export function SettingsCfPage() {
               <Label className="text-muted-foreground">
                 SSH_SECRET_KV API Token {edge.has_ssh_kv_token ? '(已加密配置)' : ''}
               </Label>
-              <Input
-                type="password"
+              <SecretInput
                 value={sshKvToken}
                 onChange={(e) => setSshKvToken(e.target.value)}
                 placeholder={edge.has_ssh_kv_token ? '留空保持不变' : '粘贴隔离 KV Token'}
@@ -1397,8 +1395,7 @@ export function SettingsCfPage() {
               <Label className="text-muted-foreground">
                 Cloudflare API Token {credDraft.id ? '（留空保持不变）' : '*'}
               </Label>
-              <Input
-                type="password"
+              <SecretInput
                 value={credDraft.api_token}
                 onChange={(e) => setCredDraft({ ...credDraft, api_token: e.target.value })}
                 placeholder="支持 User API Token 与 Account API Token (cfat_...)"

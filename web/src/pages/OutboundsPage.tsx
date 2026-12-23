@@ -23,7 +23,7 @@ import {
   TableRow,
 } from '@/components/ui/card';
 import { EmptyState, FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
-import { Input } from '@/components/ui/input';
+import { Input, SecretInput } from '@/components/ui/input';
 import { Modal } from '@/components/ui/Modal';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { Pill } from '@/components/ui/Pill';
@@ -816,8 +816,7 @@ export function OutboundsPage() {
                     draft.protocol === 'tuic') && (
                     <label className="space-y-1">
                       <span className="block text-muted-foreground">UUID</span>
-                      <Input
-                        type="password"
+                      <SecretInput
                         value={draft.uuid}
                         onChange={(e) => setDraft({ ...draft, uuid: e.target.value })}
                         placeholder={draft.id ? '留空保持当前 UUID 不变' : '写入加密 secrets'}
@@ -833,8 +832,7 @@ export function OutboundsPage() {
                           ? 'SS 密钥 (Password)'
                           : '认证密码 (Password)'}
                       </span>
-                      <Input
-                        type="password"
+                      <SecretInput
                         value={draft.password}
                         onChange={(e) => setDraft({ ...draft, password: e.target.value })}
                         placeholder={draft.id ? '留空保持当前密码不变' : '写入加密 secrets'}

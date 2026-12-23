@@ -942,6 +942,7 @@ export function SearchableSelect({
             <input
               ref={searchRef}
               type="text"
+              autoComplete="off"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {

@@ -195,7 +195,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req UpdateTelegramConfigRequ
 
 	tokenEnc := existing.botTokenEnc
 	if req.BotToken != nil {
-		trimmedTok := strings.TrimSpace(*req.BotToken)
+		trimmedTok := normalizeTelegramBotToken(*req.BotToken)
 		if trimmedTok == "" {
 			tokenEnc = ""
 		} else {
@@ -354,7 +354,7 @@ func (s *Service) SendTest(ctx context.Context, req TestMessageRequest) error {
 		return err
 	}
 
-	botToken := strings.TrimSpace(req.BotToken)
+	botToken := normalizeTelegramBotToken(req.BotToken)
 	if botToken == "" {
 		if st.botTokenEnc == "" {
 			return apierr.BadRequest(apierr.CodeValidationFailed, "bot_token is not configured").WithField("bot_token")
@@ -507,7 +507,7 @@ func (s *Service) sendOnce(ctx context.Context, apiBase, botToken, chatID, threa
 		return false, err
 	}
 
-	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", strings.TrimRight(apiBase, "/"), botToken)
+	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", strings.TrimRight(apiBase, "/"), normalizeTelegramBotToken(botToken))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return false, err
@@ -533,6 +533,9 @@ func (s *Service) sendOnce(ctx context.Context, apiBase, botToken, chatID, threa
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		return true, fmt.Errorf("telegram api status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized {
+		return false, fmt.Errorf("telegram api status %d: %s (请检查 Bot Token 是否完整有效，格式应为 数字:密钥，且不要被浏览器自动填充为面板密码)", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return false, fmt.Errorf("telegram api status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 }
@@ -656,6 +659,14 @@ func validateAPIBaseURL(raw string) error {
 			WithField("api_base_url")
 	}
 	return nil
+}
+
+func normalizeTelegramBotToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	if len(tok) > 3 && strings.EqualFold(tok[:3], "bot") && tok[3] >= '0' && tok[3] <= '9' && strings.Contains(tok[3:], ":") {
+		tok = tok[3:]
+	}
+	return tok
 }
 
 func maskToken(tok string) string {

@@ -42,6 +42,7 @@ type ToolDefinition struct {
 	RequiredScope auth.Scope     `json:"required_scope"`
 	Mutating      bool           `json:"mutating"`
 	InputSchema   map[string]any `json:"inputSchema"`
+	OutputSchema  map[string]any `json:"outputSchema,omitempty"`
 }
 
 // Service implements Milestone 7.1 AI Native Control Layer:

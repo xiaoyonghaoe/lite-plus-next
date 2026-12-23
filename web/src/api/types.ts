@@ -594,11 +594,28 @@ export interface RenewalPlanResponse {
   items: RenewalPlanItem[];
 }
 
+export interface McpSchemaProperty {
+  type?: string;
+  description?: string;
+  enum?: string[];
+  minimum?: number;
+  maximum?: number;
+  items?: { type?: string };
+}
+
+export interface McpJsonSchema {
+  type?: string;
+  required?: string[];
+  properties?: Record<string, McpSchemaProperty>;
+}
+
 export interface AiToolDefinition {
   name: string;
   description: string;
   required_scope: string;
   mutating: boolean;
+  inputSchema?: McpJsonSchema;
+  outputSchema?: McpJsonSchema;
 }
 
 export interface McpJsonRpcResponse {

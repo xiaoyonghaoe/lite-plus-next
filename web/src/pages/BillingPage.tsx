@@ -213,7 +213,7 @@ export function BillingPage() {
   const [calMode, setCalMode] = useState<CalMode>('month');
   const [calYear, setCalYear] = useState(now.getFullYear());
   const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
-  const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<number | null>(now.getMonth() + 1);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [serverFilter, setServerFilter] = useState<string>('all');
@@ -1046,8 +1046,9 @@ export function BillingPage() {
                 size="icon"
                 onClick={() => {
                   if (calMode === 'month') {
-                    setCalYear((y) => y - 1);
-                    setSelectedMonth(null);
+                    const nextYear = calYear - 1;
+                    setCalYear(nextYear);
+                    setSelectedMonth(nextYear === now.getFullYear() ? now.getMonth() + 1 : 1);
                   } else {
                     const t = calYear * 12 + (calMonth - 1) - 1;
                     setCalYear(Math.floor(t / 12));
@@ -1068,8 +1069,9 @@ export function BillingPage() {
                 size="icon"
                 onClick={() => {
                   if (calMode === 'month') {
-                    setCalYear((y) => y + 1);
-                    setSelectedMonth(null);
+                    const nextYear = calYear + 1;
+                    setCalYear(nextYear);
+                    setSelectedMonth(nextYear === now.getFullYear() ? now.getMonth() + 1 : 1);
                   } else {
                     const t = calYear * 12 + (calMonth - 1) + 1;
                     setCalYear(Math.floor(t / 12));
@@ -1088,7 +1090,7 @@ export function BillingPage() {
                 onClick={() => {
                   setCalYear(now.getFullYear());
                   setCalMonth(now.getMonth() + 1);
-                  setSelectedMonth(null);
+                  setSelectedMonth(calMode === 'month' ? now.getMonth() + 1 : null);
                   setSelectedDay(null);
                 }}
                 className="ml-1 text-muted-foreground hover:text-foreground"
@@ -1101,8 +1103,13 @@ export function BillingPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setCalMode('month');
-                  setSelectedDay(null);
+                  if (calMode !== 'month') {
+                    setCalMode('month');
+                    setCalYear(now.getFullYear());
+                    setCalMonth(now.getMonth() + 1);
+                    setSelectedMonth(now.getMonth() + 1);
+                    setSelectedDay(null);
+                  }
                 }}
                 className={`px-2.5 py-1 rounded-md transition ${
                   calMode === 'month'

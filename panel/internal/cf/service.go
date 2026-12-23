@@ -62,11 +62,13 @@ type EdgeConfig struct {
 	PublicKVAccountID    string `json:"public_kv_account_id"`
 	PublicKVNamespaceID  string `json:"public_kv_namespace_id"`
 	PublicKVTokenSet     bool   `json:"public_kv_token_set"`
+	PublicKVTokenMasked  string `json:"public_kv_token_masked,omitempty"`
 	ProbePushIntervalMin int    `json:"probe_push_interval_min"`
 	ProbeAdminUUID       string `json:"probe_admin_uuid"`
 	SSHKVAccountID       string `json:"ssh_kv_account_id"`
 	SSHKVNamespaceID     string `json:"ssh_kv_namespace_id"`
 	SSHKVTokenSet        bool   `json:"ssh_kv_token_set"`
+	SSHKVTokenMasked     string `json:"ssh_kv_token_masked,omitempty"`
 	SSHTOTPConfigured    bool   `json:"ssh_totp_configured"`
 	UpdatedAt            string `json:"updated_at"`
 	PreviewPublicProbe   string `json:"preview_public_probe_url,omitempty"`
@@ -680,7 +682,17 @@ func (s *Service) GetEdgeConfig(ctx context.Context) (*EdgeConfig, error) {
 		return nil, fmt.Errorf("load cf_edge_config: %w", err)
 	}
 	cfg.PublicKVTokenSet = pubTokEnc != ""
+	if pubTokEnc != "" {
+		if raw, derr := s.keys.Decrypt(crypto.PurposeCFToken, pubTokEnc, edgePublicKVAAD()); derr == nil {
+			cfg.PublicKVTokenMasked = maskToken(string(raw))
+		}
+	}
 	cfg.SSHKVTokenSet = sshTokEnc != ""
+	if sshTokEnc != "" {
+		if raw, derr := s.keys.Decrypt(crypto.PurposeCFToken, sshTokEnc, edgeSSHKVAAD()); derr == nil {
+			cfg.SSHKVTokenMasked = maskToken(string(raw))
+		}
+	}
 	cfg.SSHTOTPConfigured = totpEnc != ""
 
 	base := strings.TrimRight(cfg.SubBaseURL, "/")
@@ -808,6 +820,31 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 			curSSHTokEnc = enc
 		}
 	}
+	// Auto-resolve SSH KV Account ID from token, then fall back to Public KV or saved CF DNS credentials.
+	if curSSHAcc == "" && curSSHTokEnc != "" {
+		if resolver, ok := s.api.(AccountResolver); ok {
+			if rawTok, derr := s.keys.Decrypt(crypto.PurposeCFToken, curSSHTokEnc, edgeSSHKVAAD()); derr == nil {
+				if resolved, rerr := resolver.ResolveAccountID(ctx, string(rawTok)); rerr == nil && resolved != "" {
+					curSSHAcc = resolved
+				}
+			}
+		}
+	}
+	fallbackCredAcc := s.fallbackAccountIDFromCredentials(ctx)
+	if curPubAcc == "" && curPubTokEnc != "" {
+		if curSSHAcc != "" {
+			curPubAcc = curSSHAcc
+		} else if fallbackCredAcc != "" {
+			curPubAcc = fallbackCredAcc
+		}
+	}
+	if curSSHAcc == "" && curSSHTokEnc != "" {
+		if curPubAcc != "" {
+			curSSHAcc = curPubAcc
+		} else if fallbackCredAcc != "" {
+			curSSHAcc = fallbackCredAcc
+		}
+	}
 
 	nowStr := db.FormatUTC(s.now())
 	_, err = s.db.ExecContext(ctx, `
@@ -919,20 +956,50 @@ func (s *Service) PushSSHTOTPToKV(ctx context.Context) error {
 	return nil
 }
 
+func (s *Service) fallbackAccountIDFromCredentials(ctx context.Context) string {
+	var acc string
+	_ = s.db.QueryRowContext(ctx, `
+		SELECT account_id FROM cf_credentials
+		WHERE TRIM(account_id) != ''
+		ORDER BY updated_at DESC LIMIT 1
+	`).Scan(&acc)
+	return strings.TrimSpace(acc)
+}
+
 func (s *Service) loadPublicKVCreds(ctx context.Context) (accountID, namespaceID, token string, err error) {
 	if err := s.ensureEdgeConfigRow(ctx); err != nil {
 		return "", "", "", err
 	}
-	var tokEnc string
+	var tokEnc, sshAcc string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT public_kv_account_id, public_kv_namespace_id, public_kv_token_enc
+		SELECT public_kv_account_id, public_kv_namespace_id, public_kv_token_enc, ssh_kv_account_id
 		FROM cf_edge_config WHERE id = 1
-	`).Scan(&accountID, &namespaceID, &tokEnc)
+	`).Scan(&accountID, &namespaceID, &tokEnc, &sshAcc)
 	if err != nil {
 		return "", "", "", err
 	}
+	accountID = strings.TrimSpace(accountID)
+	namespaceID = strings.TrimSpace(namespaceID)
+	if accountID == "" {
+		if strings.TrimSpace(sshAcc) != "" {
+			accountID = strings.TrimSpace(sshAcc)
+		} else {
+			accountID = s.fallbackAccountIDFromCredentials(ctx)
+		}
+	}
 	if accountID == "" || namespaceID == "" || tokEnc == "" {
-		return "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "public CF KV credentials are not configured")
+		var missing []string
+		if accountID == "" {
+			missing = append(missing, "Account ID")
+		}
+		if namespaceID == "" {
+			missing = append(missing, "Namespace ID")
+		}
+		if tokEnc == "" {
+			missing = append(missing, "API Token")
+		}
+		return "", "", "", apierr.BadRequest(apierr.CodeValidationFailed,
+			fmt.Sprintf("public CF KV credentials are not configured (缺少: %s)", strings.Join(missing, " / ")))
 	}
 	raw, err := s.keys.Decrypt(crypto.PurposeCFToken, tokEnc, edgePublicKVAAD())
 	if err != nil {
@@ -945,16 +1012,36 @@ func (s *Service) loadSSHKVCreds(ctx context.Context) (accountID, namespaceID, t
 	if err := s.ensureEdgeConfigRow(ctx); err != nil {
 		return "", "", "", err
 	}
-	var tokEnc string
+	var tokEnc, pubAcc string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc
+		SELECT ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc, public_kv_account_id
 		FROM cf_edge_config WHERE id = 1
-	`).Scan(&accountID, &namespaceID, &tokEnc)
+	`).Scan(&accountID, &namespaceID, &tokEnc, &pubAcc)
 	if err != nil {
 		return "", "", "", err
 	}
+	accountID = strings.TrimSpace(accountID)
+	namespaceID = strings.TrimSpace(namespaceID)
+	if accountID == "" {
+		if strings.TrimSpace(pubAcc) != "" {
+			accountID = strings.TrimSpace(pubAcc)
+		} else {
+			accountID = s.fallbackAccountIDFromCredentials(ctx)
+		}
+	}
 	if accountID == "" || namespaceID == "" || tokEnc == "" {
-		return "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "isolated SSH CF KV credentials are not configured")
+		var missing []string
+		if accountID == "" {
+			missing = append(missing, "Account ID")
+		}
+		if namespaceID == "" {
+			missing = append(missing, "Namespace ID")
+		}
+		if tokEnc == "" {
+			missing = append(missing, "API Token")
+		}
+		return "", "", "", apierr.BadRequest(apierr.CodeValidationFailed,
+			fmt.Sprintf("isolated SSH CF KV credentials are not configured (缺少: %s)", strings.Join(missing, " / ")))
 	}
 	raw, err := s.keys.Decrypt(crypto.PurposeCFToken, tokEnc, edgeSSHKVAAD())
 	if err != nil {

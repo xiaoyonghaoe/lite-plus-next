@@ -278,12 +278,14 @@ interface BackendCfEdgeConfig {
   public_kv_namespace_id: string;
   public_kv_token_set?: boolean;
   has_public_kv_token?: boolean;
+  public_kv_token_masked?: string;
   probe_push_interval_min: number;
   probe_admin_uuid: string;
   ssh_kv_account_id: string;
   ssh_kv_namespace_id: string;
   ssh_kv_token_set?: boolean;
   has_ssh_kv_token?: boolean;
+  ssh_kv_token_masked?: string;
   ssh_totp_configured?: boolean;
   has_ssh_totp_secret?: boolean;
   updated_at?: string;
@@ -337,11 +339,13 @@ function mapCfEdgeConfig(cfg: BackendCfEdgeConfig): CfEdgeConfig {
     public_kv_account_id: cfg.public_kv_account_id,
     public_kv_namespace_id: cfg.public_kv_namespace_id,
     has_public_kv_token: Boolean(cfg.public_kv_token_set ?? cfg.has_public_kv_token),
+    public_kv_token_masked: cfg.public_kv_token_masked ?? '',
     probe_push_interval_min: cfg.probe_push_interval_min,
     probe_admin_uuid: cfg.probe_admin_uuid,
     ssh_kv_account_id: cfg.ssh_kv_account_id,
     ssh_kv_namespace_id: cfg.ssh_kv_namespace_id,
     has_ssh_kv_token: Boolean(cfg.ssh_kv_token_set ?? cfg.has_ssh_kv_token),
+    ssh_kv_token_masked: cfg.ssh_kv_token_masked ?? '',
     has_ssh_totp_secret: Boolean(cfg.ssh_totp_configured ?? cfg.has_ssh_totp_secret),
     updated_at: cfg.updated_at,
   };

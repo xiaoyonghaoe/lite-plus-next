@@ -713,11 +713,13 @@ export interface CfEdgeConfig {
   public_kv_account_id: string;
   public_kv_namespace_id: string;
   has_public_kv_token: boolean;
+  public_kv_token_masked?: string;
   probe_push_interval_min: number;
   probe_admin_uuid: string;
   ssh_kv_account_id: string;
   ssh_kv_namespace_id: string;
   has_ssh_kv_token: boolean;
+  ssh_kv_token_masked?: string;
   has_ssh_totp_secret: boolean;
   updated_at?: string;
 }

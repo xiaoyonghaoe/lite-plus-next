@@ -594,9 +594,14 @@ export function SettingsCfPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                KV API Token {edge.has_public_kv_token ? '(已加密配置)' : ''}
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-muted-foreground">KV API Token</Label>
+                {edge.has_public_kv_token && (
+                  <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                    已配置 {edge.public_kv_token_masked || '(已加密)'}
+                  </span>
+                )}
+              </div>
               <SecretInput
                 value={pubKvToken}
                 onChange={(e) => setPubKvToken(e.target.value)}
@@ -784,11 +789,14 @@ export function SettingsCfPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="space-y-1.5">
-              <Label className="text-muted-foreground">SSH 隔离 KV Account ID</Label>
+              <Label className="text-muted-foreground">
+                SSH 隔离 KV Account ID（留空自动复用公开 KV / DNS 凭证）
+              </Label>
               <Input
                 type="text"
                 value={edge.ssh_kv_account_id}
                 onChange={(e) => setEdgeDraft({ ...edge, ssh_kv_account_id: e.target.value })}
+                placeholder={edge.public_kv_account_id || '同账号可留空自动获取'}
                 className="font-mono"
               />
             </div>
@@ -802,9 +810,14 @@ export function SettingsCfPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                SSH_SECRET_KV API Token {edge.has_ssh_kv_token ? '(已加密配置)' : ''}
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-muted-foreground">SSH_SECRET_KV API Token</Label>
+                {edge.has_ssh_kv_token && (
+                  <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                    已配置 {edge.ssh_kv_token_masked || '(已加密)'}
+                  </span>
+                )}
+              </div>
               <SecretInput
                 value={sshKvToken}
                 onChange={(e) => setSshKvToken(e.target.value)}

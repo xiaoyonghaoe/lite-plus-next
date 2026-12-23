@@ -1065,18 +1065,37 @@ func (s *Service) putSSHStatus(ctx context.Context, acct, ns, token string, st S
 	_ = s.kv.Put(ctx, acct, ns, token, KVKeySSHStatusPfx+st.NodeUUID, b)
 }
 
+func (s *Service) fallbackCFAccountID(ctx context.Context) string {
+	var acc string
+	_ = s.db.QueryRowContext(ctx, `
+		SELECT account_id FROM cf_credentials
+		WHERE TRIM(account_id) != ''
+		ORDER BY updated_at DESC LIMIT 1
+	`).Scan(&acc)
+	return strings.TrimSpace(acc)
+}
+
 func (s *Service) loadPublicKVCreds(ctx context.Context) (accountID, nsID, apiToken string, intervalMin int, ok bool, err error) {
-	var tokenEnc string
+	var tokenEnc, sshAcc string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT public_kv_account_id, public_kv_namespace_id, public_kv_token_enc, probe_push_interval_min
+		SELECT public_kv_account_id, public_kv_namespace_id, public_kv_token_enc, probe_push_interval_min, ssh_kv_account_id
 		FROM cf_edge_config
 		WHERE id = 1
-	`).Scan(&accountID, &nsID, &tokenEnc, &intervalMin)
+	`).Scan(&accountID, &nsID, &tokenEnc, &intervalMin, &sshAcc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", "", 3, false, nil
 	}
 	if err != nil {
 		return "", "", "", 3, false, err
+	}
+	accountID = strings.TrimSpace(accountID)
+	nsID = strings.TrimSpace(nsID)
+	if accountID == "" {
+		if strings.TrimSpace(sshAcc) != "" {
+			accountID = strings.TrimSpace(sshAcc)
+		} else {
+			accountID = s.fallbackCFAccountID(ctx)
+		}
 	}
 	if accountID == "" || nsID == "" || tokenEnc == "" {
 		return "", "", "", intervalMin, false, nil
@@ -1092,17 +1111,26 @@ func (s *Service) loadPublicKVCreds(ctx context.Context) (accountID, nsID, apiTo
 }
 
 func (s *Service) loadSSHKVCreds(ctx context.Context) (accountID, nsID, apiToken string, ok bool, err error) {
-	var tokenEnc string
+	var tokenEnc, pubAcc string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc
+		SELECT ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc, public_kv_account_id
 		FROM cf_edge_config
 		WHERE id = 1
-	`).Scan(&accountID, &nsID, &tokenEnc)
+	`).Scan(&accountID, &nsID, &tokenEnc, &pubAcc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", "", false, nil
 	}
 	if err != nil {
 		return "", "", "", false, err
+	}
+	accountID = strings.TrimSpace(accountID)
+	nsID = strings.TrimSpace(nsID)
+	if accountID == "" {
+		if strings.TrimSpace(pubAcc) != "" {
+			accountID = strings.TrimSpace(pubAcc)
+		} else {
+			accountID = s.fallbackCFAccountID(ctx)
+		}
 	}
 	if accountID == "" || nsID == "" || tokenEnc == "" {
 		return "", "", "", false, nil

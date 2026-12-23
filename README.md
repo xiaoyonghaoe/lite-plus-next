@@ -105,6 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/xiaoyonghaoe/lite-plus-next/main/sc
 | `--version <ver>` | 指定发布版本（如 `v2.0.0`） | `latest` |
 | `--ignore-cert` | 跳过主控自签 TLS 证书校验 | 关闭 |
 | `--no-tuning` | 跳过 BBR / sysctl / journald / swap 系统调优 | 开启调优 |
+| `--no-fw-install` | 跳过自动检查与安装 `nftables` / `setcap` 依赖 | 自动检查安装 |
 | `--dir <path>` | 探针运行数据目录 | `/opt/lite-plus-agent` |
 | `--cf-access-id=<id>` | Cloudflare Access Client ID（主控套 CF Access 时使用） | 空 |
 | `--cf-access-secret=<sec>` | Cloudflare Access Client Secret | 空 |

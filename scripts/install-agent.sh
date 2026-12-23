@@ -18,6 +18,7 @@ CAPS="CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE"
 IGNORE_CERT="0"
 IP_FROM_NIC="0"
 NO_TUNING="0"
+NO_FW_INSTALL="0"
 CF_ACCESS_ID=""
 CF_ACCESS_SECRET=""
 DOWNLOAD_URL=""
@@ -53,6 +54,7 @@ Lite-Plus Next 节点探针（非 root Agent）一键安装脚本 (Linux amd64 /
   --version <ver>           指定发布版本（如 v2.0.0），默认 latest
   --ignore-cert             忽略主控自签证书校验（--insecure-tls）
   --no-tuning               跳过 BBR / sysctl / journald / swap 内核调优
+  --no-fw-install           跳过自动检查与安装 nftables 防火墙依赖
   --user <user>             非 root 运行用户，默认 lite-agent
   --dir <path>              探针数据目录，默认 /opt/lite-plus-agent
   --service <name>          systemd 服务名，默认 lite-plus-agent
@@ -91,6 +93,7 @@ while [ "$#" -gt 0 ]; do
     --ignore-cert) IGNORE_CERT="1"; shift 1 ;;
     --ip-from-nic) IP_FROM_NIC="1"; shift 1 ;;
     --no-tuning) NO_TUNING="1"; shift 1 ;;
+    --no-fw-install) NO_FW_INSTALL="1"; shift 1 ;;
     --cf-access-id=*) CF_ACCESS_ID="${1#*=}"; shift 1 ;;
     --cf-access-secret=*) CF_ACCESS_SECRET="${1#*=}"; shift 1 ;;
     --download-url) DOWNLOAD_URL="$2"; shift 2 ;;
@@ -258,6 +261,82 @@ PANEL_HOST_PATH="${PANEL_HOST_PATH%/}"
 PANEL_HOST_PATH="${PANEL_HOST_PATH%/api/agent/ws}"
 WS_ENDPOINT="wss://${PANEL_HOST_PATH}/api/agent/ws"
 
+ensure_firewall_deps() {
+  if [ "$NO_FW_INSTALL" = "1" ]; then
+    log_info "已指定 --no-fw-install，跳过防火墙依赖检查与安装"
+    return 0
+  fi
+
+  local need_nft="0"
+  local need_setcap="0"
+  if ! command -v nft >/dev/null 2>&1; then
+    need_nft="1"
+  fi
+  if ! command -v setcap >/dev/null 2>&1; then
+    need_setcap="1"
+  fi
+
+  if [ "$need_nft" = "1" ] || [ "$need_setcap" = "1" ]; then
+    log_info "正在检查并安装所需防火墙与权限工具 (nftables / setcap)..."
+    if command -v apt-get >/dev/null 2>&1; then
+      local pkgs=""
+      [ "$need_nft" = "1" ] && pkgs="$pkgs nftables"
+      [ "$need_setcap" = "1" ] && pkgs="$pkgs libcap2-bin"
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $pkgs || log_warn "apt-get 自动安装 $pkgs 失败，请手动安装"
+    elif command -v dnf >/dev/null 2>&1; then
+      local pkgs=""
+      [ "$need_nft" = "1" ] && pkgs="$pkgs nftables"
+      [ "$need_setcap" = "1" ] && pkgs="$pkgs libcap"
+      dnf install -y -q $pkgs || log_warn "dnf 自动安装 $pkgs 失败，请手动安装"
+    elif command -v yum >/dev/null 2>&1; then
+      local pkgs=""
+      [ "$need_nft" = "1" ] && pkgs="$pkgs nftables"
+      [ "$need_setcap" = "1" ] && pkgs="$pkgs libcap"
+      yum install -y -q $pkgs || log_warn "yum 自动安装 $pkgs 失败，请手动安装"
+    elif command -v pacman >/dev/null 2>&1; then
+      local pkgs=""
+      [ "$need_nft" = "1" ] && pkgs="$pkgs nftables"
+      [ "$need_setcap" = "1" ] && pkgs="$pkgs libcap"
+      pacman -Sy --noconfirm --needed $pkgs || log_warn "pacman 自动安装 $pkgs 失败，请手动安装"
+    elif command -v zypper >/dev/null 2>&1; then
+      local pkgs=""
+      [ "$need_nft" = "1" ] && pkgs="$pkgs nftables"
+      [ "$need_setcap" = "1" ] && pkgs="$pkgs libcap-progs"
+      zypper --non-interactive install $pkgs || log_warn "zypper 自动安装 $pkgs 失败，请手动安装"
+    elif command -v apk >/dev/null 2>&1; then
+      local pkgs=""
+      [ "$need_nft" = "1" ] && pkgs="$pkgs nftables"
+      [ "$need_setcap" = "1" ] && pkgs="$pkgs libcap"
+      apk add --no-cache $pkgs || log_warn "apk 自动安装 $pkgs 失败，请手动安装"
+    else
+      log_warn "未识别系统包管理器，请手动安装 nftables"
+    fi
+  fi
+
+  if command -v nft >/dev/null 2>&1; then
+    if nft list ruleset >/dev/null 2>&1; then
+      log_ok "防火墙后端就绪: nftables ($(nft --version 2>/dev/null || echo ok))"
+    else
+      log_warn "已安装 nft，但当前内核/容器环境不可访问 netfilter，Agent 将自动检测回退后端"
+    fi
+  elif command -v iptables-restore >/dev/null 2>&1; then
+    log_warn "未检测到 nft，Agent 将自动回退使用 iptables-restore（建议优先安装 nftables 以支持内核级 TTL SSH 临时开门）"
+  else
+    log_warn "宿主机既无 nftables 也无 iptables-restore，面板防火墙下发功能将不可用"
+  fi
+
+  # Check conflicting firewall managers (never forcefully disable them to avoid locking out host)
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+    log_warn "检测到宿主机 ufw 处于运行状态：探针默认安全模式不会强行关闭 ufw；如需在面板启用「默认拒绝」，请先手动停用 ufw"
+  fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    log_warn "检测到宿主机 firewalld 处于运行状态：探针默认安全模式不会强行关闭 firewalld；如需在面板启用「默认拒绝」，请先手动停用 firewalld"
+  fi
+}
+
+# Ensure nftables & setcap are installed before setting capabilities and service units
+ensure_firewall_deps
+
 # Create dedicated non-root system user & data directories
 id -u "$RUN_USER" >/dev/null 2>&1 || useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin "$RUN_USER"
 mkdir -p "${INSTALL_DIR}/certs" "${INSTALL_DIR}/geodata" "${INSTALL_DIR}/decoy"
@@ -305,6 +384,8 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 EOF
 
+NFT_BIN="$(command -v nft 2>/dev/null || echo /usr/sbin/nft)"
+
 cat >/etc/systemd/system/lite-plus-firewall.service <<EOF
 [Unit]
 Description=Lite-Plus Next Non-Root Firewall Boot Loader
@@ -323,7 +404,7 @@ ProtectSystem=strict
 ReadOnlyPaths=${INSTALL_DIR}
 ProtectHome=true
 PrivateTmp=true
-ExecStart=/bin/sh -c '[ -f ${INSTALL_DIR}/firewall-boot.nft ] && /usr/sbin/nft -f ${INSTALL_DIR}/firewall-boot.nft || true'
+ExecStart=/bin/sh -c '[ -f ${INSTALL_DIR}/firewall-boot.nft ] && ${NFT_BIN} -f ${INSTALL_DIR}/firewall-boot.nft || true'
 
 [Install]
 WantedBy=multi-user.target

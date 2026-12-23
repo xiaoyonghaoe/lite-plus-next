@@ -43,6 +43,7 @@ CAPS="CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE"
 IGNORE_CERT="0"
 IP_FROM_NIC="0"
 NO_TUNING="0"
+NO_FW_INSTALL="0"
 CF_ACCESS_ID=""
 CF_ACCESS_SECRET=""
 DOWNLOAD_URL=""
@@ -60,6 +61,7 @@ while [ "$#" -gt 0 ]; do
     --ignore-cert) IGNORE_CERT="1"; shift 1 ;;
     --ip-from-nic) IP_FROM_NIC="1"; shift 1 ;;
     --no-tuning) NO_TUNING="1"; shift 1 ;;
+    --no-fw-install) NO_FW_INSTALL="1"; shift 1 ;;
     --cf-access-id=*) CF_ACCESS_ID="${1#*=}"; shift 1 ;;
     --cf-access-secret=*) CF_ACCESS_SECRET="${1#*=}"; shift 1 ;;
     --download-url) DOWNLOAD_URL="$2"; shift 2 ;;
@@ -110,6 +112,39 @@ if [ "$USE_OFFICIAL_CHECKSUM" = "1" ]; then
   if [ -z "$EXPECTED_SHA256" ]; then
     echo "ERROR: checksums.txt missing entry for ${AGENT_ASSET}; aborting install" >&2
     exit 1
+  fi
+fi
+
+# Auto-check and install preferred firewall backend (nftables) & setcap unless --no-fw-install
+if [ "$NO_FW_INSTALL" != "1" ]; then
+  NEED_NFT="0"; command -v nft >/dev/null 2>&1 || NEED_NFT="1"
+  NEED_SETCAP="0"; command -v setcap >/dev/null 2>&1 || NEED_SETCAP="1"
+  if [ "$NEED_NFT" = "1" ] || [ "$NEED_SETCAP" = "1" ]; then
+    if command -v apt-get >/dev/null 2>&1; then
+      PKGS=""; [ "$NEED_NFT" = "1" ] && PKGS="$PKGS nftables"; [ "$NEED_SETCAP" = "1" ] && PKGS="$PKGS libcap2-bin"
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $PKGS || true
+    elif command -v dnf >/dev/null 2>&1; then
+      PKGS=""; [ "$NEED_NFT" = "1" ] && PKGS="$PKGS nftables"; [ "$NEED_SETCAP" = "1" ] && PKGS="$PKGS libcap"
+      dnf install -y -q $PKGS || true
+    elif command -v yum >/dev/null 2>&1; then
+      PKGS=""; [ "$NEED_NFT" = "1" ] && PKGS="$PKGS nftables"; [ "$NEED_SETCAP" = "1" ] && PKGS="$PKGS libcap"
+      yum install -y -q $PKGS || true
+    elif command -v pacman >/dev/null 2>&1; then
+      PKGS=""; [ "$NEED_NFT" = "1" ] && PKGS="$PKGS nftables"; [ "$NEED_SETCAP" = "1" ] && PKGS="$PKGS libcap"
+      pacman -Sy --noconfirm --needed $PKGS || true
+    elif command -v zypper >/dev/null 2>&1; then
+      PKGS=""; [ "$NEED_NFT" = "1" ] && PKGS="$PKGS nftables"; [ "$NEED_SETCAP" = "1" ] && PKGS="$PKGS libcap-progs"
+      zypper --non-interactive install $PKGS || true
+    elif command -v apk >/dev/null 2>&1; then
+      PKGS=""; [ "$NEED_NFT" = "1" ] && PKGS="$PKGS nftables"; [ "$NEED_SETCAP" = "1" ] && PKGS="$PKGS libcap"
+      apk add --no-cache $PKGS || true
+    fi
+  fi
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+    echo "WARN: ufw is active; agent stays in safe mode until conflicting firewall is disabled" >&2
+  fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    echo "WARN: firewalld is active; agent stays in safe mode until conflicting firewall is disabled" >&2
   fi
 fi
 
@@ -178,6 +213,8 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 EOF
 
+NFT_BIN="$(command -v nft 2>/dev/null || echo /usr/sbin/nft)"
+
 cat >/etc/systemd/system/lite-plus-firewall.service <<EOF
 [Unit]
 Description=Lite-Plus Next Non-Root Firewall Boot Loader
@@ -196,7 +233,7 @@ ProtectSystem=strict
 ReadOnlyPaths=${INSTALL_DIR}
 ProtectHome=true
 PrivateTmp=true
-ExecStart=/bin/sh -c '[ -f ${INSTALL_DIR}/firewall-boot.nft ] && /usr/sbin/nft -f ${INSTALL_DIR}/firewall-boot.nft || true'
+ExecStart=/bin/sh -c '[ -f ${INSTALL_DIR}/firewall-boot.nft ] && ${NFT_BIN} -f ${INSTALL_DIR}/firewall-boot.nft || true'
 
 [Install]
 WantedBy=multi-user.target

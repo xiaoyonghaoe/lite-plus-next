@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Web SPA
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build cross-platform Go binaries
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p release-dist
+          LDFLAGS="-s -w"
+
+          # Panel (Linux amd64 / arm64)
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-panel-linux-amd64 ./panel/cmd/lite-panel
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-panel-linux-arm64 ./panel/cmd/lite-panel
+
+          # Agent (Linux / macOS / Windows)
+          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-linux-amd64 ./agent/cmd/lite-agent
+          GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-linux-arm64 ./agent/cmd/lite-agent
+          GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-darwin-amd64 ./agent/cmd/lite-agent
+          GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-darwin-arm64 ./agent/cmd/lite-agent
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-windows-amd64.exe ./agent/cmd/lite-agent
+
+          # CLI (Linux amd64 / arm64)
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-ctl-linux-amd64 ./cmd/lite-ctl
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-ctl-linux-arm64 ./cmd/lite-ctl
+
+          # Package Web SPA
+          tar -czf release-dist/lite-web-dist.tar.gz -C web/dist .
+
+          # Generate SHA256 checksums
+          (cd release-dist && sha256sum * > checksums.txt)
+          ls -lh release-dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: Lite-Plus Next ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-dist/*

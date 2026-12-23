@@ -32,7 +32,7 @@ Lite-Plus Next 的 `cf-worker/` 目录基于 **Cloudflare Workers + Static Asset
 |---|---|---|
 | **项目名称（Worker 名称）** | `lite-plus-next` | 若自定义其他名称，需同步在下方构建变量中设置 `WORKER_NAME` |
 | **根目录（Root directory）** | `cf-worker` | **必填**（展开下方路径/高级设置填写） |
-| **构建命令（Build command）** | **留空** | Worker 源码为零第三方运行时依赖的原生 TypeScript，Wrangler 内置编译 |
+| **构建命令（Build command）** | `node -v` | Cloudflare 表单要求非空；Worker 源码为零第三方运行时依赖的原生 TypeScript，Wrangler 内置编译 |
 | **部署命令（Deploy command）** | `node scripts/deploy.mjs` | 自动从构建变量注入 `PUBLIC_KV` / `SSH_SECRET_KV` 绑定并调用 `npx wrangler deploy`，确保后续部署不会清空 KV 绑定且无需向 Git 提交私有 ID |
 | **预览命令（Preview command）** | `node scripts/deploy.mjs preview` | 可选，用于 PR 预览部署 |
 | **构建监视路径（Watch paths）** | `cf-worker/**` | **强烈推荐**：仅当 `cf-worker/` 目录代码变动时才触发重新部署；平时修改 Go 面板、前端或文档推送 GitHub **不会**触发 Worker 重复部署 |

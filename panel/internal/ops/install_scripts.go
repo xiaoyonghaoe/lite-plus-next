@@ -83,7 +83,7 @@ case "$ARCH" in
 esac
 
 if [ -z "$DOWNLOAD_URL" ]; then
-  DOWNLOAD_URL="https://github.com/lite-plus/lite-plus-next/releases/latest/download/lite-agent-linux-${GOARCH}"
+  DOWNLOAD_URL="https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/lite-agent-linux-${GOARCH}"
 fi
 
 # Create dedicated non-root system user & data directories
@@ -96,7 +96,8 @@ chmod 0750 "$INSTALL_DIR"
 curl -fsSL "$DOWNLOAD_URL" -o "${BIN_PATH}.tmp"
 chown root:root "${BIN_PATH}.tmp"
 chmod 0755 "${BIN_PATH}.tmp"
-mv "${BIN_PATH}.tmp" "$BIN_PATH"
+mv -f "${BIN_PATH}.tmp" "$BIN_PATH"
+command -v setcap >/dev/null 2>&1 && setcap cap_net_bind_service,cap_net_admin,cap_net_raw=ep "$BIN_PATH" || true
 
 EXTRA_ARGS=""
 if [ "$IGNORE_CERT" = "1" ]; then
@@ -259,7 +260,7 @@ case "$ARCH" in
 esac
 
 mkdir -p "$INSTALL_DIR"
-curl -fsSL "https://github.com/lite-plus/lite-plus-next/releases/latest/download/lite-agent-darwin-${GOARCH}" -o "${BIN_PATH}.tmp"
+curl -fsSL "https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/lite-agent-darwin-${GOARCH}" -o "${BIN_PATH}.tmp"
 chmod 0755 "${BIN_PATH}.tmp"
 mv "${BIN_PATH}.tmp" "$BIN_PATH"
 
@@ -294,7 +295,7 @@ func renderPublicWindowsInstallScript() string {
 		"        [Parameter(Mandatory=$true)][string]$Token,\n" +
 		"        [string]$ServiceName = \"lite-plus-agent\",\n" +
 		"        [string]$DataDir = \"C:\\ProgramData\\lite-plus-agent\",\n" +
-		"        [string]$DownloadUrl = \"https://github.com/lite-plus/lite-plus-next/releases/latest/download/lite-agent-windows-amd64.exe\"\n" +
+		"        [string]$DownloadUrl = \"https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/lite-agent-windows-amd64.exe\"\n" +
 		"    )\n" +
 		"    $HostPath = ($Panel -replace '^[a-zA-Z]+://', '').TrimEnd('/') -replace '/api/agent/ws$', ''\n" +
 		"    $WsEndpoint = \"wss://$HostPath/api/agent/ws\"\n" +

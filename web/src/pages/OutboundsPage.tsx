@@ -133,12 +133,13 @@ export function OutboundsPage() {
   }, [draft.tag]);
 
   const disabledSourceNodeUuid = useMemo(() => {
+    if (draft.protocol === 'freedom') return '';
     if (importServerUuid) return importServerUuid;
     if (draft.source_inbound_id) {
       return inbounds.find((i) => i.id === draft.source_inbound_id)?.node_uuid ?? '';
     }
     return '';
-  }, [importServerUuid, draft.source_inbound_id, inbounds]);
+  }, [draft.protocol, importServerUuid, draft.source_inbound_id, inbounds]);
 
   const openNew = () => {
     setDraft({
@@ -311,7 +312,7 @@ export function OutboundsPage() {
         protocol: draft.protocol,
         address: draft.protocol === 'freedom' ? '' : draft.address.trim(),
         port: draft.protocol === 'freedom' ? 0 : draft.port,
-        source_inbound_id: draft.source_inbound_id || null,
+        source_inbound_id: draft.protocol === 'freedom' ? null : draft.source_inbound_id || null,
         node_uuids: draft.node_uuids,
         enabled: draft.enabled,
         ...(secrets ? { secrets } : {}),
@@ -781,9 +782,20 @@ export function OutboundsPage() {
                 <span className="block text-muted-foreground">出站协议</span>
                 <AppSelect
                   value={draft.protocol}
-                  onValueChange={(val) =>
-                    setDraft({ ...draft, protocol: val as OutboundDraft['protocol'] })
-                  }
+                  onValueChange={(val) => {
+                    const nextProto = val as OutboundDraft['protocol'];
+                    if (nextProto === 'freedom') {
+                      setImportServerUuid('');
+                      setImportHint(null);
+                      setDraft((prev) => ({
+                        ...prev,
+                        protocol: nextProto,
+                        source_inbound_id: '',
+                      }));
+                    } else {
+                      setDraft((prev) => ({ ...prev, protocol: nextProto }));
+                    }
+                  }}
                   ariaLabel="选择出站协议"
                   className="bg-card"
                   options={[

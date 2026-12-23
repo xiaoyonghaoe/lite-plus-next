@@ -455,6 +455,18 @@ export function AppShell({ me, children }: AppShellProps) {
               />
               <span>WSS {wssRatio} 在线</span>
             </div>
+            <Button
+              variant="outline"
+              size="default"
+              asChild
+              className="h-8 gap-1.5 px-2.5"
+              title="打开公开探针首页 (/)"
+            >
+              <a href="/">
+                <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>探针页</span>
+              </a>
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button

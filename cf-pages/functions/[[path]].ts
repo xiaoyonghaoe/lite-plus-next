@@ -37,7 +37,7 @@ async function serveKVThemeFile(
   if (isHtml) {
     // On CF Pages public probe, admin/panel login MUST remain disabled (read-only edge isolation).
     const htmlText = new TextDecoder().decode(buf);
-    const guardSnippet = `<script>(function(){document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('a[href],button'):null;if(!el)return;var href=(el.getAttribute('href')||'').trim();if(href==='/login'||href==='/admin'||href.indexOf('/admin/')===0){e.preventDefault();e.stopPropagation();}},true);})();</script>`;
+    const guardSnippet = `<script>(function(){function isLoginLabel(s){if(!s)return false;var t=String(s).trim().toLowerCase();return /^(登录|登入|管理后台|进入后台|后台管理|后台|控制台|login|log in|sign in|admin|dashboard)$/.test(t);}document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('a[href],button'):null;if(!el)return;var href=(el.getAttribute('href')||'').trim();if(href==='/login'||href==='/admin'||href.indexOf('/admin/')===0){e.preventDefault();e.stopPropagation();return;}if(el.tagName==='BUTTON'&&(isLoginLabel(el.getAttribute('aria-label'))||isLoginLabel(el.getAttribute('title'))||isLoginLabel(el.textContent))){e.preventDefault();e.stopPropagation();}},true);})();</script>`;
     const patched = htmlText.includes('</body>')
       ? htmlText.replace('</body>', `${guardSnippet}</body>`)
       : `${htmlText}${guardSnippet}`;

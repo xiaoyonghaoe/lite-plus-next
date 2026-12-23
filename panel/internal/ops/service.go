@@ -33,6 +33,7 @@ type Service struct {
 	db       *sql.DB
 	keys     *crypto.KeyRing
 	hub      *ws.Hub
+	auth     *auth.Service
 	audit    *audit.Service
 	notifier notify.Notifier
 	billing  *billing.Service
@@ -220,6 +221,9 @@ func (s *Service) RegisterWSHandlers(hub *ws.Hub) {
 
 // RegisterRoutes mounts all Milestone 5 ops REST endpoints and attaches WSS handlers (matching api.ModuleRegistrar).
 func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
+	if deps.Auth != nil && s.auth == nil {
+		s.auth = deps.Auth
+	}
 	if deps.Audit != nil && s.audit == nil {
 		s.audit = deps.Audit
 	}
@@ -335,8 +339,10 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	// Read-only Komari-compatible Public Probe APIs & JSON-RPC 2.0 (HTTP POST + WebSocket)
 	mux.HandleFunc("GET /api/public", s.handleKomariPublic)
 	mux.HandleFunc("GET /api/me", s.handleKomariMe)
+	mux.HandleFunc("GET /api/version", s.handleKomariVersion)
 	mux.HandleFunc("GET /api/nodes", s.handleKomariNodes)
 	mux.HandleFunc("GET /api/clients", s.handleKomariClientsWS)
+	mux.HandleFunc("GET /api/task/ping", s.handleKomariPingTasks)
 	mux.HandleFunc("GET /api/recent", s.handleKomariRecent)
 	mux.HandleFunc("GET /api/recent/{uuid}", s.handleKomariRecent)
 	mux.HandleFunc("GET /api/records/load", s.handleKomariRecordsLoad)

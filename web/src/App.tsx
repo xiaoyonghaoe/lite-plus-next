@@ -96,9 +96,25 @@ function RootGate() {
     return (
       <Routes>
         <Route path="/" element={<PublicProbePage />} />
+        <Route path="/probe" element={<PublicProbePage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/admin" element={<Navigate to="/login" replace />} />
         <Route path="/admin/*" element={<Navigate to="/login" replace />} />
+        <Route path="/dashboard" element={<Navigate to="/login" replace />} />
+        <Route path="/servers" element={<Navigate to="/login" replace />} />
+        <Route path="/inbounds" element={<Navigate to="/login" replace />} />
+        <Route path="/outbounds" element={<Navigate to="/login" replace />} />
+        <Route path="/routes" element={<Navigate to="/login" replace />} />
+        <Route path="/users" element={<Navigate to="/login" replace />} />
+        <Route path="/decoy" element={<Navigate to="/login" replace />} />
+        <Route path="/stats" element={<Navigate to="/login" replace />} />
+        <Route path="/monitor" element={<Navigate to="/login" replace />} />
+        <Route path="/notify" element={<Navigate to="/login" replace />} />
+        <Route path="/billing" element={<Navigate to="/login" replace />} />
+        <Route path="/firewall" element={<Navigate to="/login" replace />} />
+        <Route path="/ai" element={<Navigate to="/login" replace />} />
+        <Route path="/settings-cf" element={<Navigate to="/login" replace />} />
+        <Route path="/cf-edge" element={<Navigate to="/login" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     );
@@ -109,6 +125,8 @@ function RootGate() {
       <Route path="/" element={<PublicProbePage />} />
       <Route path="/probe" element={<PublicProbePage />} />
       <Route path="/login" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/admin" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/admin/*" element={<Navigate to="/dashboard" replace />} />
       <Route
         path="*"
         element={

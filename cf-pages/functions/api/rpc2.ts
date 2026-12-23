@@ -64,11 +64,25 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
       id,
     };
   }
-  if (method === 'common:getPublicInfo') {
+  if (method === 'common:getPublicInfo' || method === 'public:getPublicSettings') {
     const meta = safeParse<Partial<ProbeMetaKV>>(await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta));
     return { jsonrpc: '2.0', result: buildKomariPublicData(meta), id };
   }
-  if (method === 'common:getNodes') {
+  if (method === 'public:listMetricDefinitions') {
+    return {
+      jsonrpc: '2.0',
+      result: [
+        { name: 'cpu.usage', retention_days: 3, unit: '%' },
+        { name: 'memory.used', retention_days: 3, unit: 'bytes' },
+        { name: 'disk.used', retention_days: 3, unit: 'bytes' },
+        { name: 'net.in.rate', retention_days: 3, unit: 'B/s' },
+        { name: 'net.out.rate', retention_days: 3, unit: 'B/s' },
+        { name: 'ping.latency_ms', retention_days: 3, unit: 'ms' },
+      ],
+      id,
+    };
+  }
+  if (method === 'common:getNodes' || method === 'public:getNodesInformation') {
     const [metaRaw, liveRaw] = await Promise.all([
       env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta),
       env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeLive),
@@ -79,10 +93,11 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
     const filterUuid = typeof req.params?.uuid === 'string' ? req.params.uuid.trim() : '';
 
     const nodes: Record<string, unknown> = {};
+    const nodesList: unknown[] = [];
     for (const m of meta?.nodes ?? []) {
       if (filterUuid && m.uuid !== filterUuid) continue;
       const l = liveMap.get(m.uuid);
-      nodes[m.uuid] = {
+      const entry = {
         uuid: m.uuid,
         name: m.name,
         cpu_name: '',
@@ -111,8 +126,14 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
         created_at: meta?.updated_at ?? '',
         updated_at: live?.updated_at ?? meta?.updated_at ?? '',
       };
+      nodes[m.uuid] = entry;
+      nodesList.push(entry);
     }
-    return { jsonrpc: '2.0', result: nodes, id };
+    return {
+      jsonrpc: '2.0',
+      result: method === 'public:getNodesInformation' ? nodesList : nodes,
+      id,
+    };
   }
   if (method === 'common:getNodesLatestStatus') {
     const [metaRaw, liveRaw] = await Promise.all([
@@ -166,9 +187,85 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
     }
     return { jsonrpc: '2.0', result: status, id };
   }
-  if (method === 'common:getRecords') {
+  if (method === 'public:getClientRecentRecords') {
     const uuid = typeof req.params?.uuid === 'string' ? req.params.uuid.trim() : '';
-    const type = typeof req.params?.type === 'string' ? req.params.type : 'load';
+    const [metaRaw, liveRaw] = await Promise.all([
+      env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta),
+      env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeLive),
+    ]);
+    const meta = safeParse<Partial<ProbeMetaKV>>(metaRaw);
+    const live = safeParse<Partial<ProbeLiveKV>>(liveRaw);
+    const m = (meta?.nodes ?? []).find((x) => x.uuid === uuid);
+    const n = (live?.nodes ?? []).find((x) => x.uuid === uuid);
+    if (!n) return { jsonrpc: '2.0', result: [], id };
+    const memTotal = m?.mem_total_bytes ?? 0;
+    const diskTotal = m?.disk_total_bytes ?? 0;
+    return {
+      jsonrpc: '2.0',
+      result: [
+        {
+          updated_at: n.last_seen_at || live?.updated_at || '',
+          cpu: { usage: n.cpu_pct },
+          ram: { used: Math.round((n.mem_pct / 100) * memTotal), total: memTotal },
+          swap: { used: 0, total: 0 },
+          load: { load1: n.load_1, load5: n.load_1, load15: n.load_1 },
+          disk: { used: Math.round((n.disk_pct / 100) * diskTotal), total: diskTotal },
+          network: {
+            up: n.net_up_bps,
+            down: n.net_down_bps,
+            totalUp: n.total_up_bytes,
+            totalDown: n.total_down_bytes,
+          },
+          connections: { tcp: 0, udp: 0 },
+          uptime: 0,
+          process: 0,
+          message: '',
+        },
+      ],
+      id,
+    };
+  }
+  if (method === 'public:getPingMetricStats') {
+    const entityId =
+      typeof req.params?.entity_id === 'string'
+        ? req.params.entity_id.trim()
+        : typeof req.params?.uuid === 'string'
+          ? req.params.uuid.trim()
+          : '';
+    const histRaw = await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeHistory);
+    const hist = safeParse<Partial<ProbeHistoryKV>>(histRaw);
+    const nodeHist = entityId ? hist?.by_node?.[entityId] : undefined;
+    const counts = new Map<string, { total: number; valid: number }>();
+    for (const pt of nodeHist?.ping ?? []) {
+      const cur = counts.get(pt.target) ?? { total: 0, valid: 0 };
+      cur.total += 1;
+      if (pt.loss_pct < 100 && pt.rtt_ms !== null && pt.rtt_ms > 0) cur.valid += 1;
+      counts.set(pt.target, cur);
+    }
+    const stats = Array.from(counts.entries()).map(([target, c]) => ({
+      entity_id: entityId,
+      task_id: stableTaskId(target),
+      total: c.total,
+      valid: c.valid,
+      loss: c.total > 0 ? Math.round(((c.total - c.valid) * 10000) / c.total) / 100 : 0,
+      loss_approximate: false,
+    }));
+    return { jsonrpc: '2.0', result: { stats }, id };
+  }
+  if (
+    method === 'common:getRecords' ||
+    method === 'public:getRecordsByUUID' ||
+    method === 'public:getPingRecords'
+  ) {
+    const uuid = typeof req.params?.uuid === 'string' ? req.params.uuid.trim() : '';
+    const type =
+      method === 'public:getPingRecords'
+        ? 'ping'
+        : method === 'public:getRecordsByUUID'
+          ? 'load'
+          : typeof req.params?.type === 'string'
+            ? req.params.type
+            : 'load';
     const [histRaw, metaRaw] = await Promise.all([
       env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeHistory),
       env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta),

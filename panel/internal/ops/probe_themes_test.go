@@ -183,6 +183,45 @@ func TestKomariThemeLifecycleAndRPC2(t *testing.T) {
 		t.Fatalf("expected cpu_name=AMD EPYC, got %v", rpcResp.Result[pubSrv.UUID]["cpu_name"])
 	}
 
+	// 6b. Verify Komari 1.5+ public:* JSON-RPC 2.0 methods used by Komari Glass & modern themes.
+	batchReq := `[
+		{"jsonrpc":"2.0","id":1,"method":"public:getPublicSettings"},
+		{"jsonrpc":"2.0","id":2,"method":"public:getNodesInformation"},
+		{"jsonrpc":"2.0","id":3,"method":"public:listMetricDefinitions"},
+		{"jsonrpc":"2.0","id":4,"method":"public:getRecordsByUUID","params":{"uuid":"` + pubSrv.UUID + `","hours":"24"}},
+		{"jsonrpc":"2.0","id":5,"method":"public:getPingRecords","params":{"uuid":"` + pubSrv.UUID + `","hours":"24"}},
+		{"jsonrpc":"2.0","id":6,"method":"public:getPingMetricStats","params":{"entity_id":"` + pubSrv.UUID + `","hours":1}}
+	]`
+	recBatch := httptest.NewRecorder()
+	svc.handleKomariRPC2(recBatch, httptest.NewRequest(http.MethodPost, "/api/rpc2", strings.NewReader(batchReq)))
+	if recBatch.Code != http.StatusOK {
+		t.Fatalf("public:* batch rpc2 status=%d body=%s", recBatch.Code, recBatch.Body.String())
+	}
+	var batchOut []struct {
+		ID     int             `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  any             `json:"error"`
+	}
+	if err := json.Unmarshal(recBatch.Body.Bytes(), &batchOut); err != nil {
+		t.Fatalf("decode batch rpc2: %v", err)
+	}
+	if len(batchOut) != 6 {
+		t.Fatalf("expected 6 batch responses, got %d", len(batchOut))
+	}
+	for _, item := range batchOut {
+		if item.Error != nil {
+			t.Fatalf("rpc id=%d returned error: %+v", item.ID, item.Error)
+		}
+	}
+	var nodesSlice []map[string]any
+	if err := json.Unmarshal(batchOut[1].Result, &nodesSlice); err != nil || len(nodesSlice) != 1 {
+		t.Fatalf("expected 1 node array from public:getNodesInformation, got %s", string(batchOut[1].Result))
+	}
+	var defs []map[string]any
+	if err := json.Unmarshal(batchOut[2].Result, &defs); err != nil || len(defs) < 6 {
+		t.Fatalf("expected >=6 metric defs from public:listMetricDefinitions, got %s", string(batchOut[2].Result))
+	}
+
 	// 7. Verify dynamic serving of /probe, /_next/static/*, non-conflicting /assets/*, and panel non-shadowing.
 	recProbe := httptest.NewRecorder()
 	if !svc.handleDynamicProbeTheme(recProbe, httptest.NewRequest(http.MethodGet, "/probe", nil)) {

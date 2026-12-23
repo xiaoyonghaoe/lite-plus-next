@@ -27,6 +27,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/api"
+	"github.com/lite-plus/lite-plus-next/panel/internal/auth"
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 )
@@ -1498,12 +1499,195 @@ type jsonRPC2Response struct {
 	ID      any            `json:"id"`
 }
 
-func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request) jsonRPC2Response {
+// flexInt unmarshals either JSON number (24) or quoted string ("24"), as Komari 1.5+ themes send hours as strings.
+type flexInt int
+
+func (f *flexInt) UnmarshalJSON(b []byte) error {
+	trimmed := strings.TrimSpace(string(b))
+	if trimmed == "" || trimmed == "null" {
+		*f = 0
+		return nil
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		trimmed = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+	}
+	if trimmed == "" {
+		*f = 0
+		return nil
+	}
+	v, err := strconv.Atoi(trimmed)
+	if err != nil {
+		if fv, ferr := strconv.ParseFloat(trimmed, 64); ferr == nil {
+			*f = flexInt(int(math.Round(fv)))
+			return nil
+		}
+		return err
+	}
+	*f = flexInt(v)
+	return nil
+}
+
+func (s *Service) currentAdminSession(r *http.Request) *auth.SessionInfo {
+	if r == nil || s.auth == nil {
+		return nil
+	}
+	c, err := r.Cookie(auth.SessionCookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return nil
+	}
+	sess, err := s.auth.ValidateSession(r.Context(), c.Value)
+	if err != nil {
+		return nil
+	}
+	return sess
+}
+
+func (s *Service) buildKomariMePayload(sess *auth.SessionInfo) map[string]any {
+	if sess != nil {
+		return map[string]any{
+			"logged_in":   true,
+			"sso_id":      "",
+			"sso_type":    "",
+			"username":    sess.Username,
+			"uuid":        sess.AdminID,
+			"2fa_enabled": false,
+		}
+	}
+	return map[string]any{
+		"logged_in":   false,
+		"sso_id":      "",
+		"sso_type":    "",
+		"username":    "",
+		"uuid":        "",
+		"2fa_enabled": false,
+	}
+}
+
+func (s *Service) buildKomariNodesSlice(ctx context.Context) ([]map[string]any, error) {
+	servers, err := s.ListServers(ctx, "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	nodesMap, err := s.buildKomariNodesMap(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(nodesMap))
+	for _, srv := range servers {
+		if srv.Hidden {
+			continue
+		}
+		if entry, ok := nodesMap[srv.UUID].(map[string]any); ok {
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) buildKomariMetricDefinitions() []map[string]any {
+	return []map[string]any{
+		{"name": "cpu.usage", "retention_days": 3, "unit": "%"},
+		{"name": "memory.used", "retention_days": 3, "unit": "bytes"},
+		{"name": "disk.used", "retention_days": 3, "unit": "bytes"},
+		{"name": "net.in.rate", "retention_days": 3, "unit": "B/s"},
+		{"name": "net.out.rate", "retention_days": 3, "unit": "B/s"},
+		{"name": "ping.latency_ms", "retention_days": 3, "unit": "ms"},
+	}
+}
+
+func (s *Service) buildKomariPingMetricStats(ctx context.Context, entityID string, hours int) map[string]any {
+	if hours <= 0 {
+		hours = 1
+	}
+	cutoff := s.now().UTC().Add(-time.Duration(hours) * time.Hour)
+	stats := make([]map[string]any, 0)
+
+	s.mu.RLock()
+	if nt, ok := s.telemetry[entityID]; ok {
+		tids := make([]string, 0, len(nt.pingSamples))
+		for tid := range nt.pingSamples {
+			tids = append(tids, tid)
+		}
+		sort.Strings(tids)
+		for _, tid := range tids {
+			pts := nt.pingSamples[tid]
+			var total, valid int
+			for _, pt := range pts {
+				if pt.ts.Before(cutoff) {
+					continue
+				}
+				total++
+				if pt.lossPct < 100 && pt.rttMs > 0 {
+					valid++
+				}
+			}
+			if total == 0 {
+				continue
+			}
+			lossPct := float64(total-valid) * 100.0 / float64(total)
+			stats = append(stats, map[string]any{
+				"entity_id":        entityID,
+				"task_id":          stableTaskIntID(tid),
+				"total":            total,
+				"valid":            valid,
+				"loss":             math.Round(lossPct*100) / 100,
+				"loss_approximate": false,
+			})
+		}
+	}
+	s.mu.RUnlock()
+
+	return map[string]any{"stats": stats}
+}
+
+func (s *Service) buildKomariPingTasks(ctx context.Context) []map[string]any {
+	targets, err := s.ListMonitorTargets(ctx, "latency")
+	if err != nil {
+		return []map[string]any{}
+	}
+	boundMap := make(map[string][]string)
+	rows, qerr := s.db.QueryContext(ctx, `
+		SELECT mb.target_id, mb.node_uuid
+		FROM monitor_bindings mb
+		JOIN servers s ON s.uuid = mb.node_uuid
+		WHERE s.hidden = 0
+		ORDER BY mb.node_uuid ASC
+	`)
+	if qerr == nil {
+		for rows.Next() {
+			var tid, nu string
+			if rows.Scan(&tid, &nu) == nil {
+				boundMap[tid] = append(boundMap[tid], nu)
+			}
+		}
+		_ = rows.Close()
+	}
+	out := make([]map[string]any, 0, len(targets))
+	for _, t := range targets {
+		interval := t.IntervalSec
+		if interval <= 0 {
+			interval = 60
+		}
+		clients := boundMap[t.ID]
+		if clients == nil {
+			clients = []string{}
+		}
+		out = append(out, map[string]any{
+			"id":       stableTaskIntID(t.ID),
+			"name":     t.Name,
+			"interval": interval,
+			"clients":  clients,
+		})
+	}
+	return out
+}
+
+func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request, sess *auth.SessionInfo) jsonRPC2Response {
 	res := jsonRPC2Response{JSONRPC: "2.0", ID: req.ID}
 	switch req.Method {
 	case "rpc.ping", "ping":
 		res.Result = "pong"
-	case "common:getPublicInfo":
+	case "common:getPublicInfo", "public:getPublicSettings":
 		res.Result = s.buildKomariPublicInfo(ctx)
 	case "common:getVersion":
 		res.Result = map[string]any{"version": api.Version, "hash": "lite-plus-next"}
@@ -1518,6 +1702,15 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request) j
 			return res
 		}
 		res.Result = nodes
+	case "public:getNodesInformation":
+		nodes, err := s.buildKomariNodesSlice(ctx)
+		if err != nil {
+			res.Error = &jsonRPC2Error{Code: -32603, Message: err.Error()}
+			return res
+		}
+		res.Result = nodes
+	case "public:listMetricDefinitions":
+		res.Result = s.buildKomariMetricDefinitions()
 	case "common:getNodesLatestStatus":
 		status, err := s.buildKomariNodesLatestStatus(ctx)
 		if err != nil {
@@ -1525,27 +1718,52 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request) j
 			return res
 		}
 		res.Result = status
+	case "public:getClientRecentRecords":
+		var p struct {
+			UUID string `json:"uuid"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		res.Result = s.buildKomariRecentRecords(strings.TrimSpace(p.UUID))
+	case "public:getRecordsByUUID":
+		var p struct {
+			UUID  string  `json:"uuid"`
+			Hours flexInt `json:"hours"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		res.Result = s.buildKomariLoadRecords(ctx, strings.TrimSpace(p.UUID), int(p.Hours))
+	case "public:getPingRecords":
+		var p struct {
+			UUID  string  `json:"uuid"`
+			Hours flexInt `json:"hours"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		res.Result = s.buildKomariPingRecords(ctx, strings.TrimSpace(p.UUID), int(p.Hours))
+	case "public:getPingMetricStats":
+		var p struct {
+			EntityID string  `json:"entity_id"`
+			UUID     string  `json:"uuid"`
+			Hours    flexInt `json:"hours"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		id := strings.TrimSpace(p.EntityID)
+		if id == "" {
+			id = strings.TrimSpace(p.UUID)
+		}
+		res.Result = s.buildKomariPingMetricStats(ctx, id, int(p.Hours))
 	case "common:getRecords":
 		var p struct {
-			Type  string `json:"type"`
-			UUID  string `json:"uuid"`
-			Hours int    `json:"hours"`
+			Type  string  `json:"type"`
+			UUID  string  `json:"uuid"`
+			Hours flexInt `json:"hours"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		if p.Type == "ping" {
-			res.Result = s.buildKomariPingRecords(ctx, strings.TrimSpace(p.UUID), p.Hours)
+			res.Result = s.buildKomariPingRecords(ctx, strings.TrimSpace(p.UUID), int(p.Hours))
 		} else {
-			res.Result = s.buildKomariLoadRecords(ctx, strings.TrimSpace(p.UUID), p.Hours)
+			res.Result = s.buildKomariLoadRecords(ctx, strings.TrimSpace(p.UUID), int(p.Hours))
 		}
 	case "common:getMe":
-		res.Result = map[string]any{
-			"logged_in":   false,
-			"sso_id":      "",
-			"sso_type":    "",
-			"username":    "",
-			"uuid":        "",
-			"2fa_enabled": false,
-		}
+		res.Result = s.buildKomariMePayload(sess)
 	default:
 		res.Error = &jsonRPC2Error{Code: -32601, Message: fmt.Sprintf("method %q not found", req.Method)}
 	}
@@ -1564,26 +1782,32 @@ func (s *Service) handleKomariPublic(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) handleKomariMe(w http.ResponseWriter, _ *http.Request) {
+func (s *Service) handleKomariMe(w http.ResponseWriter, r *http.Request) {
+	apierr.WriteJSON(w, http.StatusOK, s.buildKomariMePayload(s.currentAdminSession(r)))
+}
+
+func (s *Service) handleKomariVersion(w http.ResponseWriter, _ *http.Request) {
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{
-		"logged_in":   false,
-		"sso_id":      "",
-		"sso_type":    "",
-		"username":    "",
-		"uuid":        "",
-		"2fa_enabled": false,
+		"status": "success",
+		"data": map[string]any{
+			"version": api.Version,
+			"hash":    "lite-plus-next",
+		},
+	})
+}
+
+func (s *Service) handleKomariPingTasks(w http.ResponseWriter, r *http.Request) {
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   s.buildKomariPingTasks(r.Context()),
 	})
 }
 
 func (s *Service) handleKomariNodes(w http.ResponseWriter, r *http.Request) {
-	nodesMap, err := s.buildKomariNodesMap(r.Context(), "")
+	list, err := s.buildKomariNodesSlice(r.Context())
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
-	}
-	list := make([]any, 0, len(nodesMap))
-	for _, v := range nodesMap {
-		list = append(list, v)
 	}
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"status": "success", "data": list})
 }
@@ -1712,6 +1936,7 @@ func (s *Service) handleKomariClientsWS(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Service) handleKomariRPC2(w http.ResponseWriter, r *http.Request) {
+	sess := s.currentAdminSession(r)
 	// Support WebSocket JSON-RPC 2.0 upgrade (used by Komari RPC2Client autoConnect).
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -1734,7 +1959,7 @@ func (s *Service) handleKomariRPC2(w http.ResponseWriter, r *http.Request) {
 				_ = conn.Write(ctx, websocket.MessageText, b)
 				continue
 			}
-			resp := s.dispatchKomariRPC2(ctx, req)
+			resp := s.dispatchKomariRPC2(ctx, req, sess)
 			if req.ID != nil {
 				b, _ := json.Marshal(resp)
 				if err := conn.Write(ctx, websocket.MessageText, b); err != nil {
@@ -1766,7 +1991,7 @@ func (s *Service) handleKomariRPC2(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]jsonRPC2Response, 0, len(batch))
 		for _, item := range batch {
-			resp := s.dispatchKomariRPC2(r.Context(), item)
+			resp := s.dispatchKomariRPC2(r.Context(), item, sess)
 			if item.ID != nil {
 				out = append(out, resp)
 			}
@@ -1779,7 +2004,7 @@ func (s *Service) handleKomariRPC2(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteJSON(w, http.StatusBadRequest, jsonRPC2Response{JSONRPC: "2.0", Error: &jsonRPC2Error{Code: -32700, Message: "invalid JSON"}})
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, s.dispatchKomariRPC2(r.Context(), req))
+	apierr.WriteJSON(w, http.StatusOK, s.dispatchKomariRPC2(r.Context(), req, sess))
 }
 
 func (s *Service) isPanelInstalled(ctx context.Context) bool {
@@ -1790,9 +2015,15 @@ func (s *Service) isPanelInstalled(ctx context.Context) bool {
 	return cnt > 0
 }
 
-func (s *Service) hasSessionCookie(r *http.Request) bool {
-	c, err := r.Cookie("lite_session")
-	return err == nil && strings.TrimSpace(c.Value) != ""
+func (s *Service) hasValidSession(r *http.Request) bool {
+	if s.currentAdminSession(r) != nil {
+		return true
+	}
+	if s.auth == nil {
+		c, err := r.Cookie(auth.SessionCookieName)
+		return err == nil && strings.TrimSpace(c.Value) != ""
+	}
+	return false
 }
 
 // ── Dynamic Probe Theme Static Serving (/, /probe, /instance/*, /themes/*, /_next/*, fallback /assets/*) ──
@@ -1841,16 +2072,19 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 	// Built-in default theme falls through to SPA index.html -> React PublicProbePage at `/`.
 	if p == "/" && active != "default" && s.isPanelInstalled(r.Context()) {
 		idx := filepath.Join(s.probeThemesRoot(), active, "dist", "index.html")
-		if serveKomariThemeIndex(w, idx, false, !isPreview, s.hasSessionCookie(r)) {
+		if serveKomariThemeIndex(w, idx, false, !isPreview, s.hasValidSession(r)) {
 			return true
 		}
 	}
 
-	// 3. Public probe SPA entry routes: /probe, /probe/, /instance/<uuid>
-	if p == "/probe" || p == "/probe/" || strings.HasPrefix(p, "/instance/") {
+	// 3. Public probe SPA entry & detail routes: /probe, /probe/, /instance/<uuid>, /server/<uuid>, /node/<uuid>
+	if p == "/probe" || p == "/probe/" ||
+		strings.HasPrefix(p, "/instance/") ||
+		strings.HasPrefix(p, "/server/") ||
+		strings.HasPrefix(p, "/node/") {
 		if active != "default" {
 			idx := filepath.Join(s.probeThemesRoot(), active, "dist", "index.html")
-			if serveKomariThemeIndex(w, idx, p == "/probe" || p == "/probe/", !isPreview, s.hasSessionCookie(r)) {
+			if serveKomariThemeIndex(w, idx, p == "/probe" || p == "/probe/", !isPreview, s.hasValidSession(r)) {
 				return true
 			}
 		}
@@ -1924,18 +2158,74 @@ func serveKomariThemeIndex(w http.ResponseWriter, idxPath string, rewriteProbePa
 		}
 	}
 	if injectEntryBtn {
-		href := "/login"
-		label := "登录"
+		targetHref := "/login"
+		fallbackLabel := "登录"
 		if hasSession {
-			href = "/dashboard"
-			label = "管理后台"
+			targetHref = "/dashboard"
+			fallbackLabel = "管理后台"
 		}
-		entry := fmt.Sprintf(`<a id="lpn-panel-entry" href="%s" style="position:fixed;top:14px;right:16px;z-index:2147483647;display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;background:rgba(15,23,42,.82);color:#fff;border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.18)" onmouseover="this.style.opacity='0.9'" onmouseout="this.style.opacity='1'">%s</a><script>(function(){if(window.self!==window.top){var e=document.getElementById('lpn-panel-entry');if(e)e.style.display='none';}})();</script>`, href, label)
+		// Native theme login bridge (Panel only; never used on CF Pages):
+		// 1. Reuses the theme's OWN built-in Login / Admin button (e.g. Glass <a href="/admin">, Aperture Login <button>)
+		//    and navigates seamlessly in the same window to /login (when logged out) or /dashboard (when logged in).
+		// 2. Only mounts a subtle fallback top-right button if the theme renders NO built-in login/admin control at all.
+		bridge := fmt.Sprintf(`<script>(function(){
+if(window.self!==window.top)return;
+var TARGET=%q,LABEL=%q;
+function isLoginLabel(s){
+  if(!s)return false;
+  var t=String(s).trim().toLowerCase();
+  if(!t||t.length>28)return false;
+  return /^(登录|登入|管理后台|进入后台|后台管理|后台|控制台|login|log in|sign in|admin|dashboard)$/.test(t);
+}
+function isAdminOrLoginHref(href){
+  if(!href)return false;
+  var h=String(href).trim();
+  return h==='/admin'||h.indexOf('/admin/')===0||h==='/login'||h.indexOf('/login?')===0;
+}
+document.addEventListener('click',function(e){
+  if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;
+  var el=e.target&&e.target.closest?e.target.closest('a,button'):null;
+  if(!el||el.id==='lpn-panel-entry')return;
+  if(el.tagName==='A'&&isAdminOrLoginHref(el.getAttribute('href'))){
+    e.preventDefault();e.stopPropagation();
+    window.location.assign(TARGET);
+    return;
+  }
+  if(el.tagName==='BUTTON'&&!el.closest('form')){
+    var aria=el.getAttribute('aria-label')||'';
+    var title=el.getAttribute('title')||'';
+    var txt=(el.textContent||'').trim();
+    if(isLoginLabel(aria)||isLoginLabel(title)||isLoginLabel(txt)){
+      e.preventDefault();e.stopPropagation();
+      window.location.assign(TARGET);
+    }
+  }
+},true);
+function hasNativeEntry(){
+  if(document.querySelector('a[href="/admin"],a[href^="/admin/"],a[href="/login"]'))return true;
+  var btns=document.querySelectorAll('button');
+  for(var i=0;i<btns.length;i++){
+    var b=btns[i];
+    if(b.closest('form'))continue;
+    if(isLoginLabel(b.getAttribute('aria-label'))||isLoginLabel(b.getAttribute('title'))||isLoginLabel(b.textContent))return true;
+  }
+  return false;
+}
+window.setTimeout(function(){
+  if(hasNativeEntry()||document.getElementById('lpn-panel-entry'))return;
+  var a=document.createElement('a');
+  a.id='lpn-panel-entry';
+  a.href=TARGET;
+  a.textContent=LABEL;
+  a.style.cssText='position:fixed;top:14px;right:16px;z-index:2147483647;display:inline-flex;align-items:center;padding:6px 14px;border-radius:999px;background:rgba(15,23,42,.82);color:#fff;border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.18)';
+  document.body.appendChild(a);
+},900);
+})();</script>`, targetHref, fallbackLabel)
 		lower := strings.ToLower(html)
 		if bodyEnd := strings.LastIndex(lower, "</body>"); bodyEnd >= 0 {
-			html = html[:bodyEnd] + entry + html[bodyEnd:]
+			html = html[:bodyEnd] + bridge + html[bodyEnd:]
 		} else {
-			html += entry
+			html += bridge
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

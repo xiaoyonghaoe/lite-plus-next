@@ -180,6 +180,24 @@ func parseACMEAccountKey(der []byte) (stdcrypto.Signer, error) {
 	return nil, errors.New("unsupported acme account key format")
 }
 
+// DNS01ChallengeRecord represents one DNS-01 challenge TXT record to present before ACME validation.
+type DNS01ChallengeRecord struct {
+	Domain   string
+	TXTValue string
+}
+
+// BatchACMEIssuer is optionally implemented by ACMEIssuer engines (such as ACMEv2Issuer) to
+// present all DNS-01 TXT records for a multi-authorization order (e.g. apex + wildcard) in a
+// single batch before waiting for DNS propagation and calling ACME Accept.
+type BatchACMEIssuer interface {
+	IssueDNS01Batch(
+		ctx context.Context,
+		domains []string,
+		csrDER []byte,
+		presentAll func(ctx context.Context, records []DNS01ChallengeRecord) (cleanup func(context.Context) error, err error),
+	) (ACMEIssueResult, error)
+}
+
 // IssueDNS01 performs a full RFC 8555 ACME v2 DNS-01 order, challenge presentation/propagation,
 // deferred TXT cleanup, CSR finalization, and certificate chain retrieval.
 func (a *ACMEv2Issuer) IssueDNS01(
@@ -188,8 +206,47 @@ func (a *ACMEv2Issuer) IssueDNS01(
 	csrDER []byte,
 	present func(ctx context.Context, domain, txtValue string) (func(context.Context) error, error),
 ) (ACMEIssueResult, error) {
+	if present == nil {
+		return ACMEIssueResult{}, errors.New("dns-01 presenter callback is required")
+	}
+	return a.IssueDNS01Batch(ctx, domains, csrDER, func(pctx context.Context, records []DNS01ChallengeRecord) (func(context.Context) error, error) {
+		var cleanups []func(context.Context) error
+		runCleanups := func(cctx context.Context) error {
+			for _, fn := range cleanups {
+				if fn != nil {
+					_ = fn(cctx)
+				}
+			}
+			return nil
+		}
+		for _, rec := range records {
+			fn, err := present(pctx, rec.Domain, rec.TXTValue)
+			if err != nil {
+				_ = runCleanups(context.Background())
+				return nil, fmt.Errorf("present dns-01 txt for %s: %w", rec.Domain, err)
+			}
+			if fn != nil {
+				cleanups = append(cleanups, fn)
+			}
+		}
+		return runCleanups, nil
+	})
+}
+
+// IssueDNS01Batch presents all pending DNS-01 TXT records before accepting any authorization,
+// preventing wildcard orders (apex + *.domain sharing _acme-challenge.<domain>) from caching a
+// partial single-TXT RRset on DNS resolvers or Let's Encrypt MPIC vantage points.
+func (a *ACMEv2Issuer) IssueDNS01Batch(
+	ctx context.Context,
+	domains []string,
+	csrDER []byte,
+	presentAll func(ctx context.Context, records []DNS01ChallengeRecord) (cleanup func(context.Context) error, err error),
+) (ACMEIssueResult, error) {
 	if len(domains) == 0 {
 		return ACMEIssueResult{}, errors.New("no domains for ACME issuance")
+	}
+	if presentAll == nil {
+		return ACMEIssueResult{}, errors.New("dns-01 presenter callback is required")
 	}
 	csr, err := x509.ParseCertificateRequest(csrDER)
 	if err != nil {
@@ -238,15 +295,13 @@ func (a *ACMEv2Issuer) IssueDNS01(
 		return ACMEIssueResult{}, fmt.Errorf("acme authorize order: %w", err)
 	}
 
-	var cleanups []func(context.Context) error
-	defer func() {
-		for _, fn := range cleanups {
-			if fn != nil {
-				_ = fn(context.Background())
-			}
-		}
-	}()
-
+	type pendingAuthz struct {
+		authz      *acme.Authorization
+		chal       *acme.Challenge
+		baseDomain string
+		txtValue   string
+	}
+	var pending []pendingAuthz
 	for _, authzURL := range order.AuthzURLs {
 		authz, err := client.GetAuthorization(ctx, authzURL)
 		if err != nil {
@@ -271,22 +326,41 @@ func (a *ACMEv2Issuer) IssueDNS01(
 			return ACMEIssueResult{}, fmt.Errorf("acme compute dns-01 txt record: %w", err)
 		}
 		baseDomain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(authz.Identifier.Value)), "*.")
-		if present == nil {
-			return ACMEIssueResult{}, errors.New("dns-01 presenter callback is required")
+		pending = append(pending, pendingAuthz{
+			authz:      authz,
+			chal:       dnsChal,
+			baseDomain: baseDomain,
+			txtValue:   txtValue,
+		})
+	}
+
+	if len(pending) > 0 {
+		records := make([]DNS01ChallengeRecord, len(pending))
+		for i, p := range pending {
+			records[i] = DNS01ChallengeRecord{
+				Domain:   p.baseDomain,
+				TXTValue: p.txtValue,
+			}
 		}
-		cleanup, err := present(ctx, baseDomain, txtValue)
+		cleanup, err := presentAll(ctx, records)
 		if err != nil {
-			return ACMEIssueResult{}, fmt.Errorf("present dns-01 txt for %s: %w", baseDomain, err)
+			return ACMEIssueResult{}, err
 		}
 		if cleanup != nil {
-			cleanups = append(cleanups, cleanup)
+			defer func() {
+				_ = cleanup(context.Background())
+			}()
 		}
 
-		if _, err := client.Accept(ctx, dnsChal); err != nil {
-			return ACMEIssueResult{}, fmt.Errorf("acme accept dns-01 challenge for %s: %w", authz.Identifier.Value, err)
+		for _, p := range pending {
+			if _, err := client.Accept(ctx, p.chal); err != nil {
+				return ACMEIssueResult{}, fmt.Errorf("acme accept dns-01 challenge for %s: %w", p.authz.Identifier.Value, err)
+			}
 		}
-		if _, err := client.WaitAuthorization(ctx, authz.URI); err != nil {
-			return ACMEIssueResult{}, fmt.Errorf("acme wait authorization for %s: %w", authz.Identifier.Value, err)
+		for _, p := range pending {
+			if _, err := client.WaitAuthorization(ctx, p.authz.URI); err != nil {
+				return ACMEIssueResult{}, fmt.Errorf("acme wait authorization for %s: %w", p.authz.Identifier.Value, err)
+			}
 		}
 	}
 
@@ -662,7 +736,7 @@ func (s *Service) issueRootCert(ctx context.Context, certID, baseDomain, cfCredI
 		return fmt.Errorf("create root csr: %w", err)
 	}
 
-	res, err := s.acmeIssuer.IssueDNS01(ctx, domains, csrDER, s.makeDNSPresenter(cfCredID))
+	res, err := s.runACMEDNS01(ctx, domains, csrDER, cfCredID)
 	if err != nil {
 		return fmt.Errorf("acme dns-01 issue root cert: %w", err)
 	}
@@ -721,7 +795,7 @@ func (s *Service) issueNodeACMECert(ctx context.Context, certID, nodeUUID, domai
 		return err
 	}
 
-	res, err := s.acmeIssuer.IssueDNS01(ctx, domains, blk.Bytes, s.makeDNSPresenter(cfCredID))
+	res, err := s.runACMEDNS01(ctx, domains, blk.Bytes, cfCredID)
 	if err != nil {
 		return fmt.Errorf("acme dns-01 issue node cert: %w", err)
 	}
@@ -790,6 +864,47 @@ func verifyCSRDomains(csr *x509.CertificateRequest, expected []string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) runACMEDNS01(ctx context.Context, domains []string, csrDER []byte, cfCredID string) (ACMEIssueResult, error) {
+	if batchIssuer, ok := s.acmeIssuer.(BatchACMEIssuer); ok {
+		return batchIssuer.IssueDNS01Batch(ctx, domains, csrDER, s.makeBatchDNSPresenter(cfCredID))
+	}
+	return s.acmeIssuer.IssueDNS01(ctx, domains, csrDER, s.makeDNSPresenter(cfCredID))
+}
+
+func (s *Service) makeBatchDNSPresenter(cfCredID string) func(ctx context.Context, records []DNS01ChallengeRecord) (func(context.Context) error, error) {
+	return func(ctx context.Context, records []DNS01ChallengeRecord) (func(context.Context) error, error) {
+		if s.cfSvc == nil || cfCredID == "" {
+			return nil, errors.New("cloudflare service or credential not configured")
+		}
+		var cleanups []func(context.Context) error
+		runCleanups := func(cctx context.Context) error {
+			for _, fn := range cleanups {
+				if fn != nil {
+					_ = fn(cctx)
+				}
+			}
+			return nil
+		}
+		expected := make(map[string][]string, len(records))
+		for _, rec := range records {
+			fqdn, cleanup, err := s.cfSvc.PresentACMETXT(ctx, cfCredID, rec.Domain, rec.TXTValue)
+			if err != nil {
+				_ = runCleanups(context.Background())
+				return nil, fmt.Errorf("present dns-01 txt for %s: %w", rec.Domain, err)
+			}
+			if cleanup != nil {
+				cleanups = append(cleanups, cleanup)
+			}
+			expected[fqdn] = append(expected[fqdn], rec.TXTValue)
+		}
+		if err := s.cfSvc.WaitACMETXTAll(ctx, expected, 90*time.Second); err != nil {
+			_ = runCleanups(context.Background())
+			return nil, err
+		}
+		return runCleanups, nil
+	}
 }
 
 func (s *Service) makeDNSPresenter(cfCredID string) func(ctx context.Context, domain, txtValue string) (func(context.Context) error, error) {

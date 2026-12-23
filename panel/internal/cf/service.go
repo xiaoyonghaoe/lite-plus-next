@@ -121,7 +121,7 @@ func NewService(sqlDB *sql.DB, keys *crypto.KeyRing, apiClient API) *Service {
 		txtResolver:     NewDNS1111Resolver(),
 		now:             db.NowUTC,
 		txtPollInterval: 3 * time.Second,
-		txtSettleDelay:  2 * time.Second,
+		txtSettleDelay:  8 * time.Second,
 	}
 }
 
@@ -580,30 +580,62 @@ func (s *Service) PresentACMETXT(ctx context.Context, credID, domain, txtValue s
 }
 
 // WaitACMETXT polls 1.1.1.1:53 every txtPollInterval (default 3s) until expectedValue appears
-// (up to timeout, default 90s) and waits txtSettleDelay (default 2s) for stability.
+// (up to timeout, default 90s) and waits txtSettleDelay (default 8s) for global propagation stability.
 func (s *Service) WaitACMETXT(ctx context.Context, fqdn, expectedValue string, timeout time.Duration) error {
+	return s.WaitACMETXTAll(ctx, map[string][]string{fqdn: {expectedValue}}, timeout)
+}
+
+// WaitACMETXTAll polls 1.1.1.1:53 every txtPollInterval until every expected TXT value for every
+// FQDN is simultaneously visible (essential for wildcard orders where apex and *.domain share
+// the same _acme-challenge.<domain> FQDN), then waits txtSettleDelay once for global propagation.
+func (s *Service) WaitACMETXTAll(ctx context.Context, expected map[string][]string, timeout time.Duration) error {
+	if len(expected) == 0 {
+		return nil
+	}
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		txts, err := s.txtResolver.LookupTXT(ctx, fqdn)
-		if err == nil {
+		allFound := true
+		var missingFQDN string
+		for fqdn, wants := range expected {
+			if len(wants) == 0 {
+				continue
+			}
+			txts, err := s.txtResolver.LookupTXT(ctx, fqdn)
+			if err != nil {
+				allFound = false
+				missingFQDN = fqdn
+				break
+			}
+			seen := make(map[string]struct{}, len(txts))
 			for _, v := range txts {
-				if strings.Trim(v, `"`) == expectedValue {
-					if s.txtSettleDelay > 0 {
-						select {
-						case <-time.After(s.txtSettleDelay):
-						case <-ctx.Done():
-							return ctx.Err()
-						}
-					}
-					return nil
+				seen[strings.Trim(v, `"`)] = struct{}{}
+			}
+			for _, want := range wants {
+				if _, ok := seen[want]; !ok {
+					allFound = false
+					missingFQDN = fqdn
+					break
 				}
 			}
+			if !allFound {
+				break
+			}
+		}
+		if allFound {
+			if s.txtSettleDelay > 0 {
+				select {
+				case <-time.After(s.txtSettleDelay):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out waiting for TXT %s propagation on 1.1.1.1", fqdn)
+			return fmt.Errorf("timed out waiting for TXT %s propagation on 1.1.1.1", missingFQDN)
 		}
 		select {
 		case <-time.After(s.txtPollInterval):

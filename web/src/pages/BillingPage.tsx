@@ -207,6 +207,8 @@ export function BillingPage() {
   const nextMonthYear = Math.floor(nextMonthTotal / 12);
   const nextMonthNum = (nextMonthTotal % 12) + 1;
   const nextMonthYm = makeMonthKey(nextMonthYear, nextMonthNum);
+  const maxPlanTotal = now.getFullYear() * 12 + now.getMonth() + 12;
+  const maxPlanMonthYm = makeMonthKey(Math.floor(maxPlanTotal / 12), (maxPlanTotal % 12) + 1);
 
   const [calMode, setCalMode] = useState<CalMode>('month');
   const [calYear, setCalYear] = useState(now.getFullYear());
@@ -219,14 +221,18 @@ export function BillingPage() {
   // Local optimistic override map for upcoming renewal selection (`${ym}:${serverUuid}` -> boolean)
   const [selectionOverrides, setSelectionOverrides] = useState<Record<string, boolean>>({});
 
-  // Sync persisted renewal plan selections for the currently focused month (or next month by default)
+  // Sync persisted renewal plan selections ONLY when the focused month is within [currentYm, currentYm+12m].
   const focusedPlanMonth =
     calMode === 'day'
       ? makeMonthKey(calYear, calMonth)
       : selectedMonth !== null
         ? makeMonthKey(calYear, selectedMonth)
         : nextMonthYm;
-  const renewalPlanQuery = useBillingRenewalPlan(focusedPlanMonth, currency);
+  const validPlanMonth =
+    focusedPlanMonth >= currentYm && focusedPlanMonth <= maxPlanMonthYm
+      ? focusedPlanMonth
+      : null;
+  const renewalPlanQuery = useBillingRenewalPlan(validPlanMonth, currency);
 
   // Add non-renewal expense record modal (renewal is excluded)
   const [addOpen, setAddOpen] = useState(false);
@@ -263,11 +269,12 @@ export function BillingPage() {
 
   const persistedSelectionMap = useMemo(() => {
     const map = new Map<string, boolean>();
+    if (!validPlanMonth) return map;
     for (const item of renewalPlanQuery.data?.items ?? []) {
-      map.set(`${focusedPlanMonth}:${item.server_uuid}`, item.selected);
+      map.set(`${validPlanMonth}:${item.server_uuid}`, item.selected);
     }
     return map;
-  }, [renewalPlanQuery.data, focusedPlanMonth]);
+  }, [renewalPlanQuery.data, validPlanMonth]);
 
   const isUpcomingSelected = (row: LedgerDisplayRow): boolean => {
     if (!row.serverUuid) return true;
@@ -300,10 +307,14 @@ export function BillingPage() {
     if (byMonth.size === 0) return;
 
     setSelectionOverrides((prev) => ({ ...prev, ...nextOverrides }));
+    const persistEntries = [...byMonth.entries()].filter(
+      ([ym]) => ym >= currentYm && ym <= maxPlanMonthYm,
+    );
+    if (persistEntries.length === 0) return;
     setErrorState(null);
     try {
       await Promise.all(
-        [...byMonth.entries()].map(([target_month, selections]) =>
+        persistEntries.map(([target_month, selections]) =>
           updateSelectionsMutation.mutateAsync({ target_month, selections }),
         ),
       );

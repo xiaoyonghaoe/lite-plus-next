@@ -1760,11 +1760,14 @@ export function useRefreshFxRatesMutation() {
   });
 }
 
-export function useBillingRenewalPlan(month: string, currency: 'CNY' | 'USD') {
-  const qs = new URLSearchParams({ month, currency });
+export function useBillingRenewalPlan(month: string | null, currency: 'CNY' | 'USD') {
   return useQuery({
-    queryKey: ['billing', 'renewal-plan', month, currency],
-    queryFn: () => apiRequest<RenewalPlanResponse>(`/api/v1/billing/renewal-plan?${qs.toString()}`),
+    queryKey: ['billing', 'renewal-plan', month ?? '', currency],
+    enabled: Boolean(month),
+    queryFn: () => {
+      const qs = new URLSearchParams({ month: month ?? '', currency });
+      return apiRequest<RenewalPlanResponse>(`/api/v1/billing/renewal-plan?${qs.toString()}`);
+    },
     retry: false,
   });
 }

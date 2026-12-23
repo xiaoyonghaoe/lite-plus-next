@@ -354,10 +354,10 @@ func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNod
 			}
 		}
 
-		// Display name: "<inbound_name>" or "<inbound_name> - <virtual_name>" (Spec 2.3.3).
+		// Display name: "<inbound_name>" or "<inbound_name> [<virtual_name>]".
 		displayName := inbName
 		if virtName != "" {
-			displayName = fmt.Sprintf("%s - %s", inbName, virtName)
+			displayName = fmt.Sprintf("%s [%s]", inbName, virtName)
 		}
 
 		// Strip fingerprint for hysteria2 / tuic / plain TLS per Spec 2.1.B.

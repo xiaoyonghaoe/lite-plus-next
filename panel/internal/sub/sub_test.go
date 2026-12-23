@@ -301,7 +301,7 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Mihomo UA gets YAML with virtual inbound name "美国入口 - 芝加哥家宽" & all locked headers!
+	// 1. Mihomo UA gets YAML with virtual inbound name "美国入口 [芝加哥家宽]" & all locked headers!
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/s/"+rawToken, nil)
 	req.Header.Set("User-Agent", "Clash-Verge/2.0 (Clash.Meta)")
 	resp, err := ts.Client().Do(req)
@@ -318,7 +318,7 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 		!strings.Contains(resp.Header.Get("Subscription-Userinfo"), "upload=1234; download=5678;") {
 		t.Fatalf("missing locked headers: %+v", resp.Header)
 	}
-	if !strings.Contains(string(bodyBytes), "美国入口 - 芝加哥家宽") {
+	if !strings.Contains(string(bodyBytes), "美国入口 [芝加哥家宽]") {
 		t.Fatalf("expected virtual inbound node name in mihomo output, got:\n%s", string(bodyBytes))
 	}
 
@@ -335,7 +335,7 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 	}
 	for _, mustHave := range []string{
 		"carol",
-		"美国入口 - 芝加哥家宽",
+		"美国入口 [芝加哥家宽]",
 		"vless://",
 		"1.2.3.4:443",
 		"VLESS",
@@ -389,7 +389,7 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 		t.Fatalf("expected 1 concrete node in KV nodes_preview, got %+v", kvPayload.NodesPreview)
 	}
 	np := kvPayload.NodesPreview[0]
-	if np.Name != "美国入口 - 芝加哥家宽" || np.Protocol != "vless" || np.Security != "reality" || np.Address != "1.2.3.4" || np.Port != 443 || !strings.HasPrefix(np.URI, "vless://") {
+	if np.Name != "美国入口 [芝加哥家宽]" || np.Protocol != "vless" || np.Security != "reality" || np.Address != "1.2.3.4" || np.Port != 443 || !strings.HasPrefix(np.URI, "vless://") {
 		t.Fatalf("unexpected nodes_preview[0]: %+v", np)
 	}
 

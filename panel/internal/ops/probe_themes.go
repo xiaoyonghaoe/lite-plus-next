@@ -1632,6 +1632,85 @@ func (s *Service) handleKomariRecordsPing(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (s *Service) handleKomariClientsWS(w http.ResponseWriter, r *http.Request) {
+	buildPayload := func(ctx context.Context) ([]byte, error) {
+		statusMap, err := s.buildKomariNodesLatestStatus(ctx)
+		if err != nil {
+			return nil, err
+		}
+		online := make([]string, 0, len(statusMap))
+		data := make(map[string]any, len(statusMap))
+		for uuid, raw := range statusMap {
+			rec, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if isOn, _ := rec["online"].(bool); isOn {
+				online = append(online, uuid)
+			}
+			data[uuid] = map[string]any{
+				"updated_at": rec["time"],
+				"cpu":        map[string]any{"usage": rec["cpu"]},
+				"ram":        map[string]any{"used": rec["ram"], "total": rec["ram_total"]},
+				"swap":       map[string]any{"used": rec["swap"], "total": rec["swap_total"]},
+				"load":       map[string]any{"load1": rec["load"], "load5": rec["load5"], "load15": rec["load15"]},
+				"disk":       map[string]any{"used": rec["disk"], "total": rec["disk_total"]},
+				"network": map[string]any{
+					"up":        rec["net_out"],
+					"down":      rec["net_in"],
+					"totalUp":   rec["net_total_up"],
+					"totalDown": rec["net_total_down"],
+				},
+				"connections": map[string]any{"tcp": rec["connections"], "udp": rec["connections_udp"]},
+				"uptime":      rec["uptime"],
+				"process":     rec["process"],
+				"message":     "",
+			}
+		}
+		sort.Strings(online)
+		return json.Marshal(map[string]any{
+			"status": "success",
+			"data": map[string]any{
+				"online": online,
+				"data":   data,
+			},
+		})
+	}
+
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		payload, err := buildPayload(r.Context())
+		if err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(payload)
+		return
+	}
+
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	ctx := r.Context()
+	for {
+		_, _, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		payload, err := buildPayload(ctx)
+		if err != nil {
+			continue
+		}
+		if err := conn.Write(ctx, websocket.MessageText, payload); err != nil {
+			return
+		}
+	}
+}
+
 func (s *Service) handleKomariRPC2(w http.ResponseWriter, r *http.Request) {
 	// Support WebSocket JSON-RPC 2.0 upgrade (used by Komari RPC2Client autoConnect).
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
@@ -1748,9 +1827,7 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 	if p == "/probe" || p == "/probe/" || strings.HasPrefix(p, "/instance/") {
 		if active != "default" {
 			idx := filepath.Join(s.probeThemesRoot(), active, "dist", "index.html")
-			if info, err := os.Stat(idx); err == nil && !info.IsDir() {
-				w.Header().Set("Cache-Control", "no-store")
-				http.ServeFile(w, r, idx)
+			if serveKomariThemeIndex(w, idx, p == "/probe" || p == "/probe/") {
 				return true
 			}
 		}
@@ -1795,6 +1872,38 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 	}
 
 	return false
+}
+
+func serveKomariThemeIndex(w http.ResponseWriter, idxPath string, rewriteProbePath bool) bool {
+	info, err := os.Stat(idxPath)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	raw, err := os.ReadFile(idxPath)
+	if err != nil {
+		return false
+	}
+	html := string(raw)
+	if rewriteProbePath {
+		// Komari themes (Next.js App Router, React Router, Vue Router) expect pathname "/" at mount.
+		// Rewrite /probe -> / synchronously as the first script in <head> before theme JS hydrates.
+		shim := `<script>(function(){if(location.pathname==='/probe'||location.pathname==='/probe/'){try{history.replaceState(null,'','/'+location.search+location.hash);}catch(e){}}})();</script>`
+		lower := strings.ToLower(html)
+		if headPos := strings.Index(lower, "<head"); headPos >= 0 {
+			if closePos := strings.IndexByte(lower[headPos:], '>'); closePos >= 0 {
+				insertAt := headPos + closePos + 1
+				html = html[:insertAt] + shim + html[insertAt:]
+			} else {
+				html = shim + html
+			}
+		} else {
+			html = shim + html
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, html)
+	return true
 }
 
 func renderBuiltinProbeFallbackHTML(siteTitle string) string {

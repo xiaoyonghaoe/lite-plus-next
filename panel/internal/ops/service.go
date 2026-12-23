@@ -336,6 +336,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.HandleFunc("GET /api/public", s.handleKomariPublic)
 	mux.HandleFunc("GET /api/me", s.handleKomariMe)
 	mux.HandleFunc("GET /api/nodes", s.handleKomariNodes)
+	mux.HandleFunc("GET /api/clients", s.handleKomariClientsWS)
 	mux.HandleFunc("GET /api/recent", s.handleKomariRecent)
 	mux.HandleFunc("GET /api/recent/{uuid}", s.handleKomariRecent)
 	mux.HandleFunc("GET /api/records/load", s.handleKomariRecordsLoad)

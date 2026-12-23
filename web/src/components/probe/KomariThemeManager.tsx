@@ -69,7 +69,8 @@ export function KomariThemeManager() {
   const data = themesQuery.data;
   const themes = useMemo(() => data?.themes ?? [], [data?.themes]);
   const activeTheme = data?.active_theme ?? 'default';
-  const probeUrl = data?.probe_url ?? '/probe';
+  const probeUrl = data?.probe_url ?? '/';
+  const previewIframeSrc = probeUrl === '/' ? '/?preview=1' : `${probeUrl}?preview=1`;
   const configuredMarketUrl =
     marketQuery.data?.source_url || data?.market_url || OFFICIAL_MARKET_URL;
 
@@ -677,7 +678,7 @@ export function KomariThemeManager() {
           </div>
           <iframe
             key={activeTheme}
-            src={probeUrl}
+            src={previewIframeSrc}
             title={`Komari Theme Preview: ${activeTheme}`}
             className="w-full h-[480px] sm:h-[620px] border-0 bg-background"
           />

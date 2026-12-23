@@ -419,7 +419,11 @@ export function AppShell({ me, children }: AppShellProps) {
                 variant="outline"
                 size="sm"
                 className="flex-1 h-8 text-[var(--error)]"
-                onClick={() => logoutMutation.mutate()}
+                onClick={() =>
+                  logoutMutation.mutate(undefined, {
+                    onSettled: () => window.location.assign('/'),
+                  })
+                }
                 disabled={logoutMutation.isPending}
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -527,7 +531,11 @@ export function AppShell({ me, children }: AppShellProps) {
                 <DropdownMenuItem
                   className="text-[var(--error)] focus:text-[var(--error)]"
                   disabled={logoutMutation.isPending}
-                  onSelect={() => logoutMutation.mutate()}
+                  onSelect={() =>
+                    logoutMutation.mutate(undefined, {
+                      onSettled: () => window.location.assign('/'),
+                    })
+                  }
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   <span>退出登录</span>

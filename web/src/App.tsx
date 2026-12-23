@@ -106,7 +106,9 @@ function RootGate() {
 
   return (
     <Routes>
+      <Route path="/" element={<PublicProbePage />} />
       <Route path="/probe" element={<PublicProbePage />} />
+      <Route path="/login" element={<Navigate to="/dashboard" replace />} />
       <Route
         path="*"
         element={

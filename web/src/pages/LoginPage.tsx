@@ -148,7 +148,7 @@ export function LoginPage() {
         <Button
           variant="outline"
           size="default"
-          onClick={() => navigate('/')}
+          onClick={() => window.location.assign('/')}
           className="h-9 sm:h-8 gap-1.5 px-2.5 bg-card/90 backdrop-blur sm:mr-auto sm:pointer-events-auto"
         >
           <ArrowLeft className="h-3.5 w-3.5 text-muted-foreground" />

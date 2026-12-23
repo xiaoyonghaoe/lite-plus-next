@@ -304,7 +304,7 @@ func (s *Service) ListProbeThemes(ctx context.Context) (*ProbeThemesListResponse
 
 	return &ProbeThemesListResponse{
 		ActiveTheme: active,
-		ProbeURL:    "/probe",
+		ProbeURL:    "/",
 		MarketURL:   s.GetProbeThemeMarketURL(ctx),
 		Themes:      themes,
 	}, nil
@@ -1782,7 +1782,20 @@ func (s *Service) handleKomariRPC2(w http.ResponseWriter, r *http.Request) {
 	apierr.WriteJSON(w, http.StatusOK, s.dispatchKomariRPC2(r.Context(), req))
 }
 
-// ── Dynamic Probe Theme Static Serving (/probe, /instance/*, /themes/*, /_next/*, fallback /assets/*) ──
+func (s *Service) isPanelInstalled(ctx context.Context) bool {
+	var cnt int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM admins`).Scan(&cnt); err != nil {
+		return false
+	}
+	return cnt > 0
+}
+
+func (s *Service) hasSessionCookie(r *http.Request) bool {
+	c, err := r.Cookie("lite_session")
+	return err == nil && strings.TrimSpace(c.Value) != ""
+}
+
+// ── Dynamic Probe Theme Static Serving (/, /probe, /instance/*, /themes/*, /_next/*, fallback /assets/*) ──
 
 func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
@@ -1822,12 +1835,22 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 	}
 
 	active := s.GetActiveProbeTheme(r.Context())
+	isPreview := r.URL.Query().Get("preview") == "1"
 
-	// 2. Public probe SPA entry routes: /probe, /probe/, /instance/<uuid>
+	// 2. Native root probe `/` (just like Lite-Plus / Komari!) when panel is installed and a Komari theme is active.
+	// Built-in default theme falls through to SPA index.html -> React PublicProbePage at `/`.
+	if p == "/" && active != "default" && s.isPanelInstalled(r.Context()) {
+		idx := filepath.Join(s.probeThemesRoot(), active, "dist", "index.html")
+		if serveKomariThemeIndex(w, idx, false, !isPreview, s.hasSessionCookie(r)) {
+			return true
+		}
+	}
+
+	// 3. Public probe SPA entry routes: /probe, /probe/, /instance/<uuid>
 	if p == "/probe" || p == "/probe/" || strings.HasPrefix(p, "/instance/") {
 		if active != "default" {
 			idx := filepath.Join(s.probeThemesRoot(), active, "dist", "index.html")
-			if serveKomariThemeIndex(w, idx, p == "/probe" || p == "/probe/") {
+			if serveKomariThemeIndex(w, idx, p == "/probe" || p == "/probe/", !isPreview, s.hasSessionCookie(r)) {
 				return true
 			}
 		}
@@ -1874,7 +1897,7 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 	return false
 }
 
-func serveKomariThemeIndex(w http.ResponseWriter, idxPath string, rewriteProbePath bool) bool {
+func serveKomariThemeIndex(w http.ResponseWriter, idxPath string, rewriteProbePath, injectEntryBtn, hasSession bool) bool {
 	info, err := os.Stat(idxPath)
 	if err != nil || info.IsDir() {
 		return false
@@ -1898,6 +1921,21 @@ func serveKomariThemeIndex(w http.ResponseWriter, idxPath string, rewriteProbePa
 			}
 		} else {
 			html = shim + html
+		}
+	}
+	if injectEntryBtn {
+		href := "/login"
+		label := "登录"
+		if hasSession {
+			href = "/dashboard"
+			label = "管理后台"
+		}
+		entry := fmt.Sprintf(`<a id="lpn-panel-entry" href="%s" style="position:fixed;top:14px;right:16px;z-index:2147483647;display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;background:rgba(15,23,42,.82);color:#fff;border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.18)" onmouseover="this.style.opacity='0.9'" onmouseout="this.style.opacity='1'">%s</a><script>(function(){if(window.self!==window.top){var e=document.getElementById('lpn-panel-entry');if(e)e.style.display='none';}})();</script>`, href, label)
+		lower := strings.ToLower(html)
+		if bodyEnd := strings.LastIndex(lower, "</body>"); bodyEnd >= 0 {
+			html = html[:bodyEnd] + entry + html[bodyEnd:]
+		} else {
+			html += entry
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

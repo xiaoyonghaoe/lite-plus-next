@@ -7,7 +7,7 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMe } from '@/api/auth';
 import { Button } from '@/components/ui/button';
@@ -251,26 +251,27 @@ export function PublicProbePage() {
       })
     : '--:--';
 
-  // If a custom Komari theme is active, render it full-viewport with a top-right Login button
+  // If a custom Komari theme is active, perform a full-page load to `/` so the backend
+  // serves the Komari theme natively at root `/` with zero iframe nesting!
+  useEffect(() => {
+    if (activeTheme !== 'default') {
+      const guardKey = 'lpn_native_probe_reload';
+      if (window.location.pathname !== '/' || sessionStorage.getItem(guardKey) !== activeTheme) {
+        try {
+          sessionStorage.setItem(guardKey, activeTheme);
+        } catch {
+          // ignore storage restrictions
+        }
+        window.location.replace('/');
+      }
+    }
+  }, [activeTheme]);
+
   if (activeTheme !== 'default') {
     return (
-      <div className="fixed inset-0 w-full h-[100dvh] bg-background">
-        <div className="fixed top-3 right-3 z-50 flex items-center gap-1.5">
-          <Button
-            size="sm"
-            onClick={() => navigate(isLoggedIn ? '/dashboard' : '/login')}
-            className="shadow-md backdrop-blur-md bg-primary/95 hover:bg-primary"
-          >
-            <LogIn className="h-3.5 w-3.5" />
-            <span>{isLoggedIn ? '进入后台' : '登录'}</span>
-          </Button>
-        </div>
-        <iframe
-          key={activeTheme}
-          src="/probe"
-          title={`${siteTitle} · 探针`}
-          className="w-full h-full border-0 bg-background"
-        />
+      <div className="min-h-[100dvh] flex items-center justify-center gap-2 bg-background text-muted-foreground text-xs">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        <span>正在切换至 {activeTheme} 探针主题...</span>
       </div>
     );
   }

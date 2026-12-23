@@ -46,17 +46,19 @@ jobs:
         run: |
           mkdir -p release-dist
           LDFLAGS="-s -w"
+          AGENT_TAGS="with_utls,with_quic,with_gvisor"
+          AGENT_LDFLAGS="-s -w -X github.com/sagernet/sing-box/constant.Version=1.14.3"
 
           # Panel (Linux amd64 / arm64)
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-panel-linux-amd64 ./panel/cmd/lite-panel
           GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-panel-linux-arm64 ./panel/cmd/lite-panel
 
-          # Agent (Linux / macOS / Windows)
-          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-linux-amd64 ./agent/cmd/lite-agent
-          GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-linux-arm64 ./agent/cmd/lite-agent
-          GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-darwin-amd64 ./agent/cmd/lite-agent
-          GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-darwin-arm64 ./agent/cmd/lite-agent
-          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-agent-windows-amd64.exe ./agent/cmd/lite-agent
+          # Agent (Linux / macOS / Windows — MUST include with_utls,with_quic,with_gvisor for REALITY/Hysteria2/TUIC)
+          GOOS=linux   GOARCH=amd64 go build -trimpath -tags "$AGENT_TAGS" -ldflags="$AGENT_LDFLAGS" -o release-dist/lite-agent-linux-amd64 ./agent/cmd/lite-agent
+          GOOS=linux   GOARCH=arm64 go build -trimpath -tags "$AGENT_TAGS" -ldflags="$AGENT_LDFLAGS" -o release-dist/lite-agent-linux-arm64 ./agent/cmd/lite-agent
+          GOOS=darwin  GOARCH=amd64 go build -trimpath -tags "$AGENT_TAGS" -ldflags="$AGENT_LDFLAGS" -o release-dist/lite-agent-darwin-amd64 ./agent/cmd/lite-agent
+          GOOS=darwin  GOARCH=arm64 go build -trimpath -tags "$AGENT_TAGS" -ldflags="$AGENT_LDFLAGS" -o release-dist/lite-agent-darwin-arm64 ./agent/cmd/lite-agent
+          GOOS=windows GOARCH=amd64 go build -trimpath -tags "$AGENT_TAGS" -ldflags="$AGENT_LDFLAGS" -o release-dist/lite-agent-windows-amd64.exe ./agent/cmd/lite-agent
 
           # CLI (Linux amd64 / arm64)
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o release-dist/lite-ctl-linux-amd64 ./cmd/lite-ctl

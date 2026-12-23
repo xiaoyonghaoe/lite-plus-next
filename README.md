@@ -204,9 +204,9 @@ cd lite-plus-next
 
 # 1. 编译 Go 二进制产物（输出至 ./bin/）
 make build-bins
-# 等价手动命令：
+# 等价手动命令（注意 lite-agent 必须携带 with_utls,with_quic,with_gvisor 才能支持 REALITY / Hysteria2 / TUIC）：
 # CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lite-panel ./panel/cmd/lite-panel
-# CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lite-agent ./agent/cmd/lite-agent
+# CGO_ENABLED=0 go build -trimpath -tags with_utls,with_quic,with_gvisor -ldflags="-s -w -X github.com/sagernet/sing-box/constant.Version=1.14.3" -o bin/lite-agent ./agent/cmd/lite-agent
 # CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lite-ctl   ./cmd/lite-ctl
 
 # 2. 编译前端 SPA（输出至 ./web/dist/）
@@ -221,14 +221,14 @@ cd ..
 ```bash
 mkdir -p dist
 
-# Linux amd64
+# Linux amd64（lite-agent 必须带 -tags with_utls,with_quic,with_gvisor）
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/lite-panel-linux-amd64 ./panel/cmd/lite-panel
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/lite-agent-linux-amd64 ./agent/cmd/lite-agent
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags with_utls,with_quic,with_gvisor -ldflags="-s -w -X github.com/sagernet/sing-box/constant.Version=1.14.3" -o dist/lite-agent-linux-amd64 ./agent/cmd/lite-agent
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/lite-ctl-linux-amd64   ./cmd/lite-ctl
 
 # Linux arm64
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lite-panel-linux-arm64 ./panel/cmd/lite-panel
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lite-agent-linux-arm64 ./agent/cmd/lite-agent
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags with_utls,with_quic,with_gvisor -ldflags="-s -w -X github.com/sagernet/sing-box/constant.Version=1.14.3" -o dist/lite-agent-linux-arm64 ./agent/cmd/lite-agent
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lite-ctl-linux-arm64   ./cmd/lite-ctl
 
 # 打包前端静态资源与生成 SHA256 校验清单

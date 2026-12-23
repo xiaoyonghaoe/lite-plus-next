@@ -1162,13 +1162,16 @@ export function InboundsPage() {
 
   const handleSelfCheck = async (inb: InboundItem) => {
     setErrorState(null);
+    setNotice(null);
     try {
       const res = await checkMutation.mutateAsync({ id: inb.id, node_uuid: inb.node_uuid });
-      setNotice(
-        res.ok
-          ? `入站「${inb.name}」连通性自检通过（${res.rtt_ms !== null ? `${res.rtt_ms}ms` : '--'} · ${res.detail}）`
-          : `入站「${inb.name}」自检异常：${res.detail}`,
-      );
+      if (res.ok) {
+        setNotice(
+          `入站「${inb.name}」连通性自检通过（${res.rtt_ms !== null ? `${res.rtt_ms}ms` : '--'} · ${res.detail}）`,
+        );
+      } else {
+        setErrorState(new Error(`入站「${inb.name}」自检异常：${res.detail}`));
+      }
     } catch (err) {
       setErrorState(err);
     }

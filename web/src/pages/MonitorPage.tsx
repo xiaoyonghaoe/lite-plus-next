@@ -244,7 +244,7 @@ export function MonitorPage() {
           });
         }
         if (res.error && hops.length === 0) {
-          setNotice(`${serverName} → ${target.name} 路由探测失败：${res.error}`);
+          setErrorState(new Error(`${serverName} → ${target.name} 路由探测失败：${res.error}`));
         } else {
           const hopIps = hops
             .filter((h) => h.ip)

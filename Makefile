@@ -2,18 +2,20 @@
 
 export CGO_ENABLED := 0
 export GOPROXY := https://goproxy.cn,direct
+AGENT_TAGS := with_utls,with_quic,with_gvisor
+AGENT_LDFLAGS := -s -w -X github.com/sagernet/sing-box/constant.Version=1.14.3
 
 test:
-	CGO_ENABLED=0 go test -v ./...
+	CGO_ENABLED=0 go test -tags $(AGENT_TAGS) -v ./...
 
 build:
-	CGO_ENABLED=0 go build ./...
+	CGO_ENABLED=0 go build -tags $(AGENT_TAGS) ./...
 
 build-bins:
 	mkdir -p bin
-	CGO_ENABLED=0 go build -o bin/lite-panel ./panel/cmd/lite-panel
-	CGO_ENABLED=0 go build -o bin/lite-agent ./agent/cmd/lite-agent
-	CGO_ENABLED=0 go build -o bin/lite-ctl ./cmd/lite-ctl
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lite-panel ./panel/cmd/lite-panel
+	CGO_ENABLED=0 go build -trimpath -tags $(AGENT_TAGS) -ldflags="$(AGENT_LDFLAGS)" -o bin/lite-agent ./agent/cmd/lite-agent
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lite-ctl ./cmd/lite-ctl
 
 web-gen:
 	cd web && npm run gen:api

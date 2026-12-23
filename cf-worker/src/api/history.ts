@@ -1,5 +1,5 @@
-import { jsonResponse, loadCFSMKVData, resolveSlotsFromKV } from '../../lib/cfsm';
-import type { EdgeEnv } from '../../types';
+import { jsonResponse, loadCFSMKVData, resolveSlotsFromKV } from '../lib/cfsm';
+import type { EdgeEnv } from '../types';
 
 export async function handleCfsmHistoryAllApi(request: Request, env: EdgeEnv): Promise<Response> {
   const url = new URL(request.url);
@@ -75,7 +75,3 @@ export async function handleCfsmHistoryAllApi(request: Request, env: EdgeEnv): P
 
   return jsonResponse(rows);
 }
-
-export const onRequestGet: PagesFunction<EdgeEnv> = async (context) => {
-  return handleCfsmHistoryAllApi(context.request, context.env);
-};

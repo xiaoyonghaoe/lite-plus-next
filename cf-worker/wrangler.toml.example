@@ -1,0 +1,24 @@
+# Copy to wrangler.local.toml for manual local `npx wrangler deploy -c wrangler.local.toml`,
+# OR set PUBLIC_KV_ID / SSH_SECRET_KV_ID in Cloudflare Workers Builds environment variables
+# and use `node scripts/deploy.mjs` as the Deploy command (no secrets committed to Git!).
+
+name = "lite-plus-next"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+keep_vars = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+# Isolated Public KV Namespace (subscriptions + sanitized public probe wall)
+[[kv_namespaces]]
+binding = "PUBLIC_KV"
+id = "REPLACE_WITH_PUBLIC_KV_NAMESPACE_ID"
+
+# Strictly Isolated Secret KV Namespace (probe_admin_uuid + ssh:totp_secret + ssh:cmd_queue)
+# NEVER bind this namespace to any public read-only endpoint!
+[[kv_namespaces]]
+binding = "SSH_SECRET_KV"
+id = "REPLACE_WITH_SSH_SECRET_KV_NAMESPACE_ID"

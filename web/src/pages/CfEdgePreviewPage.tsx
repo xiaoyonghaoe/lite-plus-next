@@ -64,7 +64,7 @@ export function CfEdgePreviewPage() {
         />
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Cloud className="h-3.5 w-3.5 text-primary" />
-          <span>CF Pages 公开探针与管理面隔离运行</span>
+          <span>Cloudflare Worker 公开探针与管理面隔离运行</span>
         </div>
       </div>
 

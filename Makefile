@@ -22,7 +22,7 @@ web-check:
 	cd web && npm run gen:api && npm run typecheck && npm run lint && npm run build
 
 cf-check:
-	cd cf-pages && npm run typecheck
+	cd cf-worker && npm run typecheck && npm test
 
 verify: test build web-check cf-check
 

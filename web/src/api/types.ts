@@ -754,20 +754,6 @@ export interface DashboardSummary {
   daily_billed_30d: Array<{ date: string; gib: number }>;
 }
 
-export interface InstalledProbeTheme {
-  short: string;
-  name: string;
-  description: string;
-  version: string;
-  author: string;
-  url?: string;
-  preview_url?: string;
-  tags?: string[];
-  builtin: boolean;
-  active: boolean;
-  settings: Record<string, unknown>;
-}
-
 export interface CFSMMarketTheme {
   id: string;
   short: string;
@@ -800,9 +786,10 @@ export interface CFSMThemeCommit {
 
 export interface ProbeThemesListResponse {
   active_theme: string;
-  active_theme_url?: string;
+  active_theme_url: string;
+  builtin_url?: string;
+  is_builtin: boolean;
   probe_url: string;
   market_url?: string;
   theme_options?: Record<string, unknown>;
-  themes: InstalledProbeTheme[];
 }

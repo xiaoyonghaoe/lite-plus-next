@@ -13,11 +13,9 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
@@ -26,20 +24,16 @@ import (
 )
 
 const (
-	KVKeyProbeLive             = "probe:live"
-	KVKeyProbeHistory          = "probe:history"
-	KVKeyProbeMeta             = "probe:meta"
-	KVKeyProbeThemeActive      = "probe:theme:active"
-	KVKeyProbeThemeManifestPfx = "probe:theme:manifest:"
-	KVKeyProbeThemeFilePfx     = "probe:theme:file:"
-	KVKeySSHCmdQueue           = "ssh:cmd_queue"
-	KVKeySSHStatusPfx          = "ssh:status:"
+	KVKeyProbeLive    = "probe:live"
+	KVKeyProbeHistory = "probe:history"
+	KVKeyProbeMeta    = "probe:meta"
+	KVKeySSHCmdQueue  = "ssh:cmd_queue"
+	KVKeySSHStatusPfx = "ssh:status:"
 
 	cfPublicKVTokenAAD = "cf_edge_config:public_kv_token"
 	cfSSHKVTokenAAD    = "cf_edge_config:ssh_kv_token"
 	sshCmdMaxWindow    = 2 * time.Minute
 	sshQueuePollEvery  = 12 * time.Second
-	maxKVThemeFileSize = 20 << 20 // 20 MiB per-file safety cap (CF KV limit is 25 MiB)
 )
 
 // KVClient abstracts Cloudflare Workers KV REST operations for testability and decoupling.
@@ -201,10 +195,12 @@ type SanitizedRouteItem struct {
 	OK    bool   `json:"ok"`
 }
 
-// SanitizedProbeMeta is written to PUBLIC_KV under "probe:meta" (aligned with cf-pages/functions/types.ts ProbeMetaKV).
+// SanitizedProbeMeta is written to PUBLIC_KV under "probe:meta" (aligned with cf-worker/src/types.ts ProbeMetaKV).
 type SanitizedProbeMeta struct {
 	SiteTitle     string                   `json:"site_title"`
+	SubPath       string                   `json:"sub_path,omitempty"`
 	Theme         string                   `json:"theme,omitempty"`
+	ThemeURL      string                   `json:"theme_url,omitempty"`
 	ThemeOptions  map[string]any           `json:"theme_options,omitempty"`
 	ThemeSettings map[string]any           `json:"theme_settings,omitempty"`
 	CustomCTName  string                   `json:"custom_ct_name,omitempty"`
@@ -303,11 +299,21 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 
 	live := &SanitizedProbeLive{UpdatedAt: nowStr, Nodes: make([]SanitizedProbeLiveNode, 0)}
 	activeTheme := s.GetActiveProbeTheme(ctx)
+	activeThemeURL := s.GetActiveProbeThemeURL(ctx)
 	themeOpts := s.GetCFSMThemeOptions(ctx)
+	subPath := "s"
+	var rawSubPath string
+	if err := s.db.QueryRowContext(ctx, `SELECT sub_path FROM cf_edge_config WHERE id = 1`).Scan(&rawSubPath); err == nil {
+		if cleaned := strings.Trim(strings.TrimSpace(rawSubPath), "/"); cleaned != "" {
+			subPath = cleaned
+		}
+	}
 	slots := s.resolveCFSMLatencySlots(ctx)
 	meta := &SanitizedProbeMeta{
 		SiteTitle:     siteTitle,
+		SubPath:       subPath,
 		Theme:         activeTheme,
+		ThemeURL:      activeThemeURL,
 		ThemeOptions:  themeOpts,
 		ThemeSettings: themeOpts,
 		CustomCTName:  slots.slotNames["ct"],
@@ -615,12 +621,16 @@ func (s *Service) SyncPublicProbeToKV(ctx context.Context, stateFlip bool) (push
 	shouldPushHist := s.lastProbeHist.IsZero() || now.Sub(s.lastProbeHist) >= 30*time.Minute
 	metaHashPayload, _ := json.Marshal(struct {
 		SiteTitle     string                   `json:"site_title"`
+		SubPath       string                   `json:"sub_path"`
 		Theme         string                   `json:"theme"`
+		ThemeURL      string                   `json:"theme_url"`
 		ThemeSettings map[string]any           `json:"theme_settings"`
 		Nodes         []SanitizedProbeMetaNode `json:"nodes"`
 	}{
 		SiteTitle:     meta.SiteTitle,
+		SubPath:       meta.SubPath,
 		Theme:         meta.Theme,
+		ThemeURL:      meta.ThemeURL,
 		ThemeSettings: meta.ThemeSettings,
 		Nodes:         meta.Nodes,
 	})
@@ -662,16 +672,6 @@ func (s *Service) SyncPublicProbeToKV(ctx context.Context, stateFlip bool) (push
 	return pushedKeys, nil
 }
 
-// CFProbeThemeActive is stored in PUBLIC_KV under "probe:theme:active" (and per-theme manifest)
-// so deployed Cloudflare Pages can switch CFSM themes live without redeploying!
-type CFProbeThemeActive struct {
-	Short        string            `json:"short"`
-	Version      string            `json:"version,omitempty"`
-	BundleSHA256 string            `json:"bundle_sha256,omitempty"`
-	Files        map[string]string `json:"files,omitempty"`
-	UpdatedAt    string            `json:"updated_at"`
-}
-
 func probeThemeContentType(webPath string) string {
 	switch strings.ToLower(filepath.Ext(webPath)) {
 	case ".html", ".htm":
@@ -710,170 +710,12 @@ func probeThemeContentType(webPath string) string {
 	}
 }
 
-func (s *Service) triggerProbeThemeCFSyncAsync() {
+func (s *Service) triggerPublicProbeMetaSyncAsync() {
 	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = s.SyncProbeThemeToKV(bgCtx)
+		_, _ = s.SyncPublicProbeToKV(bgCtx, false)
 	}()
-}
-
-// SyncProbeThemeToKV syncs the currently active CFSM probe theme's assets and manifest
-// to Cloudflare PUBLIC_KV so a deployed CF Pages probe switches themes live with zero redeploys.
-// If the theme's bundle_sha256 is already uploaded in PUBLIC_KV, only the active pointer + probe:meta are updated.
-func (s *Service) SyncProbeThemeToKV(ctx context.Context) (bool, error) {
-	if s.kv == nil {
-		return false, nil
-	}
-	acct, ns, token, _, ok, err := s.loadPublicKVCreds(ctx)
-	if err != nil || !ok {
-		return false, err
-	}
-
-	active := s.GetActiveProbeTheme(ctx)
-	nowStr := db.FormatUTC(s.now().UTC())
-
-	if active == "" || active == "default" || active == builtinCFSMThemeID {
-		payload, _ := json.Marshal(CFProbeThemeActive{
-			Short:     builtinCFSMThemeID,
-			Version:   builtinCFSMThemeVersion,
-			UpdatedAt: nowStr,
-		})
-		if err := s.kv.Put(ctx, acct, ns, token, KVKeyProbeThemeActive, payload); err != nil {
-			return false, err
-		}
-		_, _ = s.SyncPublicProbeToKV(ctx, false)
-		return true, nil
-	}
-
-	distRoot := filepath.Join(s.probeThemesRoot(), active)
-	type themeFile struct {
-		webPath     string
-		contentType string
-		data        []byte
-		hashHex     string
-	}
-	var files []themeFile
-	err = filepath.WalkDir(distRoot, func(p string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if strings.HasSuffix(strings.ToLower(d.Name()), ".map") || d.Name() == "cfsm-theme.json" {
-			return nil
-		}
-		rel, err := filepath.Rel(distRoot, p)
-		if err != nil {
-			return err
-		}
-		relSlash := filepath.ToSlash(rel)
-		if relSlash != "index.html" && !strings.HasPrefix(relSlash, "assets/") {
-			return nil
-		}
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		if len(raw) > maxKVThemeFileSize {
-			return nil
-		}
-		webPath := "/" + relSlash
-		sum := sha256.Sum256(raw)
-		files = append(files, themeFile{
-			webPath:     webPath,
-			contentType: probeThemeContentType(webPath),
-			data:        raw,
-			hashHex:     hex.EncodeToString(sum[:]),
-		})
-		return nil
-	})
-	if err != nil {
-		return false, fmt.Errorf("walk cfsm theme dir: %w", err)
-	}
-	if len(files) == 0 {
-		return false, nil
-	}
-
-	sort.Slice(files, func(i, j int) bool { return files[i].webPath < files[j].webPath })
-	bundleHasher := sha256.New()
-	fileMap := make(map[string]string, len(files))
-	for _, f := range files {
-		_, _ = bundleHasher.Write([]byte(f.webPath))
-		_, _ = bundleHasher.Write([]byte("="))
-		_, _ = bundleHasher.Write([]byte(f.hashHex))
-		_, _ = bundleHasher.Write([]byte("\n"))
-		fileMap[f.webPath] = f.contentType
-	}
-	bundleSHA := hex.EncodeToString(bundleHasher.Sum(nil))
-
-	version := ""
-	if manifest, merr := s.readCFSMThemeManifest(active); merr == nil && manifest != nil {
-		version = strings.TrimSpace(manifest.Version)
-	}
-
-	manifestKey := KVKeyProbeThemeManifestPfx + active
-	needUpload := true
-	if prevRaw, found, gerr := s.kv.Get(ctx, acct, ns, token, manifestKey); gerr == nil && found {
-		var prev CFProbeThemeActive
-		if json.Unmarshal(prevRaw, &prev) == nil && prev.BundleSHA256 == bundleSHA && len(prev.Files) == len(fileMap) {
-			needUpload = false
-		}
-	}
-
-	if needUpload {
-		sem := make(chan struct{}, 4)
-		var wg sync.WaitGroup
-		var firstErr error
-		var errMu sync.Mutex
-		for _, f := range files {
-			f := f
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				errMu.Lock()
-				if firstErr != nil {
-					errMu.Unlock()
-					return
-				}
-				errMu.Unlock()
-				key := KVKeyProbeThemeFilePfx + active + ":" + f.webPath
-				if perr := s.kv.Put(ctx, acct, ns, token, key, f.data); perr != nil {
-					errMu.Lock()
-					if firstErr == nil {
-						firstErr = perr
-					}
-					errMu.Unlock()
-				}
-			}()
-		}
-		wg.Wait()
-		if firstErr != nil {
-			return false, firstErr
-		}
-	}
-
-	activeDoc := CFProbeThemeActive{
-		Short:        active,
-		Version:      version,
-		BundleSHA256: bundleSHA,
-		Files:        fileMap,
-		UpdatedAt:    nowStr,
-	}
-	activeRaw, _ := json.Marshal(activeDoc)
-	if needUpload {
-		if err := s.kv.Put(ctx, acct, ns, token, manifestKey, activeRaw); err != nil {
-			return false, err
-		}
-	}
-	if err := s.kv.Put(ctx, acct, ns, token, KVKeyProbeThemeActive, activeRaw); err != nil {
-		return false, err
-	}
-	_, _ = s.SyncPublicProbeToKV(ctx, false)
-	return true, nil
 }
 
 // ============================================================================

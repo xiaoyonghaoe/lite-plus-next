@@ -20,12 +20,14 @@ coverage.*
 *.pem
 master.key
 
-# Node / Frontend / CF Pages
+# Node / Frontend / CF Worker
 node_modules/
 web/dist/
 web/.vite/
-cf-pages/.wrangler/
-cf-pages/dist/
+cf-worker/.wrangler/
+cf-worker/.wrangler.deploy.toml
+cf-worker/wrangler.local.toml
+cf-worker/dist/
 
 # Editor / OS
 .DS_Store

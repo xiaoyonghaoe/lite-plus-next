@@ -102,13 +102,14 @@ type SSHTOTPResult struct {
 // Service manages the Cloudflare credentials pool, edge KV configuration, DNS/DDNS automation,
 // and isolated Public vs SSH KV namespaces.
 type Service struct {
-	db              *sql.DB
-	keys            *crypto.KeyRing
-	api             API
-	txtResolver     TXTResolver
-	now             func() time.Time
-	txtPollInterval time.Duration
-	txtSettleDelay  time.Duration
+	db                  *sql.DB
+	keys                *crypto.KeyRing
+	api                 API
+	txtResolver         TXTResolver
+	now                 func() time.Time
+	txtPollInterval     time.Duration
+	txtSettleDelay      time.Duration
+	OnEdgeConfigUpdated func(ctx context.Context)
 }
 
 // NewService constructs a cf.Service with default HTTP Cloudflare API client and 1.1.1.1 TXT resolver.
@@ -871,6 +872,13 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 		} else {
 			_ = s.DeleteSSHKV(ctx, KVKeyProbeAdminUUID)
 		}
+	}
+	if s.OnEdgeConfigUpdated != nil {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			s.OnEdgeConfigUpdated(bgCtx)
+		}()
 	}
 	return s.GetEdgeConfig(ctx)
 }

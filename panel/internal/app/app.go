@@ -234,6 +234,11 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 		_, _ = opsSvc.SyncPublicProbeToKV(hctx, true)
 	})
 
+	// 6. Updating CF edge config (e.g. sub_path or Public KV credentials) immediately syncs probe:meta.
+	cfSvc.OnEdgeConfigUpdated = func(hctx context.Context) {
+		_, _ = opsSvc.SyncPublicProbeToKV(hctx, false)
+	}
+
 	leadDays := opts.LeadDays
 	if leadDays <= 0 {
 		leadDays = 7

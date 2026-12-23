@@ -25,7 +25,7 @@ master.key
 web/node_modules/
 web/dist/
 web/.vite/
-cf-pages/
+cf-worker/
 
 # Docs & editor files
 docs/

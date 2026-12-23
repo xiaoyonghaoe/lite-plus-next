@@ -4,34 +4,26 @@ import {
   Calendar,
   ExternalLink,
   Eye,
-  FolderArchive,
   Loader2,
-  Package,
   RefreshCw,
   RotateCcw,
   Search,
   Settings2,
   Star,
   Store,
-  Trash2,
-  Upload,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   fetchProbeThemeCommits,
   useActivateProbeThemeMutation,
-  useDeleteProbeThemeMutation,
-  useInstallProbeThemeUrlMutation,
   useProbeThemeMarket,
   useProbeThemes,
   useSaveProbeThemeSettingsMutation,
   useSetProbeThemeMarketSourceMutation,
-  useUploadProbeThemeMutation,
 } from '@/api/endpoints';
-import type { CFSMMarketTheme, CFSMThemeCommit, InstalledProbeTheme } from '@/api/types';
+import type { CFSMMarketTheme, CFSMThemeCommit } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { confirmAction } from '@/components/ui/confirm-dialog';
 import { FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { Modal } from '@/components/ui/Modal';
@@ -43,13 +35,8 @@ export function CfsmThemeManager() {
   const themesQuery = useProbeThemes();
   const marketQuery = useProbeThemeMarket(true);
   const setMarketSourceMutation = useSetProbeThemeMarketSourceMutation();
-  const installUrlMutation = useInstallProbeThemeUrlMutation();
-  const uploadMutation = useUploadProbeThemeMutation();
   const activateMutation = useActivateProbeThemeMutation();
   const saveSettingsMutation = useSaveProbeThemeSettingsMutation();
-  const deleteMutation = useDeleteProbeThemeMutation();
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [customUrl, setCustomUrl] = useState('');
   const [search, setSearch] = useState('');
@@ -62,8 +49,6 @@ export function CfsmThemeManager() {
   const [versionErrors, setVersionErrors] = useState<Record<string, string>>({});
   const [applyingId, setApplyingId] = useState<string | null>(null);
 
-  // Modals for secondary power tools (keeps main Theme Store canvas ultra-clean)
-  const [installedModalOpen, setInstalledModalOpen] = useState(false);
   const [optionsModalOpen, setOptionsModalOpen] = useState(false);
   const [optionsJsonText, setOptionsJsonText] = useState('{}');
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
@@ -72,10 +57,11 @@ export function CfsmThemeManager() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
 
-  const installedThemes = useMemo(() => themesQuery.data?.themes ?? [], [themesQuery.data]);
   const activeTheme = themesQuery.data?.active_theme ?? 'luminaplus';
-  const activeThemeUrl =
-    themesQuery.data?.active_theme_url ||
+  const isBuiltin = themesQuery.data?.is_builtin ?? true;
+  const activeThemeUrl = themesQuery.data?.active_theme_url ?? '';
+  const builtinUrl =
+    themesQuery.data?.builtin_url ||
     'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/6c9c78e314b887a9b9a1907017594c9c1f601a2c';
 
   const marketThemes = useMemo(() => marketQuery.data?.themes ?? [], [marketQuery.data]);
@@ -99,8 +85,7 @@ export function CfsmThemeManager() {
   }, [marketThemes, search, sortByStars]);
 
   const isMarketThemeActive = (theme: CFSMMarketTheme): boolean => {
-    if (activeTheme === 'luminaplus' && theme.id.toLowerCase() === 'luminaplus') return true;
-    if (activeTheme.toLowerCase() === theme.id.toLowerCase()) return true;
+    if (isBuiltin) return theme.id.toLowerCase() === 'luminaplus';
     const repoPrefix = (theme.url || '').replace(/\/+$/, '').toLowerCase();
     return Boolean(repoPrefix && activeThemeUrl.toLowerCase().startsWith(repoPrefix));
   };
@@ -145,19 +130,14 @@ export function CfsmThemeManager() {
     setFeedback(null);
     setApplyingId(theme.id);
     try {
-      const res = await installUrlMutation.mutateAsync({
-        url: selected.tree_url,
-        id: theme.id,
-        title: theme.title || theme.name,
-        description: theme.description,
-        author: theme.author,
-        branch: selected.short_sha,
-        cover: theme.cover,
-        tags: theme.tags,
-        activate: true,
+      await activateMutation.mutateAsync({
+        theme_url: selected.tree_url,
+        name: `${theme.title || theme.name} (${selected.short_sha})`,
       });
       setCustomUrl(selected.tree_url);
-      setFeedback(`已切换至「${res.name}」（${selected.short_sha}），并已触发 Cloudflare KV 同步`);
+      setFeedback(
+        `已切换为在线主题「${theme.title || theme.name}」（${selected.short_sha}），主控与 Cloudflare Worker 将动态拉取并缓存生效`,
+      );
     } catch (e) {
       setError(e);
     } finally {
@@ -172,11 +152,8 @@ export function CfsmThemeManager() {
     setFeedback(null);
     setApplyingId('__custom__');
     try {
-      const res = await installUrlMutation.mutateAsync({
-        url: target,
-        activate: true,
-      });
-      setFeedback(`已应用自定义主题「${res.name}」，并已触发 Cloudflare KV 同步`);
+      const res = await activateMutation.mutateAsync({ theme_url: target });
+      setFeedback(`已应用在线主题「${res.active_theme}」，并已同步 theme_url 至 Cloudflare KV`);
     } catch (e) {
       setError(e);
     } finally {
@@ -189,52 +166,13 @@ export function CfsmThemeManager() {
     setFeedback(null);
     setApplyingId('__builtin__');
     try {
-      await activateMutation.mutateAsync('luminaplus');
-      setFeedback('已切回内置 LuminaPlus 主题，并已触发 Cloudflare KV 同步');
+      await activateMutation.mutateAsync({ theme_url: '' });
+      setCustomUrl('');
+      setFeedback('已切回内置 LuminaPlus 主题，并已同步至 Cloudflare KV');
     } catch (e) {
       setError(e);
     } finally {
       setApplyingId(null);
-    }
-  };
-
-  const handleActivateInstalled = async (short: string) => {
-    setError(null);
-    setFeedback(null);
-    try {
-      await activateMutation.mutateAsync(short);
-      setFeedback(`已切换探针主题为「${short}」，并已触发 Cloudflare KV 同步`);
-    } catch (e) {
-      setError(e);
-    }
-  };
-
-  const handleDeleteInstalled = async (theme: InstalledProbeTheme) => {
-    const ok = await confirmAction({
-      title: '卸载 CFSM 主题',
-      description: `确认删除本地主题「${theme.name}」（${theme.short}）？若当前正在使用，将自动切回内置 LuminaPlus。`,
-      confirmText: '确认删除',
-      destructive: true,
-    });
-    if (!ok) return;
-    setError(null);
-    setFeedback(null);
-    try {
-      await deleteMutation.mutateAsync(theme.short);
-      setFeedback(`已删除主题「${theme.name}」`);
-    } catch (e) {
-      setError(e);
-    }
-  };
-
-  const handleUploadZip = async (file: File) => {
-    setError(null);
-    setFeedback(null);
-    try {
-      const res = await uploadMutation.mutateAsync({ file, activate: true });
-      setFeedback(`已上传并启用本地主题「${res.name}」（已同步 CF KV）`);
-    } catch (e) {
-      setError(e);
     }
   };
 
@@ -246,10 +184,7 @@ export function CfsmThemeManager() {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('theme_options 必须是 JSON 对象，例如 {"desktopNodeViewMode":"compact"}');
       }
-      await saveSettingsMutation.mutateAsync({
-        short: activeTheme,
-        settings: parsed as Record<string, unknown>,
-      });
+      await saveSettingsMutation.mutateAsync(parsed as Record<string, unknown>);
       setOptionsModalOpen(false);
       setFeedback('已保存 CFSM theme_options 并同步至 Cloudflare KV');
     } catch (e) {
@@ -274,27 +209,15 @@ export function CfsmThemeManager() {
     <div className="space-y-4">
       <FeedbackBanner error={error} success={feedback} />
 
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".zip"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void handleUploadZip(file);
-          e.target.value = '';
-        }}
-      />
-
       {/* 1. Security Warning Banner */}
       <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.06] px-4 py-3 flex items-start gap-3">
         <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
         <div className="space-y-0.5 min-w-0">
           <div className="text-xs font-semibold text-amber-600 dark:text-amber-400">
-            以下为第三方主题，未经验证
+            以下为第三方在线主题，未经验证
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            第三方主题可能包含恶意代码，请在确认来源可靠或审核源码后再使用。使用第三方主题造成的任何后果由使用者自行承担。
+            主控与 Cloudflare Worker 均通过在线 GitHub 链接动态拉取并缓存主题资源（无需上传 ZIP、无需重新部署 Worker）。第三方主题可能包含恶意代码，请确认来源可靠后再使用。
           </p>
         </div>
       </div>
@@ -305,33 +228,16 @@ export function CfsmThemeManager() {
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs text-muted-foreground">当前主题</span>
-              <Pill variant="success">{activeTheme === 'luminaplus' ? '内置 LuminaPlus' : activeTheme}</Pill>
+              <Pill variant="success">
+                {isBuiltin ? '内置 LuminaPlus' : activeTheme}
+              </Pill>
             </div>
             <div className="text-xs sm:text-[13px] font-mono text-foreground break-all">
-              {activeThemeUrl}
+              {isBuiltin ? `内置主题（${builtinUrl}）` : activeThemeUrl}
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs"
-              onClick={() => setInstalledModalOpen(true)}
-            >
-              <Package className="h-3.5 w-3.5" />
-              <span>已安装 ({installedThemes.length})</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs"
-              disabled={uploadMutation.isPending}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              <span>{uploadMutation.isPending ? '上传中...' : '上传 ZIP'}</span>
-            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -357,12 +263,12 @@ export function CfsmThemeManager() {
         </div>
       </Card>
 
-      {/* 3. Custom Theme URL Card */}
+      {/* 3. Custom Online Theme URL Card */}
       <Card className="p-4 space-y-2.5">
         <div className="space-y-0.5">
           <div className="text-sm font-semibold">自定义主题 URL</div>
           <p className="text-xs text-muted-foreground">
-            粘贴自定义第三方 GitHub 主题构建产物地址，建议使用 commit id 固定版本，例如{' '}
+            粘贴第三方 GitHub 主题构建产物地址，建议使用 40 位 commit id 固定版本（Worker 边缘缓存 24 小时），例如{' '}
             <code className="font-mono text-foreground/80">
               https://github.com/Author/theme/tree/commitid
             </code>
@@ -373,7 +279,7 @@ export function CfsmThemeManager() {
           <Input
             value={customUrl}
             onChange={(e) => setCustomUrl(e.target.value)}
-            placeholder={activeThemeUrl}
+            placeholder={activeThemeUrl || builtinUrl}
             className="flex-1 h-9 text-xs font-mono"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && customUrl.trim()) {
@@ -409,7 +315,7 @@ export function CfsmThemeManager() {
               variant="outline"
               size="sm"
               className="h-9 text-xs"
-              disabled={activeTheme === 'luminaplus' || applyingId === '__builtin__'}
+              disabled={isBuiltin || applyingId === '__builtin__'}
               onClick={() => void handleUseBuiltin()}
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -555,7 +461,9 @@ export function CfsmThemeManager() {
                   </p>
 
                   {/* Author */}
-                  <div className="text-[11px] text-muted-foreground">by {theme.author || 'unknown'}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    by {theme.author || 'unknown'}
+                  </div>
 
                   {/* Version Selector & Changelog */}
                   <div className="mt-auto pt-1 space-y-2">
@@ -617,7 +525,9 @@ export function CfsmThemeManager() {
                         size="sm"
                         className="h-8 px-2 text-xs"
                         disabled={!selectedCommit}
-                        title={selectedCommit ? `预览 ${selectedCommit.short_sha}` : '请先点击加载版本'}
+                        title={
+                          selectedCommit ? `预览 ${selectedCommit.short_sha}` : '请先点击加载版本'
+                        }
                         onClick={() => selectedCommit && openThemePreview(selectedCommit.tree_url)}
                       >
                         <Eye className="h-3.5 w-3.5 shrink-0" />
@@ -627,7 +537,11 @@ export function CfsmThemeManager() {
                         size="sm"
                         className="h-8 px-2 text-xs"
                         disabled={!selectedCommit || isApplying}
-                        title={selectedCommit ? `切换至 ${selectedCommit.short_sha}` : '请先点击加载版本'}
+                        title={
+                          selectedCommit
+                            ? `切换至 ${selectedCommit.short_sha}`
+                            : '请先点击加载版本'
+                        }
                         onClick={() => void handleSwitchMarketTheme(theme)}
                       >
                         {isApplying ? (
@@ -655,80 +569,6 @@ export function CfsmThemeManager() {
         </div>
       )}
 
-      {/* Modal: Installed Local Themes */}
-      <Modal
-        open={installedModalOpen}
-        onClose={() => setInstalledModalOpen(false)}
-        title={`已安装的本地主题 (${installedThemes.length})`}
-        footer={
-          <Button variant="outline" size="sm" onClick={() => setInstalledModalOpen(false)}>
-            关闭
-          </Button>
-        }
-      >
-        <div className="space-y-2.5 max-h-[60vh] overflow-y-auto pr-1">
-          {installedThemes.map((t) => (
-            <div
-              key={t.short}
-              className="rounded-lg border p-3 flex items-center justify-between gap-3"
-            >
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-semibold text-xs">{t.name}</span>
-                  {t.builtin && <Pill variant="primary">内置</Pill>}
-                  {t.active && <Pill variant="success">使用中</Pill>}
-                </div>
-                <div className="text-[11px] font-mono text-muted-foreground truncate">
-                  {t.short}
-                  {t.version ? ` · ${t.version}` : ''}
-                  {t.author ? ` · by ${t.author}` : ''}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {!t.active && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    disabled={activateMutation.isPending}
-                    onClick={() => void handleActivateInstalled(t.short)}
-                  >
-                    启用
-                  </Button>
-                )}
-                {!t.builtin && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-destructive hover:text-destructive"
-                    disabled={deleteMutation.isPending}
-                    onClick={() => void handleDeleteInstalled(t)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-              </div>
-            </div>
-          ))}
-          <div className="pt-2 border-t flex items-center justify-between text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <FolderArchive className="h-3.5 w-3.5" />
-              支持上传含 index.html + assets/ 的 CFSM 主题 ZIP
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 text-xs"
-              disabled={uploadMutation.isPending}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              <span>上传 ZIP</span>
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
       {/* Modal: theme_options JSON */}
       <Modal
         open={optionsModalOpen}
@@ -751,7 +591,7 @@ export function CfsmThemeManager() {
       >
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            登录后也可以直接在 LuminaPlus 探针页内的主题设置（<code className="font-mono">/#/theme-manage</code>）自动通过{' '}
+            登录后也可以直接在探针页内的主题设置（<code className="font-mono">/#/theme-manage</code>）自动通过{' '}
             <code className="font-mono">POST /api/theme_options</code> 保存。
           </p>
           <Textarea

@@ -1,7 +1,6 @@
 package ops
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"embed"
@@ -45,58 +44,29 @@ const (
 	builtinCFSMThemeAuthor    = "volcano-1025"
 	builtinCFSMThemeSourceURL = "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/6c9c78e314b887a9b9a1907017594c9c1f601a2c"
 
-	settingProbeActiveTheme     = "probe_active_theme"
-	settingCFSMThemeOptions     = "cfsm_theme_options"
-	settingCFSMThemeStoreURL    = "cfsm_theme_store_url"
-	defaultCFSMThemeStoreURL    = "https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/refs/heads/main/themes.json"
-	cfsmProtocolVersion         = "2.8.8"
-	cfsmOnlineThresholdMs       = 300_000
-	cfsmLatencyWindowHours      = 2
-	cfsmLatencyWindowPoints     = 20
-	cfsmDefaultLongHistoryPts   = 120
-	maxCFSMThemeZipBytes        = 50 << 20
-	maxCFSMThemeUncompressBytes = 100 << 20
-	maxCFSMThemeFiles           = 2000
+	settingProbeThemeURL      = "probe_theme_url"
+	settingProbeThemeName     = "probe_theme_name"
+	settingCFSMThemeOptions   = "cfsm_theme_options"
+	settingCFSMThemeStoreURL  = "cfsm_theme_store_url"
+	defaultCFSMThemeStoreURL  = "https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/refs/heads/main/themes.json"
+	cfsmProtocolVersion       = "2.8.8"
+	cfsmOnlineThresholdMs     = 300_000
+	cfsmLatencyWindowHours    = 2
+	cfsmLatencyWindowPoints   = 20
+	cfsmDefaultLongHistoryPts = 120
 )
 
 var (
-	cfsmThemeIDRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
-	cfsmWSServerIDRe  = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
-	cfsmAssetUrlRe    = regexp.MustCompile(`(?i)\b(src|href)=(["'])\.?/?assets/`)
-	cfsmTitleTagRe    = regexp.MustCompile(`(?is)<title>.*?</title>`)
-	cfsmGitHubTreeRe  = regexp.MustCompile(`^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/tree/([A-Za-z0-9._-]+)(?:/(.*))?$`)
-	cfsmGitHubRepoRe  = regexp.MustCompile(`^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$`)
-	cfsmFlagCodeRe    = regexp.MustCompile(`^[a-z]{2}(?:-[a-z]{2,3})?$`)
-	cfsmSlotOrderKeys = []string{"ct", "cu", "cm", "bd", "node_1", "node_2", "node_3", "node_4"}
+	cfsmWSServerIDRe    = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
+	cfsmAssetUrlRe      = regexp.MustCompile(`(?i)\b(src|href)=(["'])\.?/?assets/`)
+	cfsmTitleTagRe      = regexp.MustCompile(`(?is)<title>.*?</title>`)
+	cfsmGitHubTreeRe    = regexp.MustCompile(`^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/tree/([A-Za-z0-9._-]+)(?:/(.*))?$`)
+	cfsmGitHubRepoRe    = regexp.MustCompile(`^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$`)
+	cfsmCommitSHARe     = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	cfsmFlagCodeRe      = regexp.MustCompile(`^[a-z]{2}(?:-[a-z]{2,3})?$`)
+	cfsmSlotOrderKeys   = []string{"ct", "cu", "cm", "bd", "node_1", "node_2", "node_3", "node_4"}
+	cfsmThemeHTTPClient = &http.Client{Timeout: 15 * time.Second}
 )
-
-// CFSMThemeManifest is stored as cfsm-theme.json inside each installed CFSM theme directory.
-type CFSMThemeManifest struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Version     string   `json:"version,omitempty"`
-	Author      string   `json:"author,omitempty"`
-	URL         string   `json:"url,omitempty"`
-	Branch      string   `json:"branch,omitempty"`
-	Cover       string   `json:"cover,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-}
-
-// InstalledProbeTheme is the admin API view of an installed CFSM theme.
-type InstalledProbeTheme struct {
-	Short       string         `json:"short"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Version     string         `json:"version"`
-	Author      string         `json:"author"`
-	URL         string         `json:"url,omitempty"`
-	PreviewURL  string         `json:"preview_url,omitempty"`
-	Tags        []string       `json:"tags,omitempty"`
-	Builtin     bool           `json:"builtin"`
-	Active      bool           `json:"active"`
-	Settings    map[string]any `json:"settings"`
-}
 
 // CFSMMarketTheme represents one theme entry from CFSM-Theme-Store/themes.json.
 type CFSMMarketTheme struct {
@@ -124,12 +94,13 @@ type CFSMThemeMarketResponse struct {
 
 // ProbeThemesListResponse is returned by GET /api/v1/probe/themes.
 type ProbeThemesListResponse struct {
-	ActiveTheme    string                `json:"active_theme"`
-	ActiveThemeURL string                `json:"active_theme_url"`
-	ProbeURL       string                `json:"probe_url"`
-	MarketURL      string                `json:"market_url"`
-	ThemeOptions   map[string]any        `json:"theme_options"`
-	Themes         []InstalledProbeTheme `json:"themes"`
+	ActiveTheme    string         `json:"active_theme"`
+	ActiveThemeURL string         `json:"active_theme_url"`
+	BuiltinURL     string         `json:"builtin_url"`
+	IsBuiltin      bool           `json:"is_builtin"`
+	ProbeURL       string         `json:"probe_url"`
+	MarketURL      string         `json:"market_url"`
+	ThemeOptions   map[string]any `json:"theme_options"`
 }
 
 // CFSMThemeCommit represents one GitHub commit entry for a CFSM theme repo/branch.
@@ -142,9 +113,10 @@ type CFSMThemeCommit struct {
 }
 
 const (
-	cfsmPreviewCookieName = "cfsm_theme_preview"
-	cfsmCommitCacheTTL    = 5 * time.Minute
-	cfsmPreviewCacheTTL   = 15 * time.Minute
+	cfsmPreviewCookieName    = "cfsm_theme_preview"
+	cfsmCommitCacheTTL       = 5 * time.Minute
+	cfsmThemeBranchCacheTTL  = 15 * time.Minute
+	cfsmThemeCommitCacheTTL  = 24 * time.Hour
 )
 
 type cfsmCommitCacheEntry struct {
@@ -152,29 +124,18 @@ type cfsmCommitCacheEntry struct {
 	fetchedAt time.Time
 }
 
-type cfsmPreviewCacheEntry struct {
+type cfsmThemeCacheEntry struct {
 	body        []byte
 	contentType string
 	fetchedAt   time.Time
 }
 
 var (
-	cfsmCommitCacheMu  sync.RWMutex
-	cfsmCommitCache    = make(map[string]cfsmCommitCacheEntry)
-	cfsmPreviewCacheMu sync.RWMutex
-	cfsmPreviewCache   = make(map[string]cfsmPreviewCacheEntry)
+	cfsmCommitCacheMu sync.RWMutex
+	cfsmCommitCache   = make(map[string]cfsmCommitCacheEntry)
+	cfsmThemeCacheMu  sync.RWMutex
+	cfsmThemeCache    = make(map[string]cfsmThemeCacheEntry)
 )
-
-func (s *Service) probeThemesRoot() string {
-	base := strings.TrimSpace(s.dataDir)
-	if base == "" && strings.TrimSpace(s.dbPath) != "" && s.dbPath != ":memory:" {
-		base = filepath.Dir(s.dbPath)
-	}
-	if base == "" {
-		base = filepath.Join(os.TempDir(), "lite-plus-next-cfsm-themes")
-	}
-	return filepath.Join(base, "probe-themes")
-}
 
 func resolveCFSMI18nText(raw json.RawMessage, fallback string) string {
 	trimmed := bytes.TrimSpace(raw)
@@ -220,28 +181,31 @@ func (s *Service) putSystemSetting(ctx context.Context, key, val string) error {
 	return err
 }
 
-func (s *Service) isInstalledCFSMTheme(id string) bool {
-	if id == "" || id == builtinCFSMThemeID || !cfsmThemeIDRe.MatchString(id) {
-		return false
+// GetActiveProbeThemeURL returns the configured online GitHub tree URL, or "" for built-in LuminaPlus.
+func (s *Service) GetActiveProbeThemeURL(ctx context.Context) string {
+	raw := s.getSystemSetting(ctx, settingProbeThemeURL)
+	if raw == "" {
+		return ""
 	}
-	base := filepath.Join(s.probeThemesRoot(), id)
-	if _, err := os.Stat(filepath.Join(base, "cfsm-theme.json")); err != nil {
-		return false
+	norm, _, _, _, ok := parseCFSMThemeTreeURL(raw)
+	if !ok {
+		return ""
 	}
-	if _, err := os.Stat(filepath.Join(base, "index.html")); err != nil {
-		return false
-	}
-	return true
+	return norm
 }
 
-// GetActiveProbeTheme returns the active CFSM theme ID ("luminaplus" by default).
+// GetActiveProbeTheme returns the display name of the active theme ("luminaplus" when built-in).
 func (s *Service) GetActiveProbeTheme(ctx context.Context) string {
-	active := s.getSystemSetting(ctx, settingProbeActiveTheme)
-	if active == "" || active == "default" || active == builtinCFSMThemeID {
+	activeURL := s.GetActiveProbeThemeURL(ctx)
+	if activeURL == "" {
 		return builtinCFSMThemeID
 	}
-	if s.isInstalledCFSMTheme(active) {
-		return active
+	if name := s.getSystemSetting(ctx, settingProbeThemeName); name != "" {
+		return name
+	}
+	_, _, label, _, ok := parseCFSMThemeTreeURL(activeURL)
+	if ok && label != "" {
+		return label
 	}
 	return builtinCFSMThemeID
 }
@@ -272,27 +236,6 @@ func (s *Service) SaveCFSMThemeOptions(ctx context.Context, opts map[string]any)
 		return nil, err
 	}
 	return opts, nil
-}
-
-func (s *Service) readCFSMThemeManifest(id string) (*CFSMThemeManifest, error) {
-	if !cfsmThemeIDRe.MatchString(id) {
-		return nil, errors.New("invalid theme id")
-	}
-	data, err := os.ReadFile(filepath.Join(s.probeThemesRoot(), id, "cfsm-theme.json"))
-	if err != nil {
-		return nil, err
-	}
-	var m CFSMThemeManifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, err
-	}
-	if m.ID == "" {
-		m.ID = id
-	}
-	if m.Title == "" {
-		m.Title = m.ID
-	}
-	return &m, nil
 }
 
 // GetProbeThemeMarketURL returns the configured CFSM Theme Store URL.
@@ -405,93 +348,19 @@ func (s *Service) FetchCFSMThemeMarket(ctx context.Context, overrideURL string) 
 	return out, nil
 }
 
-// ListProbeThemes returns built-in LuminaPlus + all installed CFSM themes.
+// ListProbeThemes returns the active online theme_url state and theme options.
 func (s *Service) ListProbeThemes(ctx context.Context) (*ProbeThemesListResponse, error) {
-	active := s.GetActiveProbeTheme(ctx)
-	opts := s.GetCFSMThemeOptions(ctx)
-	themes := []InstalledProbeTheme{
-		{
-			Short:       builtinCFSMThemeID,
-			Name:        builtinCFSMThemeName,
-			Description: "CF-Server-Monitor 原生内置主题（LuminaPlus v1.2.22），支持大卡片/小卡片/迷你/列表视图、三网延迟丢包、价格到期与实时 WebSocket 推送。",
-			Version:     builtinCFSMThemeVersion,
-			Author:      builtinCFSMThemeAuthor,
-			URL:         builtinCFSMThemeSourceURL,
-			Tags:        []string{"LuminaPlus", "内置", "CFSM"},
-			Builtin:     true,
-			Active:      active == builtinCFSMThemeID,
-			Settings:    opts,
-		},
-	}
-
-	root := s.probeThemesRoot()
-	entries, err := os.ReadDir(root)
-	if err == nil {
-		for _, ent := range entries {
-			if !ent.IsDir() {
-				continue
-			}
-			id := ent.Name()
-			if !s.isInstalledCFSMTheme(id) {
-				continue
-			}
-			manifest, merr := s.readCFSMThemeManifest(id)
-			if merr != nil {
-				continue
-			}
-			themes = append(themes, InstalledProbeTheme{
-				Short:       id,
-				Name:        manifest.Title,
-				Description: manifest.Description,
-				Version:     manifest.Version,
-				Author:      manifest.Author,
-				URL:         manifest.URL,
-				PreviewURL:  manifest.Cover,
-				Tags:        manifest.Tags,
-				Builtin:     false,
-				Active:      active == id,
-				Settings:    opts,
-			})
-		}
-	}
-	sort.SliceStable(themes[1:], func(i, j int) bool {
-		return themes[1+i].Short < themes[1+j].Short
-	})
-	activeURL := builtinCFSMThemeSourceURL
-	for _, t := range themes {
-		if t.Active && t.URL != "" {
-			activeURL = t.URL
-			break
-		}
-	}
+	activeURL := s.GetActiveProbeThemeURL(ctx)
+	activeName := s.GetActiveProbeTheme(ctx)
 	return &ProbeThemesListResponse{
-		ActiveTheme:    active,
+		ActiveTheme:    activeName,
 		ActiveThemeURL: activeURL,
+		BuiltinURL:     builtinCFSMThemeSourceURL,
+		IsBuiltin:      activeURL == "",
 		ProbeURL:       "/",
 		MarketURL:      s.GetProbeThemeMarketURL(ctx),
-		ThemeOptions:   opts,
-		Themes:         themes,
+		ThemeOptions:   s.GetCFSMThemeOptions(ctx),
 	}, nil
-}
-
-func sanitizeThemeID(raw string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		}
-	}
-	s := strings.Trim(b.String(), "-_")
-	if len(s) > 40 {
-		s = s[:40]
-	}
-	if s == "" || s == "default" {
-		s = "cfsm-theme"
-	}
-	if s == builtinCFSMThemeID {
-		s = "luminaplus-custom"
-	}
-	return s
 }
 
 // FetchCFSMThemeCommits fetches recent commits (up to 10) for a CFSM theme GitHub repo & branch.
@@ -601,251 +470,37 @@ func (s *Service) handleGetProbeThemeCommits(w http.ResponseWriter, r *http.Requ
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"commits": commits})
 }
 
-// InstallCFSMThemeFromZip extracts a CFSM theme zip containing index.html + assets/ into data/probe-themes/<id>/.
-func (s *Service) InstallCFSMThemeFromZip(ctx context.Context, zipBytes []byte, meta CFSMThemeManifest, subpath string) (*InstalledProbeTheme, error) {
-	if len(zipBytes) == 0 || len(zipBytes) > maxCFSMThemeZipBytes {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "主题压缩包大小无效（上限 50MB）")
-	}
-	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
-	if err != nil {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("无法解压主题 ZIP 文件: %v", err))
-	}
-	if len(zr.File) > maxCFSMThemeFiles {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "主题压缩包内文件数量超过上限")
-	}
-
-	// Determine common root prefix (e.g. GitHub zipball wraps everything in <repo>-<ref>/).
-	subpath = strings.Trim(strings.TrimSpace(filepath.ToSlash(subpath)), "/")
-	rootPrefix := ""
-	for _, f := range zr.File {
-		name := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(f.Name)), "/")
-		if name == "index.html" {
-			rootPrefix = ""
-			break
-		}
-		if subpath != "" && name == subpath+"/index.html" {
-			rootPrefix = subpath + "/"
-			break
-		}
-		if strings.HasSuffix(name, "/index.html") {
-			prefix := strings.TrimSuffix(name, "index.html")
-			if subpath == "" || strings.HasSuffix(strings.TrimSuffix(prefix, "/"), "/"+subpath) || strings.TrimSuffix(prefix, "/") == subpath {
-				if rootPrefix == "" || len(prefix) < len(rootPrefix) {
-					rootPrefix = prefix
-				}
-			}
-		}
-	}
-
-	hasIndex := false
-	for _, f := range zr.File {
-		name := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(f.Name)), "/")
-		if name == rootPrefix+"index.html" {
-			hasIndex = true
-			break
-		}
-	}
-	if !hasIndex {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "主题包缺少 index.html（请使用 CF-Server-Monitor 成品主题分支，如 dist / build / main）")
-	}
-
-	id := sanitizeThemeID(meta.ID)
-	if !cfsmThemeIDRe.MatchString(id) {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "主题标识格式无效")
-	}
-	if meta.Title == "" {
-		meta.Title = id
-	}
-	meta.ID = id
-
-	root := s.probeThemesRoot()
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return nil, err
-	}
-	stageDir, err := os.MkdirTemp(root, ".stage-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(stageDir)
-
-	var totalUncompressed int64
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		rawName := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(f.Name)), "/")
-		if rootPrefix != "" {
-			if !strings.HasPrefix(rawName, rootPrefix) {
-				continue
-			}
-			rawName = strings.TrimPrefix(rawName, rootPrefix)
-		}
-		if rawName == "" || strings.HasPrefix(rawName, "..") || strings.Contains(rawName, "/../") {
-			continue
-		}
-		// Only extract CFSM theme runtime files: index.html and assets/*
-		if rawName != "index.html" && !strings.HasPrefix(rawName, "assets/") {
-			continue
-		}
-		dst := filepath.Join(stageDir, filepath.FromSlash(rawName))
-		rel, rerr := filepath.Rel(stageDir, dst)
-		if rerr != nil || strings.HasPrefix(rel, "..") {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return nil, err
-		}
-		rc, oerr := f.Open()
-		if oerr != nil {
-			return nil, oerr
-		}
-		data, rerr := io.ReadAll(io.LimitReader(rc, maxCFSMThemeUncompressBytes-totalUncompressed+1))
-		_ = rc.Close()
-		if rerr != nil {
-			return nil, rerr
-		}
-		totalUncompressed += int64(len(data))
-		if totalUncompressed > maxCFSMThemeUncompressBytes {
-			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "主题解压体积超过 100MB 限制")
-		}
-		if err := os.WriteFile(dst, data, 0o644); err != nil {
-			return nil, err
-		}
-	}
-
-	manifestRaw, _ := json.MarshalIndent(meta, "", "  ")
-	if err := os.WriteFile(filepath.Join(stageDir, "cfsm-theme.json"), manifestRaw, 0o644); err != nil {
-		return nil, err
-	}
-
-	finalDir := filepath.Join(root, id)
-	_ = os.RemoveAll(finalDir)
-	if err := os.Rename(stageDir, finalDir); err != nil {
-		return nil, err
-	}
-
-	return &InstalledProbeTheme{
-		Short:       id,
-		Name:        meta.Title,
-		Description: meta.Description,
-		Version:     meta.Version,
-		Author:      meta.Author,
-		URL:         meta.URL,
-		PreviewURL:  meta.Cover,
-		Tags:        meta.Tags,
-		Builtin:     false,
-		Active:      s.GetActiveProbeTheme(ctx) == id,
-		Settings:    s.GetCFSMThemeOptions(ctx),
-	}, nil
-}
-
-// InstallCFSMThemeFromURL installs a CFSM theme from a GitHub tree/repo URL or direct .zip URL.
-func (s *Service) InstallCFSMThemeFromURL(ctx context.Context, rawURL string, meta CFSMThemeManifest) (*InstalledProbeTheme, error) {
+// SetActiveProbeThemeURL configures an online GitHub CFSM theme URL (or clears to built-in LuminaPlus).
+// It validates the URL format and confirms `<rawBase>/index.html` is reachable before persisting.
+func (s *Service) SetActiveProbeThemeURL(ctx context.Context, rawURL, name string) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "请填写 CFSM 主题 GitHub 地址或 .zip 下载链接").WithField("url")
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "主题链接格式无效").WithField("url")
-	}
-
-	downloadURL := rawURL
-	subpath := ""
-	hostLower := strings.ToLower(parsed.Host)
-	if hostLower == "github.com" || hostLower == "www.github.com" {
-		if m := cfsmGitHubTreeRe.FindStringSubmatch(parsed.Path); len(m) >= 4 {
-			owner, repo, ref := m[1], m[2], m[3]
-			if len(m) >= 5 {
-				subpath = strings.Trim(m[4], "/")
-			}
-			downloadURL = fmt.Sprintf("https://codeload.github.com/%s/%s/zip/%s", owner, repo, ref)
-			if meta.ID == "" {
-				meta.ID = repo
-			}
-			if meta.Title == "" {
-				meta.Title = repo
-			}
-			if meta.Author == "" {
-				meta.Author = owner
-			}
-			if meta.Branch == "" {
-				meta.Branch = ref
-			}
-			if meta.URL == "" {
-				meta.URL = rawURL
-			}
-		} else if m := cfsmGitHubRepoRe.FindStringSubmatch(parsed.Path); len(m) == 3 {
-			owner, repo := m[1], strings.TrimSuffix(m[2], ".git")
-			ref := strings.TrimSpace(meta.Branch)
-			if ref == "" {
-				ref = "main"
-			}
-			downloadURL = fmt.Sprintf("https://codeload.github.com/%s/%s/zip/%s", owner, repo, ref)
-			if meta.ID == "" {
-				meta.ID = repo
-			}
-			if meta.Title == "" {
-				meta.Title = repo
-			}
-			if meta.Author == "" {
-				meta.Author = owner
-			}
-			if meta.URL == "" {
-				meta.URL = fmt.Sprintf("https://github.com/%s/%s/tree/%s", owner, repo, ref)
-			}
+	if rawURL == "" || strings.EqualFold(rawURL, builtinCFSMThemeID) || strings.EqualFold(rawURL, "default") {
+		if err := s.putSystemSetting(ctx, settingProbeThemeURL, ""); err != nil {
+			return "", err
 		}
+		_ = s.putSystemSetting(ctx, settingProbeThemeName, "")
+		return "", nil
 	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
-	if err != nil {
-		return nil, err
+	norm, rawBase, label, isCommit, ok := parseCFSMThemeTreeURL(rawURL)
+	if !ok {
+		return "", apierr.BadRequest(apierr.CodeValidationFailed, "主题地址必须是合法的 GitHub 目录地址（格式：https://github.com/<owner>/<repo>/tree/<commit或分支>）").WithField("theme_url")
 	}
-	req.Header.Set("User-Agent", "Lite-Plus-Next-CFSM/2.0")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("下载主题包失败: %v", err))
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("下载主题包失败，远程返回 HTTP %d", resp.StatusCode))
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCFSMThemeZipBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	return s.InstallCFSMThemeFromZip(ctx, data, meta, subpath)
-}
 
-// SetActiveProbeTheme switches active CFSM theme ("luminaplus" or installed theme ID).
-func (s *Service) SetActiveProbeTheme(ctx context.Context, id string) error {
-	id = strings.TrimSpace(id)
-	if id == "" || id == "default" || id == builtinCFSMThemeID {
-		return s.putSystemSetting(ctx, settingProbeActiveTheme, builtinCFSMThemeID)
+	body, _, status := fetchCFSMThemeRaw(ctx, rawBase+"/index.html", "text/html; charset=utf-8", isCommit)
+	if status != http.StatusOK || len(bytes.TrimSpace(body)) == 0 {
+		return "", apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("无法拉取该主题的 index.html（HTTP %d），请确认所选分支或 commit 包含构建产物", status)).WithField("theme_url")
 	}
-	if !s.isInstalledCFSMTheme(id) {
-		return apierr.NotFound(apierr.CodeNotFound, "指定的 CFSM 主题不存在")
-	}
-	return s.putSystemSetting(ctx, settingProbeActiveTheme, id)
-}
 
-// DeleteProbeTheme removes an installed third-party CFSM theme.
-func (s *Service) DeleteProbeTheme(ctx context.Context, id string) error {
-	id = strings.TrimSpace(id)
-	if id == "" || id == "default" || id == builtinCFSMThemeID {
-		return apierr.BadRequest(apierr.CodeValidationFailed, "内置 LuminaPlus 主题不可删除")
+	if err := s.putSystemSetting(ctx, settingProbeThemeURL, norm); err != nil {
+		return "", err
 	}
-	if !cfsmThemeIDRe.MatchString(id) {
-		return apierr.BadRequest(apierr.CodeValidationFailed, "主题标识无效")
+	displayName := strings.TrimSpace(name)
+	if displayName == "" {
+		displayName = label
 	}
-	if err := os.RemoveAll(filepath.Join(s.probeThemesRoot(), id)); err != nil {
-		return err
-	}
-	if s.getSystemSetting(ctx, settingProbeActiveTheme) == id {
-		_ = s.putSystemSetting(ctx, settingProbeActiveTheme, builtinCFSMThemeID)
-	}
-	return nil
+	_ = s.putSystemSetting(ctx, settingProbeThemeName, displayName)
+	return norm, nil
 }
 
 // ── Admin HTTP Handlers for CFSM Theme Management ────────────────────────────
@@ -896,103 +551,35 @@ func (s *Service) handleSetProbeThemeMarketSource(w http.ResponseWriter, r *http
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"market_url": saved})
 }
 
-func (s *Service) handleUploadProbeTheme(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxCFSMThemeZipBytes+1<<20)
-	if err := r.ParseMultipartForm(16 << 20); err != nil {
-		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("无法解析上传文件: %v", err)))
-		return
-	}
-	file, hdr, err := r.FormFile("file")
-	if err != nil {
-		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "请通过 file 字段上传 CFSM 主题 .zip 文件").WithField("file"))
-		return
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxCFSMThemeZipBytes+1))
-	if err != nil {
-		apierr.WriteError(w, err)
-		return
-	}
-	baseName := strings.TrimSuffix(hdr.Filename, filepath.Ext(hdr.Filename))
-	meta := CFSMThemeManifest{
-		ID:    r.FormValue("id"),
-		Title: r.FormValue("title"),
-	}
-	if meta.ID == "" {
-		meta.ID = baseName
-	}
-	if meta.Title == "" {
-		meta.Title = baseName
-	}
-	installed, err := s.InstallCFSMThemeFromZip(r.Context(), data, meta, "")
-	if err != nil {
-		apierr.WriteError(w, err)
-		return
-	}
-	if r.FormValue("activate") == "1" || r.FormValue("activate") == "true" {
-		if err := s.SetActiveProbeTheme(r.Context(), installed.Short); err == nil {
-			installed.Active = true
-			s.triggerProbeThemeCFSyncAsync()
-		}
-	}
-	s.recordAudit(r, "probe.theme.upload", "probe_theme", installed.Short, "ok", nil)
-	apierr.WriteJSON(w, http.StatusCreated, installed)
-}
-
-func (s *Service) handleInstallProbeThemeURL(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		URL         string   `json:"url"`
-		ID          string   `json:"id"`
-		Title       string   `json:"title"`
-		Description string   `json:"description"`
-		Author      string   `json:"author"`
-		Branch      string   `json:"branch"`
-		Cover       string   `json:"cover"`
-		Tags        []string `json:"tags"`
-		Activate    bool     `json:"activate"`
-	}
-	if err := decodeThemeJSON(r, &req); err != nil {
-		apierr.WriteError(w, err)
-		return
-	}
-	installed, err := s.InstallCFSMThemeFromURL(r.Context(), req.URL, CFSMThemeManifest{
-		ID:          req.ID,
-		Title:       req.Title,
-		Description: req.Description,
-		Author:      req.Author,
-		Branch:      req.Branch,
-		Cover:       req.Cover,
-		Tags:        req.Tags,
-		URL:         req.URL,
-	})
-	if err != nil {
-		apierr.WriteError(w, err)
-		return
-	}
-	if req.Activate {
-		if err := s.SetActiveProbeTheme(r.Context(), installed.Short); err == nil {
-			installed.Active = true
-			s.triggerProbeThemeCFSyncAsync()
-		}
-	}
-	s.recordAudit(r, "probe.theme.install_url", "probe_theme", installed.Short, "ok", map[string]any{"url": req.URL})
-	apierr.WriteJSON(w, http.StatusCreated, installed)
-}
-
 func (s *Service) handleSetActiveProbeTheme(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Short string `json:"short"`
+		ThemeURL string `json:"theme_url"`
+		URL      string `json:"url"`
+		Short    string `json:"short"`
+		Name     string `json:"name"`
 	}
 	if err := decodeThemeJSON(r, &req); err != nil {
 		apierr.WriteError(w, err)
 		return
 	}
-	if err := s.SetActiveProbeTheme(r.Context(), req.Short); err != nil {
+	target := strings.TrimSpace(req.ThemeURL)
+	if target == "" {
+		target = strings.TrimSpace(req.URL)
+	}
+	if target == "" && strings.TrimSpace(req.Short) != "" {
+		target = strings.TrimSpace(req.Short)
+	}
+	savedURL, err := s.SetActiveProbeThemeURL(r.Context(), target, req.Name)
+	if err != nil {
 		apierr.WriteError(w, err)
 		return
 	}
-	s.triggerProbeThemeCFSyncAsync()
-	s.recordAudit(r, "probe.theme.activate", "probe_theme", req.Short, "ok", nil)
+	s.triggerPublicProbeMetaSyncAsync()
+	auditTarget := savedURL
+	if auditTarget == "" {
+		auditTarget = builtinCFSMThemeID
+	}
+	s.recordAudit(r, "probe.theme.activate", "probe_theme", auditTarget, "ok", map[string]any{"theme_url": savedURL})
 	res, err := s.ListProbeThemes(r.Context())
 	if err != nil {
 		apierr.WriteError(w, err)
@@ -1012,23 +599,9 @@ func (s *Service) handleUpdateProbeThemeSettings(w http.ResponseWriter, r *http.
 		apierr.WriteError(w, err)
 		return
 	}
-	s.triggerProbeThemeCFSyncAsync()
+	s.triggerPublicProbeMetaSyncAsync()
 	s.recordAudit(r, "probe.theme.settings", "probe_theme", s.GetActiveProbeTheme(r.Context()), "ok", nil)
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{"theme_options": saved, "settings": saved})
-}
-
-func (s *Service) handleDeleteProbeTheme(w http.ResponseWriter, r *http.Request) {
-	short := r.PathValue("short")
-	wasActive := s.GetActiveProbeTheme(r.Context()) == short
-	if err := s.DeleteProbeTheme(r.Context(), short); err != nil {
-		apierr.WriteError(w, err)
-		return
-	}
-	if wasActive {
-		s.triggerProbeThemeCFSyncAsync()
-	}
-	s.recordAudit(r, "probe.theme.delete", "probe_theme", short, "ok", nil)
-	apierr.WriteJSON(w, http.StatusOK, map[string]any{"deleted": short})
 }
 
 // ── CF-Server-Monitor (CFSM) Public APIs & Real-Time WebSocket ───────────────
@@ -1627,7 +1200,7 @@ func (s *Service) handleCFSMThemeOptions(w http.ResponseWriter, r *http.Request)
 		apierr.WriteJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": 500})
 		return
 	}
-	s.triggerProbeThemeCFSyncAsync()
+	s.triggerPublicProbeMetaSyncAsync()
 	s.recordAudit(r, "probe.theme.options", "probe_theme", s.GetActiveProbeTheme(r.Context()), "ok", nil)
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{
 		"success":       true,
@@ -2155,20 +1728,10 @@ func (s *Service) handleCFSMWebSocket(w http.ResponseWriter, r *http.Request) {
 
 // ── Dynamic CFSM Theme & Asset Serving (/ , /assets/* , /flags/* , /os-icons/*) ─
 
-func (s *Service) readActiveCFSMFile(ctx context.Context, relPath string) ([]byte, bool) {
-	active := s.GetActiveProbeTheme(ctx)
+func readEmbeddedLuminaPlusFile(relPath string) ([]byte, bool) {
 	clean := strings.TrimPrefix(path.Clean("/"+relPath), "/")
 	if clean == "" || strings.HasPrefix(clean, "..") {
 		return nil, false
-	}
-	if active != builtinCFSMThemeID {
-		themeRoot := filepath.Join(s.probeThemesRoot(), active)
-		candidate := filepath.Join(themeRoot, filepath.FromSlash(clean))
-		if rel, err := filepath.Rel(themeRoot, candidate); err == nil && !strings.HasPrefix(rel, "..") {
-			if data, err := os.ReadFile(candidate); err == nil {
-				return data, true
-			}
-		}
 	}
 	data, err := fs.ReadFile(embeddedLuminaPlusFS, "cfsm_luminaplus/"+clean)
 	if err != nil {
@@ -2177,25 +1740,25 @@ func (s *Service) readActiveCFSMFile(ctx context.Context, relPath string) ([]byt
 	return data, true
 }
 
-func parseCFSMPreviewTreeURL(raw string) (normalized, rawBase, label string, ok bool) {
+func parseCFSMThemeTreeURL(raw string) (normalized, rawBase, label string, isCommit bool, ok bool) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", "", "", false
+	if raw == "" || strings.Contains(raw, "..") || strings.Contains(raw, "\\") {
+		return "", "", "", false, false
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Host, "github.com") || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 	m := cfsmGitHubTreeRe.FindStringSubmatch(parsed.Path)
 	if len(m) < 4 {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 	owner, repo, ref := m[1], m[2], m[3]
 	sub := ""
 	if len(m) >= 5 {
 		sub = strings.Trim(m[4], "/")
 		if strings.Contains(sub, "..") || strings.Contains(sub, "\\") {
-			return "", "", "", false
+			return "", "", "", false, false
 		}
 	}
 	norm := fmt.Sprintf("https://github.com/%s/%s/tree/%s", owner, repo, ref)
@@ -2208,24 +1771,27 @@ func parseCFSMPreviewTreeURL(raw string) (normalized, rawBase, label string, ok 
 	if len(shortRef) > 7 {
 		shortRef = shortRef[:7]
 	}
-	return norm, base, repo + "@" + shortRef, true
+	return norm, base, repo + "@" + shortRef, cfsmCommitSHARe.MatchString(ref), true
 }
 
-func fetchCFSMPreviewRaw(ctx context.Context, rawURL, fallbackCT string) ([]byte, string, int) {
-	cfsmPreviewCacheMu.RLock()
-	if entry, ok := cfsmPreviewCache[rawURL]; ok && time.Since(entry.fetchedAt) < cfsmPreviewCacheTTL {
-		cfsmPreviewCacheMu.RUnlock()
+func fetchCFSMThemeRaw(ctx context.Context, rawURL, fallbackCT string, isCommit bool) ([]byte, string, int) {
+	ttl := cfsmThemeBranchCacheTTL
+	if isCommit {
+		ttl = cfsmThemeCommitCacheTTL
+	}
+	cfsmThemeCacheMu.RLock()
+	if entry, ok := cfsmThemeCache[rawURL]; ok && time.Since(entry.fetchedAt) < ttl {
+		cfsmThemeCacheMu.RUnlock()
 		return entry.body, entry.contentType, http.StatusOK
 	}
-	cfsmPreviewCacheMu.RUnlock()
+	cfsmThemeCacheMu.RUnlock()
 
-	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", http.StatusBadGateway
 	}
-	req.Header.Set("User-Agent", "Lite-Plus-Next-CFSM-Preview/2.0")
-	resp, err := client.Do(req)
+	req.Header.Set("User-Agent", "Lite-Plus-Next-CFSM/2.0")
+	resp, err := cfsmThemeHTTPClient.Do(req)
 	if err != nil {
 		return nil, "", http.StatusBadGateway
 	}
@@ -2244,12 +1810,12 @@ func fetchCFSMPreviewRaw(ctx context.Context, rawURL, fallbackCT string) ([]byte
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
-	cfsmPreviewCacheMu.Lock()
-	if len(cfsmPreviewCache) > 256 {
-		cfsmPreviewCache = make(map[string]cfsmPreviewCacheEntry)
+	cfsmThemeCacheMu.Lock()
+	if len(cfsmThemeCache) > 256 {
+		cfsmThemeCache = make(map[string]cfsmThemeCacheEntry)
 	}
-	cfsmPreviewCache[rawURL] = cfsmPreviewCacheEntry{body: body, contentType: ct, fetchedAt: time.Now()}
-	cfsmPreviewCacheMu.Unlock()
+	cfsmThemeCache[rawURL] = cfsmThemeCacheEntry{body: body, contentType: ct, fetchedAt: time.Now()}
+	cfsmThemeCacheMu.Unlock()
 	return body, ct, http.StatusOK
 }
 
@@ -2282,11 +1848,23 @@ func (s *Service) renderCFSMHtml(ctx context.Context, raw []byte, previewLabel s
 }
 
 func (s *Service) serveCFSMIndex(w http.ResponseWriter, r *http.Request) bool {
-	raw, ok := s.readActiveCFSMFile(r.Context(), "index.html")
+	ctx := r.Context()
+	if activeURL := s.GetActiveProbeThemeURL(ctx); activeURL != "" {
+		if _, rawBase, _, isCommit, ok := parseCFSMThemeTreeURL(activeURL); ok {
+			if body, _, status := fetchCFSMThemeRaw(ctx, rawBase+"/index.html", "text/html; charset=utf-8", isCommit); status == http.StatusOK && len(body) > 0 {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				_, _ = io.WriteString(w, s.renderCFSMHtml(ctx, body, ""))
+				return true
+			}
+		}
+	}
+	raw, ok := readEmbeddedLuminaPlusFile("index.html")
 	if !ok {
 		return false
 	}
-	html := s.renderCFSMHtml(r.Context(), raw, "")
+	html := s.renderCFSMHtml(ctx, raw, "")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, html)
@@ -2337,7 +1915,7 @@ func serveCFSMEmbeddedIcon(w http.ResponseWriter, p string) bool {
 }
 
 // handleDynamicProbeTheme serves CFSM probe `/` + `/probe` + theme `/assets/*` + `/flags/*` + `/os-icons/*`
-// plus authenticated admin live theme preview via `/?theme_url=<github-tree-url>`,
+// via online GitHub `theme_url` dynamic proxy (with embedded LuminaPlus fallback) and admin live preview `/?theme_url=...`,
 // without ever shadowing Panel SPA routes (`/login`, `/admin`, `/dashboard`, ...) or Panel static assets.
 func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
@@ -2354,12 +1932,12 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 				http.Error(w, "Theme preview requires admin login", http.StatusUnauthorized)
 				return true
 			}
-			norm, rawBase, label, ok := parseCFSMPreviewTreeURL(rawPreview)
+			norm, rawBase, label, isCommit, ok := parseCFSMThemeTreeURL(rawPreview)
 			if !ok {
 				http.Error(w, "Invalid GitHub theme_url (expected https://github.com/<owner>/<repo>/tree/<ref>)", http.StatusBadRequest)
 				return true
 			}
-			body, _, status := fetchCFSMPreviewRaw(r.Context(), rawBase+"/index.html", "text/html; charset=utf-8")
+			body, _, status := fetchCFSMThemeRaw(r.Context(), rawBase+"/index.html", "text/html; charset=utf-8", isCommit)
 			if status != http.StatusOK {
 				http.Error(w, fmt.Sprintf("Failed to load preview theme index.html (HTTP %d)", status), http.StatusBadGateway)
 				return true
@@ -2375,6 +1953,7 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 			})
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			_, _ = io.WriteString(w, s.renderCFSMHtml(r.Context(), body, label))
 			return true
 		}
@@ -2402,15 +1981,20 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 				return false
 			}
 		}
-		// If admin has active preview cookie, proxy asset from that GitHub tree first
+		// 3a. Admin live preview cookie takes precedence
 		if s.hasValidSession(r) {
 			if c, err := r.Cookie(cfsmPreviewCookieName); err == nil && c.Value != "" {
 				if decoded, uerr := url.QueryUnescape(c.Value); uerr == nil {
-					if _, rawBase, _, ok := parseCFSMPreviewTreeURL(decoded); ok {
+					if _, rawBase, _, isCommit, ok := parseCFSMThemeTreeURL(decoded); ok {
 						ct := probeThemeContentType(clean)
-						if data, resolvedCT, status := fetchCFSMPreviewRaw(r.Context(), rawBase+"/"+clean, ct); status == http.StatusOK {
+						if data, resolvedCT, status := fetchCFSMThemeRaw(r.Context(), rawBase+"/"+clean, ct, isCommit); status == http.StatusOK {
 							w.Header().Set("Content-Type", resolvedCT)
-							w.Header().Set("Cache-Control", "public, max-age=3600")
+							w.Header().Set("X-Content-Type-Options", "nosniff")
+							if isCommit {
+								w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+							} else {
+								w.Header().Set("Cache-Control", "public, max-age=3600")
+							}
 							_, _ = w.Write(data)
 							return true
 						}
@@ -2418,7 +2002,25 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 				}
 			}
 		}
-		if data, ok := s.readActiveCFSMFile(r.Context(), clean); ok {
+		// 3b. Active online theme_url dynamic proxy
+		if activeURL := s.GetActiveProbeThemeURL(r.Context()); activeURL != "" {
+			if _, rawBase, _, isCommit, ok := parseCFSMThemeTreeURL(activeURL); ok {
+				ct := probeThemeContentType(clean)
+				if data, resolvedCT, status := fetchCFSMThemeRaw(r.Context(), rawBase+"/"+clean, ct, isCommit); status == http.StatusOK {
+					w.Header().Set("Content-Type", resolvedCT)
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					if isCommit {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					} else {
+						w.Header().Set("Cache-Control", "public, max-age=3600")
+					}
+					_, _ = w.Write(data)
+					return true
+				}
+			}
+		}
+		// 3c. Built-in embedded LuminaPlus fallback
+		if data, ok := readEmbeddedLuminaPlusFile(clean); ok {
 			ct := probeThemeContentType(clean)
 			if ct == "" {
 				ct = mime.TypeByExtension(filepath.Ext(clean))

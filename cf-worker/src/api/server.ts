@@ -26,7 +26,3 @@ export async function handleCfsmServerApi(request: Request, env: EdgeEnv): Promi
   obj['sysConfig'] = { long_history_points: CFSM_LONG_HISTORY_POINTS };
   return jsonResponse(obj);
 }
-
-export const onRequestGet: PagesFunction<EdgeEnv> = async (context) => {
-  return handleCfsmServerApi(context.request, context.env);
-};

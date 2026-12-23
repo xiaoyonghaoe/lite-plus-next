@@ -84,7 +84,3 @@ export async function handleCfsmServersApi(env: EdgeEnv): Promise<Response> {
     },
   });
 }
-
-export const onRequestGet: PagesFunction<EdgeEnv> = async (context) => {
-  return handleCfsmServersApi(context.env);
-};

@@ -1,0 +1,12 @@
+name = "lite-plus-next"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+keep_vars = true
+
+# Worker Static Assets (bundled LuminaPlus fallback + /flags/* + /os-icons/* + favicon)
+# run_worker_first = true ensures `/` and `/assets/*` hit our Worker first to check
+# online `probe:meta.theme_url` (and fall back cleanly to env.ASSETS when empty/unreachable).
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true

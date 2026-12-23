@@ -7,13 +7,13 @@
 | 文件 | 用途 |
 |---|---|
 | `docs/CORE_FEATURES_SPEC.md` | **唯一权威产品与技术规格书（v2.0 Clean Spec）**，覆盖架构、双内核协议矩阵、WebSocket RPC、防火墙/SSH、监控/Telegram 通知、成本中心、CF 边缘端、AI CLI/MCP 与 Milestone 1～7 清单 |
-| `docs/CLOUDFLARE_PAGES_DEPLOY.md` | **Cloudflare Pages 边缘探针与订阅部署指南**，包含双隔离 KV（`PUBLIC_KV` / `SSH_SECRET_KV`）创建、Pages 正确导入参数（避免误进 Workers）、面板关联及 CFSM 主题/ZIP 热同步说明 |
+| `docs/CLOUDFLARE_WORKER_DEPLOY.md` | **Cloudflare Worker 边缘探针与订阅部署指南**，包含双隔离 KV（`PUBLIC_KV` / `SSH_SECRET_KV`）创建、Workers Builds 正确配置（含 Watch paths 与构建变量自动注入 KV）、面板关联及纯在线 `theme_url` 动态代理缓存说明 |
 | `docs/ui-prototype/frontend_ui_design.html` | **15 个视图 + 17 个固定高度弹框 + 登录页预览**的完整交互式 HTML 原型（开发某个页面时，建议只切片读取全局 `<style>` 与对应 `<section id="view-xxx">` 及相关弹框） |
 | `docs/PANEL_FEATURES_AND_REFACTOR_CHECKLIST.md` | 旧仓（`../Lite-Plus`、`../Lite-Plus-agent`、`../Lite-Plus-web`、`../geo-rules`）功能映射与踩坑参考（**仅作查证，不照搬旧债**） |
 
 ## 2. 硬性红线与架构定稿
 
-- **全栈 Go（`CGO_ENABLED=0`）Monorepo + React 19 TypeScript（严禁 `any`）+ CF Pages Functions (TS)**。
+- **全栈 Go（`CGO_ENABLED=0`）Monorepo + React 19 TypeScript（严禁 `any`）+ Cloudflare Worker (TS)**。
 - **双代理内核**：嵌入式 `sing-box` + `xray-core`（**严禁修改两者上游源码**），严格执行跨内核路由校验与同节点 `(l4_proto, stack, port)` 防撞车校验；`AnyTLS + TLS` 禁回落；回落严格区分 `127.0.0.1:8443`（REALITY）与 `127.0.0.1:8080`（明文 HTTP）。
 - **通信协议**：Panel ↔ Agent 统一采用单条多路复用 `WSS` 长连接（见规格书第 1.3 节统一 RPC 命名空间）。
 - **非 root Agent 沙箱**：专用账号 `lite-agent`，仅授予 `CAP_NET_ADMIN` / `CAP_NET_RAW` / `CAP_NET_BIND_SERVICE` 3 项权限，Agent 端绝不存任何 CF API Token。
@@ -35,7 +35,7 @@ lite-plus-next/
 ├── agent/                 # Go 非 root Agent（双内核加载、内置双回环伪装站、nftables 防火墙/防护、探针/Ping/回程/204探测）
 ├── cmd/lite-ctl/          # AI 友好 CLI（--json / dry_run）
 ├── web/                   # React 19 + TypeScript + Vite 管理端 SPA
-└── cf-pages/              # Cloudflare Pages + Functions（公开探针墙 / 管理探针页 / 订阅分发 / SSH 2FA 敲门）
+└── cf-worker/             # Cloudflare Worker + Static Assets（公开探针墙 / 管理探针页 / 订阅分发 / SSH 2FA 敲门）
 ```
 
 ## 4. 多 Agent / Swarm 推荐分阶段并行切分
@@ -45,19 +45,20 @@ lite-plus-next/
    - Worker A (`agent/`)：Agent 运行时、双内核、内置伪装站、nftables 防火墙与探针（Milestone 2 + 3.1）；
    - Worker B (`panel/internal/nodemgt` + `sub`)：入站/虚拟入站/出站/路由/用户/统计/零模板订阅与 CF 同步（Milestone 3.2～3.4 + 4）；
    - Worker C (`panel/internal/ops` + `billing` + `notify`)：服务器管理、延迟/回程监控、Telegram 4 类通知、实付流水成本中心与续费计算器（Milestone 5）；
-   - Worker D (`web/` + `cf-pages/`)：对照 `docs/ui-prototype/frontend_ui_design.html` 切片实现管理端 SPA 与 CF 边缘站（Milestone 6 + 7.2）。
+   - Worker D (`web/` + `cf-worker/`)：对照 `docs/ui-prototype/frontend_ui_design.html` 切片实现管理端 SPA 与 CF 边缘 Worker（Milestone 6 + 7.2）。
 3. **阶段 3（收尾与集成验证）**：AI CLI & MCP（Milestone 7.1）、前后端联调、核心单测 + Playwright 冒烟验收。
 
-## 5. Cloudflare Pages 边缘探针与订阅部署速览
+## 5. Cloudflare Worker 边缘探针与订阅部署速览
 
-`cf-pages/` 原生兼容 **CF-Server-Monitor (CFSM)** 协议并内置 **LuminaPlus** 主题，支持在主控面板主题商店切换或上传 ZIP 主题后自动经 `PUBLIC_KV` 热更新，无需重新部署 CF Pages。
+`cf-worker/` 原生兼容 **CF-Server-Monitor (CFSM)** 协议并内置 **LuminaPlus** 默认主题，支持在主控面板主题商店或自定义输入框直接配置在线 GitHub `theme_url`，Worker 自动动态代理并经 Edge Cache 缓存，同时自动读取 `probe:meta.sub_path` 匹配订阅前缀，切换主题或修改前缀全程无需重新部署。
 
-核心部署要点（完整图文步骤见 [`docs/CLOUDFLARE_PAGES_DEPLOY.md`](docs/CLOUDFLARE_PAGES_DEPLOY.md)）：
+核心部署要点（完整步骤见 [`docs/CLOUDFLARE_WORKER_DEPLOY.md`](docs/CLOUDFLARE_WORKER_DEPLOY.md)）：
 
-1. 在 Cloudflare **存储和数据库 → KV** 创建 2 个隔离命名空间：`PUBLIC_KV` 与 `SSH_SECRET_KV`。
-2. 在 **Workers 和 Pages → 创建应用程序 → Pages（切勿选择 Workers）** 导入本仓库，构建设置填：
-   - **根目录（Root directory）**：`cf-pages`
+1. 在 Cloudflare **存储和数据库 → Workers KV** 创建 2 个隔离命名空间：`PUBLIC_KV` 与 `SSH_SECRET_KV`。
+2. 在 **Workers 和 Pages → 创建应用程序 → 从现有 Git 存储库导入** 连接本仓库，构建设置填：
+   - **根目录（Root directory）**：`cf-worker`
+   - **构建监视路径（Watch paths）**：`cf-worker/**`（推送 Go/React 代码不会触发 Worker 重复部署）
    - **构建命令**：留空
-   - **构建输出目录**：`public`
-3. 在 Pages 项目 **设置 → 绑定** 绑定 `PUBLIC_KV` 与 `SSH_SECRET_KV`（变量名严格区分大小写），按需设置 `SUB_PATH`（默认 `s`），然后 **重试部署** 并绑定自定义域名。
-4. 在主控面板 **设置与 CF 集成** 填入 Account ID、KV Namespace ID 与具备 `Workers KV Storage:Edit` 权限的 API Token 即可自动同步探针数据、订阅与自定义主题。
+   - **部署命令**：`node scripts/deploy.mjs`
+   - **构建变量**：`PUBLIC_KV_ID`（必填）、`SSH_SECRET_KV_ID`（可选）、`WORKER_NAME`（自定义项目名时填写）
+3. 部署后绑定自定义域名，在主控面板 **设置与 CF 集成** 选择 **Cloudflare KV 边缘分发** 并填入 Account ID、KV Namespace ID 与具备 `Workers KV Storage:Edit` 权限的 API Token 即可自动同步探针数据、订阅路径前缀与在线主题链接。

@@ -1,10 +1,9 @@
 package ops
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,24 +15,9 @@ import (
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
-func buildTestCFSMThemeZip(t *testing.T, files map[string]string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for name, content := range files {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatalf("zip create %s: %v", name, err)
-		}
-		if _, err := w.Write([]byte(content)); err != nil {
-			t.Fatalf("zip write %s: %v", name, err)
-		}
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("zip close: %v", err)
-	}
-	return buf.Bytes()
-}
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCFSMProbeProtocolAndThemes(t *testing.T) {
 	env := setupOpsTest(t)
@@ -214,29 +198,83 @@ func TestCFSMProbeProtocolAndThemes(t *testing.T) {
 		t.Fatalf("expected 401 for unauthenticated >24h history, got %d", recHist401.Code)
 	}
 
-	// 7. Install & switch to a custom CFSM theme ZIP, verify serving, then delete -> falls back to luminaplus
-	customZip := buildTestCFSMThemeZip(t, map[string]string{
-		"emerald-build/index.html":        `<!doctype html><html><head><title>Old</title><script src="./assets/em.js"></script></head><body>EMERALD_OK</body></html>`,
-		"emerald-build/assets/em.js":      `console.log("emerald")`,
+	// 7. Switch to an online GitHub theme_url (proxied + cached dynamically, zero ZIP), then reset to built-in LuminaPlus
+	origClient := cfsmThemeHTTPClient
+	t.Cleanup(func() {
+		cfsmThemeHTTPClient = origClient
+		cfsmThemeCacheMu.Lock()
+		cfsmThemeCache = make(map[string]cfsmThemeCacheEntry)
+		cfsmThemeCacheMu.Unlock()
 	})
-	installed, err := svc.InstallCFSMThemeFromZip(ctx, customZip, CFSMThemeManifest{ID: "emerald", Title: "Emerald"}, "")
-	if err != nil {
-		t.Fatalf("install custom CFSM theme: %v", err)
+	cfsmThemeHTTPClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "https://raw.githubusercontent.com/demo/emerald/0123456789abcdef0123456789abcdef01234567/index.html":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
+					Body:       io.NopCloser(strings.NewReader(`<!doctype html><html><head><title>Old</title><script src="./assets/em.js"></script></head><body>EMERALD_ONLINE_OK</body></html>`)),
+				}, nil
+			case "https://raw.githubusercontent.com/demo/emerald/0123456789abcdef0123456789abcdef01234567/assets/em.js":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/javascript; charset=utf-8"}},
+					Body:       io.NopCloser(strings.NewReader(`console.log("emerald-online");`)),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("not found")),
+				}, nil
+			}
+		}),
 	}
-	if err := svc.SetActiveProbeTheme(ctx, installed.Short); err != nil {
-		t.Fatal(err)
+
+	onlineURL := "https://github.com/demo/emerald/tree/0123456789abcdef0123456789abcdef01234567"
+	savedURL, err := svc.SetActiveProbeThemeURL(ctx, onlineURL, "Emerald")
+	if err != nil {
+		t.Fatalf("set online CFSM theme_url: %v", err)
+	}
+	if savedURL != onlineURL {
+		t.Fatalf("expected %q, got %q", onlineURL, savedURL)
 	}
 	recCustom := httptest.NewRecorder()
 	if !svc.handleDynamicProbeTheme(recCustom, httptest.NewRequest(http.MethodGet, "/", nil)) {
-		t.Fatalf("expected custom CFSM theme / to be served")
+		t.Fatalf("expected online CFSM theme / to be served")
 	}
-	if !strings.Contains(recCustom.Body.String(), "EMERALD_OK") {
-		t.Fatalf("expected custom CFSM HTML, got %q", recCustom.Body.String())
+	if !strings.Contains(recCustom.Body.String(), "EMERALD_ONLINE_OK") || !strings.Contains(recCustom.Body.String(), `src="/assets/em.js"`) {
+		t.Fatalf("expected proxied online CFSM HTML, got %q", recCustom.Body.String())
 	}
-	if err := svc.DeleteProbeTheme(ctx, installed.Short); err != nil {
+	recAsset := httptest.NewRecorder()
+	if !svc.handleDynamicProbeTheme(recAsset, httptest.NewRequest(http.MethodGet, "/assets/em.js", nil)) {
+		t.Fatalf("expected online CFSM /assets/em.js to be proxied")
+	}
+	if !strings.Contains(recAsset.Body.String(), "emerald-online") || !strings.Contains(recAsset.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("unexpected online asset response: cc=%q body=%q", recAsset.Header().Get("Cache-Control"), recAsset.Body.String())
+	}
+
+	// Verify BuildSanitizedProbeSnapshots exports both theme_url and sub_path into probe:meta
+	if _, err := svc.db.ExecContext(ctx, `
+		INSERT INTO cf_edge_config(id, sub_mode, sub_base_url, sub_path, probe_push_interval_min, updated_at)
+		VALUES(1, 'cf_kv', 'https://edge.example.com', 'custom-sub-prefix', 3, '2026-01-01T00:00:00Z')
+		ON CONFLICT(id) DO UPDATE SET sub_path = excluded.sub_path
+	`); err != nil {
 		t.Fatal(err)
 	}
-	if got := svc.GetActiveProbeTheme(ctx); got != builtinCFSMThemeID {
-		t.Fatalf("expected fallback to %q after delete, got %q", builtinCFSMThemeID, got)
+	_, _, metaSnap, err := svc.BuildSanitizedProbeSnapshots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metaSnap.ThemeURL != onlineURL || metaSnap.SubPath != "custom-sub-prefix" {
+		t.Fatalf("expected probe:meta theme_url=%q sub_path=custom-sub-prefix, got theme_url=%q sub_path=%q", onlineURL, metaSnap.ThemeURL, metaSnap.SubPath)
+	}
+
+	// Resetting to "" restores built-in LuminaPlus
+	if _, err := svc.SetActiveProbeThemeURL(ctx, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.GetActiveProbeTheme(ctx); got != builtinCFSMThemeID || svc.GetActiveProbeThemeURL(ctx) != "" {
+		t.Fatalf("expected built-in fallback after clear, got theme=%q url=%q", got, svc.GetActiveProbeThemeURL(ctx))
 	}
 }

@@ -4,8 +4,8 @@ import {
   parseGuardRecord,
   recordIpFailure,
   verifyTotpWithReplayGuard,
-} from '../../lib/totp';
-import { SSH_SECRET_KV_KEYS, type EdgeEnv, type SSHCommandQueueItem } from '../../types';
+} from '../lib/totp';
+import { SSH_SECRET_KV_KEYS, type EdgeEnv, type SSHCommandQueueItem } from '../types';
 
 const CMD_EXPIRY_MS = 2 * 60 * 1000; // 2 minutes strict command expiry
 const MIN_TTL_SEC = 60;
@@ -83,6 +83,13 @@ export async function handleSshKnock(
       code: 'INVALID_ARGUMENT',
       field: 'action',
       message: '操作动作必须为 open 或 close',
+    });
+  }
+
+  if (!env.SSH_SECRET_KV) {
+    return jsonResponse(503, {
+      code: 'SSH_2FA_NOT_CONFIGURED',
+      message: '未绑定 SSH_SECRET_KV 命名空间，SSH 2FA 敲门未启用',
     });
   }
 
@@ -184,7 +191,3 @@ export async function handleSshKnock(
         : '关闭指令已入队，预计 10~15 秒内清空临时 SSH 放行集合',
   });
 }
-
-export const onRequestPost: PagesFunction<EdgeEnv> = async (context) => {
-  return handleSshKnock(context.request, context.env);
-};

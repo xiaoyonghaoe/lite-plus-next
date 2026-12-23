@@ -5,15 +5,14 @@ import { describe, it } from 'node:test';
 if (typeof crypto === 'undefined') {
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto });
 }
-import { handleEdgeRoute } from '../functions/[[path]]';
-import { handleCfsmConfigApi } from '../functions/api/config';
-import { handleCfsmHistoryAllApi } from '../functions/api/history/all';
-import { handleCfsmServerApi } from '../functions/api/server';
-import { handleCfsmServersApi } from '../functions/api/servers';
-import { handleSshKnock } from '../functions/api/ssh/knock';
-import { detectTargetFromUA, handleSubscriptionRequest } from '../functions/lib/subscription';
-import { handleDefaultSubPath } from '../functions/s/[token]';
-import { decodeBase32, generateTotpCode, verifyTotpWithReplayGuard } from '../functions/lib/totp';
+import { handleCfsmConfigApi } from '../src/api/config';
+import { handleCfsmHistoryAllApi } from '../src/api/history';
+import { handleCfsmServerApi } from '../src/api/server';
+import { handleCfsmServersApi } from '../src/api/servers';
+import { handleSshKnock } from '../src/api/sshKnock';
+import { handleWorkerFetch } from '../src/index';
+import { detectTargetFromUA, handleSubscriptionRequest } from '../src/lib/subscription';
+import { decodeBase32, generateTotpCode, verifyTotpWithReplayGuard } from '../src/lib/totp';
 import {
   PUBLIC_KV_KEYS,
   SSH_SECRET_KV_KEYS,
@@ -23,7 +22,7 @@ import {
   type ProbeMetaKV,
   type SSHCommandQueueItem,
   type SubSnapshotKV,
-} from '../functions/types';
+} from '../src/types';
 
 class MemoryKV {
   public readonly store = new Map<string, string>();
@@ -150,7 +149,7 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     await publicKv.put(PUBLIC_KV_KEYS.probeMeta, JSON.stringify(meta));
 
     // Root `/` must NOT contain SSH buttons, /api/ssh/knock, adminUuid, or totpSecret
-    const rootRes = await handleEdgeRoute(new Request('https://edge.example.com/'), env);
+    const rootRes = await handleWorkerFetch(new Request('https://edge.example.com/'), env);
     assert.equal(rootRes.status, 200);
     const rootHtml = await rootRes.text();
     assert.equal(rootHtml.includes('/api/ssh/knock'), false);
@@ -159,7 +158,7 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     assert.equal(rootHtml.includes(totpSecret), false);
 
     // Valid `/<probe_admin_uuid>` renders admin SSH controls, sets noindex, and NEVER leaks totpSecret
-    const adminRes = await handleEdgeRoute(
+    const adminRes = await handleWorkerFetch(
       new Request(`https://edge.example.com/${adminUuid}`),
       env,
     );
@@ -171,7 +170,7 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     assert.equal(adminHtml.includes(totpSecret), false);
 
     // Mismatched UUID returns 404
-    const wrongRes = await handleEdgeRoute(
+    const wrongRes = await handleWorkerFetch(
       new Request('https://edge.example.com/00000000-0000-0000-0000-000000000000'),
       env,
     );
@@ -208,7 +207,7 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     await publicKv.put(`${PUBLIC_KV_KEYS.subPrefix}${token}`, JSON.stringify(snapshot));
 
     // Browser HTML request -> read-only landing page with zero rotate button
-    const htmlRes = await handleEdgeRoute(
+    const htmlRes = await handleWorkerFetch(
       new Request(`https://sub.example.com/a1b2c3d4/${token}`, {
         headers: {
           Accept: 'text/html',
@@ -316,7 +315,7 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     assert.equal(histBody[0]?.ping_ct, 142);
   });
 
-  it('enforces custom SUB_PATH on /s/[token] and handles malformed/partial KVSubPayload safely', async () => {
+  it('enforces custom SUB_PATH & dynamic probe:meta.sub_path and handles malformed/partial KVSubPayload safely', async () => {
     const token = '9f8e7d6c5b4a3210fedcba9876543210';
 
     // 1. Custom SUB_PATH hides /s/<token> with 404
@@ -328,12 +327,40 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
         targets: { v2ray: 'dmxlc3M=' },
       }),
     );
-    const blockedRes = await handleDefaultSubPath(
+    const blockedRes = await handleWorkerFetch(
       new Request(`https://sub.example.com/s/${token}?target=v2ray`),
       customEnv,
-      token,
     );
     assert.equal(blockedRes.status, 404);
+
+    // 1b. Dynamic probe:meta.sub_path works automatically without setting env.SUB_PATH!
+    const { env: metaSubEnv, publicKv: metaSubKv } = createMockEnv();
+    await metaSubKv.put(
+      PUBLIC_KV_KEYS.probeMeta,
+      JSON.stringify({
+        site_title: 'Dynamic SubPath Edge',
+        sub_path: 'custom-sub-prefix',
+        updated_at: '2026-12-23T00:00:00Z',
+        nodes: [],
+      }),
+    );
+    await metaSubKv.put(
+      `${PUBLIC_KV_KEYS.subPrefix}${token}`,
+      JSON.stringify({
+        username: 'alice',
+        targets: { v2ray: 'dmxlc3M=' },
+      }),
+    );
+    const dynamicOk = await handleWorkerFetch(
+      new Request(`https://sub.example.com/custom-sub-prefix/${token}?target=v2ray`),
+      metaSubEnv,
+    );
+    assert.equal(dynamicOk.status, 200);
+    const oldPrefixBlocked = await handleWorkerFetch(
+      new Request(`https://sub.example.com/s/${token}?target=v2ray`),
+      metaSubEnv,
+    );
+    assert.equal(oldPrefixBlocked.status, 404);
 
     // 2. Default SUB_PATH ('s') serves /s/<token>, respects pre-formatted userinfo & base64: profile_title without double-encoding, and never emits NaN
     const { env: defaultEnv, publicKv: defaultKv } = createMockEnv();
@@ -346,10 +373,9 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
         targets: { v2ray: 'dmxlc3M=' },
       }),
     );
-    const okRes = await handleDefaultSubPath(
+    const okRes = await handleWorkerFetch(
       new Request(`https://sub.example.com/s/${token}?target=v2ray`),
       defaultEnv,
-      token,
     );
     assert.equal(okRes.status, 200);
     assert.equal(
@@ -437,7 +463,7 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     };
     await publicKv.put(`${PUBLIC_KV_KEYS.subPrefix}${token}`, JSON.stringify(snapshot));
 
-    const res = await handleEdgeRoute(
+    const res = await handleWorkerFetch(
       new Request(`https://sub.example.com/sub/${token}`, {
         headers: {
           Accept: 'text/html,application/xhtml+xml',

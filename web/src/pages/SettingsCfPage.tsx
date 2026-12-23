@@ -629,7 +629,7 @@ export function SettingsCfPage() {
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label className="text-muted-foreground">
-                订阅分发模式（支持填本机面板 IP/域名，或填 CF Pages 域名）
+                订阅分发模式（支持填本机面板 IP/域名，或填 Cloudflare Worker 域名）
               </Label>
               <AppSelect
                 value={edge.sub_mode}
@@ -640,7 +640,7 @@ export function SettingsCfPage() {
                 options={[
                   {
                     value: 'cf_kv',
-                    label: 'Cloudflare KV 边缘分发（推送至 CF KV，由 CF Pages 直出）',
+                    label: 'Cloudflare KV 边缘分发（推送至 CF KV，由 Cloudflare Worker 直出）',
                   },
                   {
                     value: 'panel',

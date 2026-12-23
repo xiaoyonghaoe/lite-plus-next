@@ -14,17 +14,7 @@ export const PUBLIC_KV_KEYS = {
   probeLive: 'probe:live',
   probeHistory: 'probe:history',
   probeMeta: 'probe:meta',
-  probeThemeActive: 'probe:theme:active',
-  probeThemeFilePrefix: 'probe:theme:file:',
 } as const;
-
-export interface ProbeThemeActiveKV {
-  short: string;
-  version?: string;
-  bundle_sha256?: string;
-  files?: Record<string, string>;
-  updated_at?: string;
-}
 
 export const SSH_SECRET_KV_KEYS = {
   probeAdminUUID: 'probe:admin_uuid',
@@ -46,7 +36,7 @@ export type SubscriptionTarget =
 
 export interface EdgeEnv {
   PUBLIC_KV: KVNamespace;
-  SSH_SECRET_KV: KVNamespace;
+  SSH_SECRET_KV?: KVNamespace;
   SUB_PATH?: string;
   ASSETS?: {
     fetch: (input: Request | string) => Promise<Response>;
@@ -161,7 +151,9 @@ export interface ProbeHistoryKV {
 export interface ProbeMetaKV {
   site_title: string;
   site_description?: string;
+  sub_path?: string;
   theme?: string;
+  theme_url?: string;
   theme_options?: Record<string, unknown>;
   theme_settings?: Record<string, unknown>;
   custom_ct_name?: string;

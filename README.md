@@ -248,7 +248,78 @@ make verify
 
 ---
 
-## 五、项目结构
+## 五、命令行工具 `lite-ctl` 使用指南
+
+`lite-ctl` 是配套的运维与 AI 友好命令行工具（通过 `install-panel.sh` 安装面板时会自动安装至 `/usr/local/bin/lite-ctl`，也可从 Releases 单独下载）。它既可用于终端脚本批量运维、Docker 健康检查、旧版订阅迁移，也专为 AI Agent 自动化调用设计（全局参数可放在命令前后任意位置，支持 `--json`、`--json-file`、`--dry-run` 与 `--idempotency-key`）。
+
+### 5.1 全局参数与环境变量
+
+| 参数 | 对应环境变量 | 说明 |
+|---|---|---|
+| `--server` / `--panel <URL>` | `LITE_SERVER` / `LITE_PANEL_URL` | 主控面板地址（默认 `http://127.0.0.1:8080`） |
+| `--token <TOKEN>` | `LITE_TOKEN` / `LITE_API_TOKEN` | 在面板「AI 与 API 令牌」生成的 Bearer Token |
+| `--ca-cert <PATH>` | `LITE_CA_CERT` | 指定主控自签 CA 证书路径 |
+| `--insecure-tls` | `LITE_INSECURE_TLS=true` | 跳过 HTTPS 自签证书校验 |
+| `--json` | - | 输出紧凑单行 JSON（适合管道与 AI/脚本解析） |
+| `--json-file <PATH\|->` | - | 从文件或标准输入（`-`）读取复杂 JSON 请求体 |
+| `--dry-run` | - | 仅执行参数校验与冲突预检，不落库不生效 |
+| `--idempotency-key <KEY>` | - | 幂等键，防止脚本重试导致重复写入 |
+
+> 建议在终端先导出环境变量，后续命令即可省略 `--server` 与 `--token`：
+> ```bash
+> export LITE_SERVER="https://panel.example.com:27902"
+> export LITE_TOKEN="<你的_API_TOKEN>"
+> ```
+
+### 5.2 全部子命令一览
+
+| 命令 | 功能说明 | 常用参数 |
+|---|---|---|
+| `lite-ctl version` | 查看 CLI 版本 | `--json` |
+| `lite-ctl health` | 检查主控面板健康状态与在线节点数（容器 `HEALTHCHECK` 亦使用此命令） | `--server` |
+| `lite-ctl auth whoami` | 查看当前 Token 的身份、权限范围与有效期 | `--token` |
+| `lite-ctl servers list \| get <uuid>` | 列出全部受管节点或查询单个节点详情 | `--search` `--tag` `--region` |
+| `lite-ctl inbounds list \| upsert` | 查询或创建/更新节点代理入站（自动校验同节点端口冲突与协议合规） | `--id` `--node` `--name` `--protocol` `--core` `--port` `--security` `--transport` `--dry-run` |
+| `lite-ctl outbounds list \| upsert \| probe` | 查询/创建/更新出站，或发起真实协议的 `204 + TCP` 端到端延迟探测 | `--id` `--tag` `--protocol` `--address` `--port` `--node` `--test-url` `--timeout` |
+| `lite-ctl routes list \| upsert \| test` | 查询/创建/更新分流路由规则，或对指定域名/IP/端口做离线路由命中测试 | `--id` `--name` `--target-outbound` `--node` `--inbound` `--target` `--port` `--network` `--user` |
+| `lite-ctl users list \| grant` | 列出代理用户，或为用户授权 / 撤销 / 替换入站访问权限 | `--user-id` `--action grant\|revoke\|replace` `--inbound-id` `--virtual-inbound-id` |
+| `lite-ctl stats query` | 查询 3 档时间范围节点流量统计与 Top-20 根域名访问统计 | `--range 1d\|3d\|7d` `--window 30m\|24h\|7d` `--node` `--user` `--domain` |
+| `lite-ctl billing renewal-plan` | 按北京时间自然月计算节点续费账单计划与汇率折算 | `--month YYYY-MM` `--currency CNY\|USD` |
+| `lite-ctl alerts list` | 查看近期告警事件记录（离线、延迟异常、回程切线、到期等） | `--kind` `--limit` |
+| `lite-ctl firewall rule` | 创建 / 更新 / 删除节点 nftables 端口防火墙规则 | `--operation create\|update\|delete` `--node` `--rule-id` `--action allow\|deny` `--protocol tcp\|udp\|both` `--port` `--source` `--stack v4\|v6` `--priority` `--comment` |
+| `lite-ctl ssh toggle` | 临时放行或关闭节点 SSH 端口（内核级 TTL 到期自动收回） | `--node` `--action open\|close` `--scope my_ip\|all` `--client-ip` `--ttl 1800` |
+| `lite-ctl audit list` | 查询面板结构化操作审计日志 | `--actor-type ai\|admin\|system\|cf_edge` `--action` `--status ok\|denied\|error` `--limit` `--offset` |
+| `lite-ctl migrate-legacy-subs` | 只读读取旧版 `lite.db`，无损迁移老用户订阅 Token 与 `sub_path`（可选同步至 CF KV） | `--legacy-db` `--legacy-key` `--target-db` `--master-key-file` `--sync-cf-kv` `--dry-run` |
+| `lite-ctl seed-demo-nodes` | 本地 Docker Compose 联调时幂等注册演示节点 | `--db` `--master-key-file` `--agent1-token` `--agent2-token` |
+
+### 5.3 常用示例
+
+```bash
+# 1. 检查主控在线状态与当前 API Token 身份
+lite-ctl health --json
+lite-ctl auth whoami
+
+# 2. 按地区筛选节点并查看最近 7 天流量及 Top-20 域名
+lite-ctl servers list --region JP
+lite-ctl stats query --range 7d --window 24h
+
+# 3. 对出站执行真实协议 204 延迟探测
+lite-ctl outbounds probe --id <OUTBOUND_ID> --node <NODE_UUID> --timeout 8
+
+# 4. 离线测试某域名在指定节点会命中哪条分流规则
+lite-ctl routes test --node <NODE_UUID> --inbound <INBOUND_ID> --target google.com --port 443 --network tcp
+
+# 5. 预检（--dry-run）为指定节点开放 30 分钟临时 SSH 访问（仅放行本机 IP）
+lite-ctl ssh toggle --node <NODE_UUID> --action open --scope my_ip --client-ip 203.0.113.10 --ttl 1800 --dry-run
+
+# 6. 查看下月节点续费账单与近期 AI/管理员审计记录
+lite-ctl billing renewal-plan --currency CNY
+lite-ctl audit list --actor-type ai --limit 20
+```
+
+---
+
+## 六、项目结构
 
 ```text
 lite-plus-next/

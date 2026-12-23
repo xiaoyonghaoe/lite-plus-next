@@ -72,10 +72,10 @@ const NUMBER_INPUT_CLASS =
   'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70';
 
 const DIAL_STACK_OPTIONS: readonly SelectOption[] = [
-  { value: 'dual', label: '双栈默认（跟随系统）' },
+  { value: 'ipv4', label: '仅 IPv4（默认）' },
   { value: 'prefer_ipv4', label: '优先 IPv4（失败回退 IPv6）' },
   { value: 'prefer_ipv6', label: '优先 IPv6（失败回退 IPv4）' },
-  { value: 'ipv4', label: '仅 IPv4' },
+  { value: 'dual', label: '双栈默认（跟随系统）' },
   { value: 'ipv6', label: '仅 IPv6' },
 ];
 
@@ -194,7 +194,7 @@ const EMPTY_DRAFT: ServerDraft = {
   region: '',
   tags: '',
   ssh_port: 22,
-  dial_stack: 'dual',
+  dial_stack: 'ipv4',
   public_remark: '',
   private_remark: '',
   hidden: false,
@@ -218,7 +218,7 @@ function toDraft(s: ServerItem): ServerDraft {
     region: (s.region_override || '').trim().toUpperCase(),
     tags: s.tags ?? '',
     ssh_port: s.ssh_port || 22,
-    dial_stack: s.dial_stack || 'dual',
+    dial_stack: s.dial_stack || 'ipv4',
     public_remark: s.public_remark ?? '',
     private_remark: s.private_remark ?? '',
     hidden: s.hidden,

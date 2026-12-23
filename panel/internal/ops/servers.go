@@ -26,7 +26,7 @@ const (
 	DefaultSSHPort       = 22
 	DefaultTrafficType   = TrafficModeSum
 	DefaultResetDay      = 1
-	DefaultDialStack     = "dual"
+	DefaultDialStack     = "ipv4"
 )
 
 var (

@@ -114,7 +114,7 @@ CREATE TABLE servers (
     bandwidth_text TEXT NOT NULL DEFAULT '',
     ipv4 TEXT NOT NULL DEFAULT '',
     ipv6 TEXT NOT NULL DEFAULT '',
-    dial_stack TEXT NOT NULL DEFAULT 'dual' CHECK (dial_stack IN ('dual', 'ipv4', 'ipv6', 'prefer_ipv4', 'prefer_ipv6')),
+    dial_stack TEXT NOT NULL DEFAULT 'ipv4' CHECK (dial_stack IN ('dual', 'ipv4', 'ipv6', 'prefer_ipv4', 'prefer_ipv6')),
     ssh_port INTEGER NOT NULL DEFAULT 22 CHECK (ssh_port BETWEEN 1 AND 65535),
     ssh_whitelist_enabled INTEGER NOT NULL DEFAULT 0 CHECK (ssh_whitelist_enabled IN (0, 1)),
     traffic_limit_bytes INTEGER NOT NULL DEFAULT 0 CHECK (traffic_limit_bytes >= 0),

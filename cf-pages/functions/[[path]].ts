@@ -199,16 +199,54 @@ export async function handleEdgeRoute(request: Request, env: EdgeEnv): Promise<R
     }
   }
 
-  // 5. Static assets belonging to a statically bundled Komari theme (e.g. /_next/*, /assets/*)
-  if (env.ASSETS && (path.startsWith('/_next/') || path.startsWith('/assets/') || path.startsWith('/themes/'))) {
+  // 5. Static assets belonging to a statically bundled Komari theme (e.g. /_next/*, /assets/*, /favicon.ico)
+  if (
+    env.ASSETS &&
+    (path.startsWith('/_next/') ||
+      path.startsWith('/assets/') ||
+      path.startsWith('/themes/') ||
+      path === '/favicon.ico' ||
+      path === '/favicon.svg')
+  ) {
     try {
       const assetRes = await env.ASSETS.fetch(request);
       if (assetRes.ok) {
         return assetRes;
       }
     } catch {
-      // fall through to 404
+      // fall through to built-in SVG fallbacks or 404
     }
+  }
+
+  // 6. Built-in Komari compatibility SVG fallbacks for OS logos, flags, and favicon
+  if (path === '/favicon.ico' || path === '/favicon.svg') {
+    return new Response(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#4f46e5"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><path d="M12 36h10l5-15 8 24 6-14 4 5h7" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="52" cy="36" r="3" fill="#93c5fd"/></svg>`,
+      { status: 200, headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } },
+    );
+  }
+  if (path.startsWith('/assets/logo/')) {
+    const label = path.toLowerCase().includes('debian')
+      ? 'DEB'
+      : path.toLowerCase().includes('ubuntu')
+        ? 'UBU'
+        : path.toLowerCase().includes('windows')
+          ? 'WIN'
+          : path.toLowerCase().includes('macos')
+            ? 'MAC'
+            : 'LNX';
+    return new Response(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#334155"/><text x="16" y="20" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="10" font-weight="700">${label}</text></svg>`,
+      { status: 200, headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } },
+    );
+  }
+  const flagMatch = path.match(/^\/images\/flags\/([A-Za-z]{2})\.svg$/);
+  if (flagMatch?.[1]) {
+    const cc = flagMatch[1].toUpperCase();
+    return new Response(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="4" fill="#334155"/><text x="16" y="15.5" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="11" font-weight="700">${cc}</text></svg>`,
+      { status: 200, headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } },
+    );
   }
 
   return new Response('Not Found', { status: 404 });

@@ -175,6 +175,18 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func isStaticAssetPath(p string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	switch ext {
+	case ".ico", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif",
+		".css", ".js", ".mjs", ".map", ".wasm",
+		".woff", ".woff2", ".ttf", ".eot", ".otf",
+		".json", ".txt", ".xml", ".pdf":
+		return true
+	}
+	return false
+}
+
 func (s *Server) spaFileServer(root string) http.Handler {
 	fsHandler := http.FileServer(http.Dir(root))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +198,11 @@ func (s *Server) spaFileServer(root string) http.Handler {
 		candidate := filepath.Join(root, clean)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			fsHandler.ServeHTTP(w, r)
+			return
+		}
+		// Never mis-serve index.html (200 text/html) for missing static assets (.ico, .svg, .png, .js, etc.).
+		if isStaticAssetPath(r.URL.Path) {
+			http.NotFound(w, r)
 			return
 		}
 		http.ServeFile(w, r, filepath.Join(root, "index.html"))

@@ -249,6 +249,22 @@ func TestKomariThemeLifecycleAndRPC2(t *testing.T) {
 		t.Fatalf("theme dynamic handler must NOT shadow existing panel static files")
 	}
 
+	recLogo := httptest.NewRecorder()
+	if !svc.handleDynamicProbeTheme(recLogo, httptest.NewRequest(http.MethodGet, "/assets/logo/linux.svg", nil)) {
+		t.Fatalf("expected built-in /assets/logo/linux.svg fallback")
+	}
+	if !strings.Contains(recLogo.Header().Get("Content-Type"), "image/svg+xml") {
+		t.Fatalf("expected SVG content-type for logo, got %q", recLogo.Header().Get("Content-Type"))
+	}
+
+	recFlag := httptest.NewRecorder()
+	if !svc.handleDynamicProbeTheme(recFlag, httptest.NewRequest(http.MethodGet, "/images/flags/US.svg", nil)) {
+		t.Fatalf("expected built-in /images/flags/US.svg fallback")
+	}
+	if !strings.Contains(recFlag.Body.String(), "<svg") {
+		t.Fatalf("expected SVG payload for US flag, got %q", recFlag.Body.String())
+	}
+
 	// 8. Delete theme resets active back to default.
 	if err := svc.DeleteProbeTheme(ctx, "aperture"); err != nil {
 		t.Fatalf("delete theme: %v", err)

@@ -2110,7 +2110,7 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 		if clean == "" || clean == "index.html" {
 			return false
 		}
-		// Never shadow existing Panel static SPA files (e.g. Vite /assets/index-*.js).
+		// Never shadow existing Panel static SPA files (e.g. Vite /assets/index-*.js, /favicon.ico).
 		if s.staticWebDir != "" {
 			panelCandidate := filepath.Join(s.staticWebDir, filepath.FromSlash(clean))
 			if info, err := os.Stat(panelCandidate); err == nil && !info.IsDir() {
@@ -2126,9 +2126,115 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 				return true
 			}
 		}
+		// 4. Built-in Komari compatibility fallback assets (/assets/logo/*, /images/flags/<CC>.svg, /favicon.ico)
+		// for themes like Komari Glass / Aperture that expect Komari backend's bundled OS/flag icons.
+		if serveBuiltinKomariAsset(w, "/"+clean) {
+			return true
+		}
 	}
 
 	return false
+}
+
+func serveBuiltinKomariAsset(w http.ResponseWriter, cleanPath string) bool {
+	if cleanPath == "/favicon.ico" || cleanPath == "/favicon.svg" {
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#4f46e5"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><path d="M12 36h10l5-15 8 24 6-14 4 5h7" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="52" cy="36" r="3" fill="#93c5fd"/></svg>`)
+		return true
+	}
+
+	if strings.HasPrefix(cleanPath, "/assets/logo/") {
+		name := strings.ToLower(strings.TrimPrefix(cleanPath, "/assets/logo/"))
+		bg, label := "#334155", "LNX"
+		switch {
+		case strings.Contains(name, "debian"):
+			bg, label = "#a81d33", "DEB"
+		case strings.Contains(name, "ubuntu"):
+			bg, label = "#e95420", "UBU"
+		case strings.Contains(name, "alpine"):
+			bg, label = "#0d597f", "ALP"
+		case strings.Contains(name, "centos"):
+			bg, label = "#932279", "COS"
+		case strings.Contains(name, "rocky"):
+			bg, label = "#10b981", "RKY"
+		case strings.Contains(name, "alma"):
+			bg, label = "#2563eb", "ALM"
+		case strings.Contains(name, "arch"):
+			bg, label = "#1793d1", "ARC"
+		case strings.Contains(name, "fedora"):
+			bg, label = "#294172", "FED"
+		case strings.Contains(name, "windows"):
+			bg, label = "#0078d4", "WIN"
+		case strings.Contains(name, "macos"):
+			bg, label = "#1e293b", "MAC"
+		case strings.Contains(name, "freebsd"):
+			bg, label = "#ab2b28", "BSD"
+		case strings.Contains(name, "openwrt"):
+			bg, label = "#00b5e2", "WRT"
+		case strings.Contains(name, "suse"):
+			bg, label = "#73ba25", "SUS"
+		case strings.Contains(name, "redhat"):
+			bg, label = "#ee0000", "RHL"
+		case strings.Contains(name, "proxmox"):
+			bg, label = "#e57000", "PVE"
+		case strings.Contains(name, "nix"):
+			bg, label = "#5277c3", "NIX"
+		case strings.Contains(name, "alibaba"):
+			bg, label = "#ff6a00", "ALI"
+		}
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = fmt.Fprintf(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="%s"/><text x="16" y="20" text-anchor="middle" fill="#ffffff" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="10" font-weight="700">%s</text></svg>`, bg, label)
+		return true
+	}
+
+	if strings.HasPrefix(cleanPath, "/images/flags/") && strings.HasSuffix(strings.ToLower(cleanPath), ".svg") {
+		code := strings.ToUpper(strings.TrimSuffix(strings.TrimPrefix(cleanPath, "/images/flags/"), ".svg"))
+		if len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z' {
+			w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			_, _ = io.WriteString(w, renderCountryFlagSVG(code))
+			return true
+		}
+	}
+
+	return false
+}
+
+func renderCountryFlagSVG(code string) string {
+	switch code {
+	case "US":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="32" height="24" fill="#fff"/><path d="M0 0h32v2.4H0zm0 4.8h32v2.4H0zm0 4.8h32V12H0zm0 4.8h32v2.4H0zm0 4.8h32v2.4H0z" fill="#b91c1c"/><rect width="14" height="13" fill="#1e3a8a"/><g fill="#fff"><circle cx="3" cy="3" r=".9"/><circle cx="7" cy="3" r=".9"/><circle cx="11" cy="3" r=".9"/><circle cx="5" cy="6.5" r=".9"/><circle cx="9" cy="6.5" r=".9"/><circle cx="3" cy="10" r=".9"/><circle cx="7" cy="10" r=".9"/><circle cx="11" cy="10" r=".9"/></g></g></svg>`
+	case "GB":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="32" height="24" fill="#1e3a8a"/><path d="M0 0l32 24M32 0L0 24" stroke="#fff" stroke-width="5"/><path d="M0 0l32 24M32 0L0 24" stroke="#dc2626" stroke-width="2.4"/><path d="M16 0v24M0 12h32" stroke="#fff" stroke-width="7"/><path d="M16 0v24M0 12h32" stroke="#dc2626" stroke-width="4"/></g></svg>`
+	case "JP":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="3" fill="#fff" stroke="#e2e8f0" stroke-width="1"/><circle cx="16" cy="12" r="6" fill="#dc2626"/></svg>`
+	case "HK":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="3" fill="#dc2626"/><circle cx="16" cy="12" r="5" fill="none" stroke="#fff" stroke-width="2" stroke-dasharray="3 2"/></svg>`
+	case "SG":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="32" height="12" fill="#dc2626"/><rect y="12" width="32" height="12" fill="#fff"/><circle cx="8" cy="6" r="3.4" fill="#fff"/><circle cx="9.4" cy="6" r="3" fill="#dc2626"/></g></svg>`
+	case "DE":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="32" height="8" fill="#0f172a"/><rect y="8" width="32" height="8" fill="#dc2626"/><rect y="16" width="32" height="8" fill="#facc15"/></g></svg>`
+	case "FR":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="10.7" height="24" fill="#1d4ed8"/><rect x="10.7" width="10.7" height="24" fill="#fff"/><rect x="21.3" width="10.7" height="24" fill="#dc2626"/></g></svg>`
+	case "NL":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="32" height="8" fill="#dc2626"/><rect y="8" width="32" height="8" fill="#fff"/><rect y="16" width="32" height="8" fill="#1d4ed8"/></g></svg>`
+	case "CN":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="3" fill="#dc2626"/><circle cx="7" cy="7" r="3" fill="#facc15"/><circle cx="12" cy="4.5" r=".9" fill="#facc15"/><circle cx="13.5" cy="7" r=".9" fill="#facc15"/><circle cx="13.5" cy="10" r=".9" fill="#facc15"/><circle cx="12" cy="12" r=".9" fill="#facc15"/></svg>`
+	case "KR":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="3" fill="#fff" stroke="#e2e8f0" stroke-width="1"/><path d="M16 6a6 6 0 0 1 0 12z" fill="#dc2626"/><path d="M16 6a6 6 0 0 0 0 12z" fill="#1d4ed8"/></svg>`
+	case "TW":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="32" height="24" fill="#dc2626"/><rect width="16" height="12" fill="#1e3a8a"/><circle cx="8" cy="6" r="3" fill="#fff"/></g></svg>`
+	case "CA":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="8" height="24" fill="#dc2626"/><rect x="8" width="16" height="24" fill="#fff"/><rect x="24" width="8" height="24" fill="#dc2626"/><circle cx="16" cy="12" r="4" fill="#dc2626"/></g></svg>`
+	case "AU":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="3" fill="#1e3a8a"/><rect width="14" height="10" fill="#1e40af"/><path d="M7 0v10M0 5h14" stroke="#fff" stroke-width="2.5"/><path d="M7 0v10M0 5h14" stroke="#dc2626" stroke-width="1.3"/><circle cx="24" cy="8" r="1.4" fill="#fff"/><circle cx="22" cy="15" r="1.6" fill="#fff"/><circle cx="27" cy="13" r="1.2" fill="#fff"/></svg>`
+	case "RU":
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><clipPath id="c"><rect width="32" height="24" rx="3"/></clipPath><g clip-path="url(#c)"><rect width="32" height="8" fill="#fff"/><rect y="8" width="32" height="8" fill="#1d4ed8"/><rect y="16" width="32" height="8" fill="#dc2626"/></g></svg>`
+	default:
+		return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="4" fill="#334155"/><text x="16" y="15.5" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">%s</text></svg>`, code)
+	}
 }
 
 func serveKomariThemeIndex(w http.ResponseWriter, idxPath string, rewriteProbePath, injectEntryBtn, hasSession bool) bool {

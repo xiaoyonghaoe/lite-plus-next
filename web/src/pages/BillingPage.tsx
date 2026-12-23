@@ -39,7 +39,7 @@ import {
   useUpdateRenewalSelectionsMutation,
 } from '../api/endpoints';
 import type { BillingRecordItem, ServerItem } from '../api/types';
-import { EmptyState, FeedbackBanner, LoadingBar } from '../components/ui/Feedback';
+import { FeedbackBanner } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { Pill } from '../components/ui/Pill';
 import {
@@ -72,6 +72,10 @@ interface LedgerDisplayRow {
   displayAmountMicros?: number;
   displayCurrency?: string;
   status: 'paid' | 'upcoming';
+  autoRenewal?: boolean;
+  projected?: boolean;
+  overdue?: boolean;
+  pricePerTbCny?: number | null;
 }
 
 const DEFAULT_FALLBACK_FX_RATES: Record<string, number> = {
@@ -139,7 +143,9 @@ function makeMonthKey(year: number, month1To12: number): string {
 function formatMoneyCompact(amountMicros: number, currency: DisplayCurrency): string {
   const sym = currency === 'CNY' ? '¥' : '$';
   const val = amountMicros / MICROS_PER_UNIT;
-  return val >= 100 ? `${sym}${Math.round(val)}` : `${sym}${val.toFixed(1)}`;
+  if (val >= 1000) return `${sym}${Math.round(val)}`;
+  if (val >= 100) return `${sym}${Math.round(val)}`;
+  return `${sym}${val.toFixed(1)}`;
 }
 
 function computeBaseRenewalMicros(server: ServerItem, months: number): number {
@@ -154,7 +160,11 @@ function computeBaseRenewalMicros(server: ServerItem, months: number): number {
   return server.billing_price_micros * months;
 }
 
-function previewNewExpiryYmd(currentExpiredAt: string | null, todayYmd: string, months: number): string {
+function previewNewExpiryYmd(
+  currentExpiredAt: string | null,
+  todayYmd: string,
+  months: number,
+): string {
   const today = parseYmd(todayYmd);
   if (!today) return todayYmd;
   let anchor = today;
@@ -163,7 +173,6 @@ function previewNewExpiryYmd(currentExpiredAt: string | null, todayYmd: string, 
     if (expYmd) {
       const expTs = Date.UTC(expYmd.year, expYmd.month - 1, expYmd.day);
       const todayTs = Date.UTC(today.year, today.month - 1, today.day);
-      // Mirror backend rule: if not overdue > 30 days, extend from existing expiry.
       if (todayTs - expTs <= 30 * 86_400_000) {
         anchor = expYmd;
       }
@@ -195,7 +204,9 @@ export function BillingPage() {
   });
   const currentYm = makeMonthKey(now.getFullYear(), now.getMonth() + 1);
   const nextMonthTotal = now.getFullYear() * 12 + now.getMonth() + 1;
-  const defaultCalcMonth = makeMonthKey(Math.floor(nextMonthTotal / 12), (nextMonthTotal % 12) + 1);
+  const nextMonthYear = Math.floor(nextMonthTotal / 12);
+  const nextMonthNum = (nextMonthTotal % 12) + 1;
+  const nextMonthYm = makeMonthKey(nextMonthYear, nextMonthNum);
 
   const [calMode, setCalMode] = useState<CalMode>('month');
   const [calYear, setCalYear] = useState(now.getFullYear());
@@ -205,11 +216,19 @@ export function BillingPage() {
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [serverFilter, setServerFilter] = useState<string>('all');
 
-  // Renewal calculator state (persisted via /api/v1/billing/renewal-plan)
-  const [calcMonth, setCalcMonth] = useState(defaultCalcMonth);
-  const renewalPlanQuery = useBillingRenewalPlan(calcMonth, currency);
+  // Local optimistic override map for upcoming renewal selection (`${ym}:${serverUuid}` -> boolean)
+  const [selectionOverrides, setSelectionOverrides] = useState<Record<string, boolean>>({});
 
-  // Add non-renewal expense record modal (renewal is explicitly excluded!)
+  // Sync persisted renewal plan selections for the currently focused month (or next month by default)
+  const focusedPlanMonth =
+    calMode === 'day'
+      ? makeMonthKey(calYear, calMonth)
+      : selectedMonth !== null
+        ? makeMonthKey(calYear, selectedMonth)
+        : nextMonthYm;
+  const renewalPlanQuery = useBillingRenewalPlan(focusedPlanMonth, currency);
+
+  // Add non-renewal expense record modal (renewal is excluded)
   const [addOpen, setAddOpen] = useState(false);
   const [addServerUuid, setAddServerUuid] = useState('');
   const [addPaidDate, setAddPaidDate] = useState(todayYmd);
@@ -241,6 +260,57 @@ export function BillingPage() {
     [fxQuery.data],
   );
   const usdToCny = fxRates['CNY'] ?? 7.25;
+
+  const persistedSelectionMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const item of renewalPlanQuery.data?.items ?? []) {
+      map.set(`${focusedPlanMonth}:${item.server_uuid}`, item.selected);
+    }
+    return map;
+  }, [renewalPlanQuery.data, focusedPlanMonth]);
+
+  const isUpcomingSelected = (row: LedgerDisplayRow): boolean => {
+    if (!row.serverUuid) return true;
+    const key = `${row.date.slice(0, 7)}:${row.serverUuid}`;
+    if (key in selectionOverrides) {
+      return Boolean(selectionOverrides[key]);
+    }
+    if (persistedSelectionMap.has(key)) {
+      return Boolean(persistedSelectionMap.get(key));
+    }
+    return true;
+  };
+
+  const handleToggleUpcomingSelections = async (
+    rows: LedgerDisplayRow[],
+    selected: boolean,
+  ) => {
+    const byMonth = new Map<string, Array<{ server_uuid: string; selected: boolean }>>();
+    const nextOverrides: Record<string, boolean> = {};
+    for (const r of rows) {
+      if (r.status !== 'upcoming' || !r.serverUuid) continue;
+      const ym = r.date.slice(0, 7);
+      nextOverrides[`${ym}:${r.serverUuid}`] = selected;
+      const list = byMonth.get(ym) ?? [];
+      if (!list.some((x) => x.server_uuid === r.serverUuid)) {
+        list.push({ server_uuid: r.serverUuid, selected });
+      }
+      byMonth.set(ym, list);
+    }
+    if (byMonth.size === 0) return;
+
+    setSelectionOverrides((prev) => ({ ...prev, ...nextOverrides }));
+    setErrorState(null);
+    try {
+      await Promise.all(
+        [...byMonth.entries()].map(([target_month, selections]) =>
+          updateSelectionsMutation.mutateAsync({ target_month, selections }),
+        ),
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
 
   const openRenewModalByUuid = (serverUuid: string | null) => {
     if (!serverUuid) return;
@@ -342,6 +412,10 @@ export function BillingPage() {
             amountMicros: item.unit_price_micros,
             currency: item.currency,
             status: 'upcoming',
+            autoRenewal: item.auto_renewal,
+            projected: item.projected,
+            overdue: item.overdue,
+            pricePerTbCny: item.price_per_tb_cny,
           });
         }
       }
@@ -431,7 +505,7 @@ export function BillingPage() {
         : 0
       : Math.round(kpiPaidDisplayMicros / Math.max(1, dayCountInCal));
 
-  // Always show all 4 expense types in the left card so it is informative & visually balanced
+  // Always show all 4 expense types in the left card
   const allTypeBreakdown = useMemo(() => {
     const totals: Record<BillingRecordItem['type'], { micros: number; count: number }> = {
       renewal: { micros: 0, count: 0 },
@@ -470,7 +544,7 @@ export function BillingPage() {
 
   const maxServerSpend = topServersBreakdown[0]?.[1] ?? 1;
 
-  // Month-view 12-month totals for `calYear`
+  // Month-view 12-month totals for `calYear` (both paid amount AND upcoming amount!)
   const monthlyTotals = useMemo(() => {
     return Array.from({ length: 12 }, (_, idx) => {
       const m = idx + 1;
@@ -478,38 +552,54 @@ export function BillingPage() {
       const prefix = `${key}-`;
       const mPaid = paidRows.filter((r) => r.date.startsWith(prefix));
       const mUp = upcomingYearRows.filter((r) => r.date.startsWith(prefix));
-      const micros = mPaid.reduce(
+      const paidMicros = mPaid.reduce(
         (s, r) => s + resolveLedgerDisplayMicros(r, currency, fxRates),
         0,
       );
-      return { month: m, key, paidCount: mPaid.length, upCount: mUp.length, micros };
+      const upMicros = mUp.reduce(
+        (s, r) => s + convertMicros(r.amountMicros, r.currency, currency, fxRates),
+        0,
+      );
+      return {
+        month: m,
+        key,
+        paidCount: mPaid.length,
+        upCount: mUp.length,
+        paidMicros,
+        upMicros,
+        combinedMicros: paidMicros + upMicros,
+      };
     });
   }, [paidRows, upcomingYearRows, calYear, currency, fxRates]);
 
-  const maxMonthlyMicros = Math.max(1, ...monthlyTotals.map((m) => m.micros));
+  const maxMonthlyMicros = Math.max(1, ...monthlyTotals.map((m) => m.combinedMicros));
 
-  // Day-view data for `calYear-calMonth`
+  // Day-view data for `calYear-calMonth` (both paid amount AND upcoming amount!)
   const firstMonOffset = (new Date(Date.UTC(calYear, calMonth - 1, 1)).getUTCDay() + 6) % 7;
 
   const dayTotals = useMemo(() => {
-    const map = new Map<string, { paidMicros: number; paidCount: number; dueCount: number }>();
+    const map = new Map<
+      string,
+      { paidMicros: number; paidCount: number; dueMicros: number; dueCount: number }
+    >();
     for (const r of paidRows) {
       if (!r.date.startsWith(`${activeMonthKey}-`)) continue;
-      const cur = map.get(r.date) ?? { paidMicros: 0, paidCount: 0, dueCount: 0 };
-      cur.paidMicros += convertMicros(r.amountMicros, r.currency, currency, fxRates);
+      const cur = map.get(r.date) ?? { paidMicros: 0, paidCount: 0, dueMicros: 0, dueCount: 0 };
+      cur.paidMicros += resolveLedgerDisplayMicros(r, currency, fxRates);
       cur.paidCount += 1;
       map.set(r.date, cur);
     }
     for (const r of upcomingYearRows) {
       if (!r.date.startsWith(`${activeMonthKey}-`)) continue;
-      const cur = map.get(r.date) ?? { paidMicros: 0, paidCount: 0, dueCount: 0 };
+      const cur = map.get(r.date) ?? { paidMicros: 0, paidCount: 0, dueMicros: 0, dueCount: 0 };
+      cur.dueMicros += convertMicros(r.amountMicros, r.currency, currency, fxRates);
       cur.dueCount += 1;
       map.set(r.date, cur);
     }
     return map;
   }, [paidRows, upcomingYearRows, activeMonthKey, currency, fxRates]);
 
-  // Bottom list scope & filtering
+  // Unified list scope & filtering
   const listScopeInfo = useMemo(() => {
     if (calMode === 'month') {
       if (selectedMonth !== null) {
@@ -568,59 +658,76 @@ export function BillingPage() {
         if (serverFilter !== 'all' && r.serverUuid !== serverFilter) return false;
         return true;
       })
-      .sort((a, b) => b.date.localeCompare(a.date));
+      .sort((a, b) => {
+        // Put upcoming due items in chronological order or keep newest-first?
+        // When filtering only upcoming, sort ascending (soonest due first); otherwise newest date first.
+        if (typeFilter === 'upcoming') {
+          return a.date.localeCompare(b.date);
+        }
+        return b.date.localeCompare(a.date);
+      });
   }, [combinedLedger, listScopeInfo, typeFilter, serverFilter]);
+
+  const filteredPaidRows = useMemo(
+    () => filteredListRows.filter((r) => r.status === 'paid'),
+    [filteredListRows],
+  );
+  const filteredUpcomingRows = useMemo(
+    () => filteredListRows.filter((r) => r.status === 'upcoming'),
+    [filteredListRows],
+  );
 
   const filteredPaidDisplayMicros = useMemo(
     () =>
-      filteredListRows
-        .filter((r) => r.status === 'paid')
-        .reduce((s, r) => s + resolveLedgerDisplayMicros(r, currency, fxRates), 0),
-    [filteredListRows, currency, fxRates],
+      filteredPaidRows.reduce(
+        (s, r) => s + resolveLedgerDisplayMicros(r, currency, fxRates),
+        0,
+      ),
+    [filteredPaidRows, currency, fxRates],
   );
   const filteredPaidUsdMicros = useMemo(
     () =>
-      filteredListRows
-        .filter((r) => r.status === 'paid')
-        .reduce((s, r) => s + convertMicros(r.amountMicros, r.currency, 'USD', fxRates), 0),
-    [filteredListRows, fxRates],
-  );
-  const filteredUpcomingDisplayMicros = useMemo(
-    () =>
-      filteredListRows
-        .filter((r) => r.status === 'upcoming')
-        .reduce((s, r) => s + convertMicros(r.amountMicros, r.currency, currency, fxRates), 0),
-    [filteredListRows, currency, fxRates],
+      filteredPaidRows.reduce(
+        (s, r) => s + convertMicros(r.amountMicros, r.currency, 'USD', fxRates),
+        0,
+      ),
+    [filteredPaidRows, fxRates],
   );
 
-  // Merged Renewal Calculator (backed by real /api/v1/billing/renewal-plan)
-  const calcMonthOptions = useMemo(() => {
-    if (renewalPlanQuery.data?.available_months?.length) {
-      return renewalPlanQuery.data.available_months;
+  // Live renewal budget totals for upcoming rows inside the unified list
+  const upcomingTotals = useMemo(() => {
+    let selectedDisplayMicros = 0;
+    let fullDisplayMicros = 0;
+    let selectedCount = 0;
+    const byNative: Record<string, number> = {};
+    for (const r of filteredUpcomingRows) {
+      const disp = convertMicros(r.amountMicros, r.currency, currency, fxRates);
+      fullDisplayMicros += disp;
+      const checked = isUpcomingSelected(r);
+      if (checked) {
+        selectedDisplayMicros += disp;
+        selectedCount += 1;
+        byNative[r.currency] = (byNative[r.currency] ?? 0) + r.amountMicros;
+      }
     }
-    const base = now.getFullYear() * 12 + now.getMonth();
-    return Array.from({ length: 13 }, (_, idx) => {
-      const t = base + idx;
-      return makeMonthKey(Math.floor(t / 12), (t % 12) + 1);
-    });
-  }, [renewalPlanQuery.data, now]);
+    return {
+      selectedDisplayMicros,
+      fullDisplayMicros,
+      savedDisplayMicros: fullDisplayMicros - selectedDisplayMicros,
+      selectedCount,
+      totalCount: filteredUpcomingRows.length,
+      byNative,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredUpcomingRows, currency, fxRates, selectionOverrides, persistedSelectionMap]);
 
-  const renewalPlan = renewalPlanQuery.data;
-  const renewalItems = useMemo(() => renewalPlan?.items ?? [], [renewalPlan]);
-
-  const handlePersistSelections = async (
-    selections: Array<{ server_uuid: string; selected: boolean }>,
-  ) => {
-    if (selections.length === 0) return;
-    setErrorState(null);
-    try {
-      await updateSelectionsMutation.mutateAsync({
-        target_month: calcMonth,
-        selections,
-      });
-    } catch (err) {
-      setErrorState(err);
-    }
+  const handleJumpNextMonthRenewals = () => {
+    setCalYear(nextMonthYear);
+    setCalMonth(nextMonthNum);
+    setCalMode('month');
+    setSelectedMonth(nextMonthNum);
+    setSelectedDay(null);
+    setTypeFilter('upcoming');
   };
 
   const handleRefreshFx = async () => {
@@ -695,15 +802,15 @@ export function BillingPage() {
 
   return (
     <section className="space-y-4 text-xs">
-      {/* Unified Header Toolbar (No 2-Tab Split) */}
+      {/* Unified Header Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold flex items-center gap-1.5 text-foreground">
             <Wallet className="h-4 w-4 text-muted-foreground shrink-0" />
-            <span>成本中心 · 消费总览与续费计划</span>
+            <span>成本中心 · 消费账本与续费计划</span>
           </h2>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            收付实现制账本：按付款日统计实付消费、追踪待续费计划，并在消费明细中一键办理月/季/年付续费
+            实付消费与计划续费统一管理：在日历点选月份或日期查看明细，并可在下方列表直接勾选预算或一键续费
           </p>
         </div>
 
@@ -753,7 +860,7 @@ export function BillingPage() {
         }}
       />
 
-      {/* TOP ROW: Balanced 6/6 Split — Left Actual Spend + Expense Type Breakdown | Right Compact Calendar */}
+      {/* TOP ROW: Balanced 6/6 Split — Left Actual Spend + Expense Type Breakdown | Right Interactive Calendar */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* Left 6 Cols: Actual Spend Summary + Always-Visible Expense Type Breakdown */}
         <Card className="xl:col-span-6 p-4 flex flex-col justify-between gap-3.5">
@@ -821,7 +928,7 @@ export function BillingPage() {
           <div className="space-y-2.5 pt-2 border-t border-border">
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="font-semibold text-foreground">消费类型分布</span>
-              <span className="text-[10px] text-muted-foreground">点击类型卡片可快速筛选下方明细</span>
+              <span className="text-[10px] text-muted-foreground">点击类型卡片可快速筛选下方列表</span>
             </div>
 
             <div className="h-2 rounded-full bg-muted overflow-hidden flex gap-0.5">
@@ -919,7 +1026,7 @@ export function BillingPage() {
           </div>
         </Card>
 
-        {/* Right 6 Cols: Compact Interactive Calendar (Month / Day Switchable) */}
+        {/* Right 6 Cols: Interactive Calendar Showing Paid & Upcoming Spend Amounts */}
         <Card className="xl:col-span-6 p-4 flex flex-col justify-between">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
             <div className="flex items-center gap-1.5 text-xs">
@@ -1020,13 +1127,25 @@ export function BillingPage() {
                   const isSelected = selectedMonth === m.month;
                   const isCurrent = m.key === currentYm;
                   const barW =
-                    m.micros > 0
-                      ? Math.max(12, Math.round((m.micros / maxMonthlyMicros) * 100))
+                    m.combinedMicros > 0
+                      ? Math.max(12, Math.round((m.combinedMicros / maxMonthlyMicros) * 100))
                       : 0;
+                  const tooltipParts: string[] = [];
+                  if (m.paidMicros > 0) {
+                    tooltipParts.push(
+                      `实付 ${formatMicros(m.paidMicros, currency)} (${m.paidCount}笔)`,
+                    );
+                  }
+                  if (m.upMicros > 0) {
+                    tooltipParts.push(
+                      `待续 ${formatMicros(m.upMicros, currency)} (${m.upCount}笔)`,
+                    );
+                  }
                   return (
                     <button
                       key={m.key}
                       type="button"
+                      title={tooltipParts.join(' · ') || `${m.month}月无消费`}
                       onClick={() => setSelectedMonth(isSelected ? null : m.month)}
                       onDoubleClick={() => {
                         setCalMonth(m.month);
@@ -1034,7 +1153,7 @@ export function BillingPage() {
                         setCalMode('day');
                         setSelectedDay(null);
                       }}
-                      className={`text-left p-2.5 rounded-xl border transition flex flex-col justify-between min-h-[72px] min-w-0 ${
+                      className={`text-left p-2.5 rounded-xl border transition flex flex-col justify-between min-h-[78px] min-w-0 ${
                         isSelected
                           ? 'border-[var(--primary)] bg-[var(--primary-soft)] ring-1 ring-[var(--primary)]/25'
                           : 'border-transparent bg-[var(--content)]/75 hover:bg-[var(--content)] hover:border-[var(--border)]'
@@ -1054,34 +1173,50 @@ export function BillingPage() {
                           </span>
                         )}
                       </div>
-                      <div className="mt-1.5 min-w-0">
-                        <div
-                          className={`text-xs tabular-nums truncate ${
-                            m.micros > 0
-                              ? 'font-bold'
-                              : 'text-[var(--muted-foreground)] font-normal'
-                          }`}
-                        >
-                          {m.micros > 0 ? formatMicros(m.micros, currency) : '—'}
-                        </div>
-                        <div className="mt-0.5 flex items-center justify-between text-[10px] text-[var(--muted-foreground)]">
-                          <span className="truncate">
-                            {m.paidCount > 0 ? `${m.paidCount} 笔` : '无消费'}
-                          </span>
-                          {m.upCount > 0 && (
-                            <span
-                              className="w-1.5 h-1.5 rounded-full bg-[var(--warning)] shrink-0"
-                              title={`待续费 ${m.upCount} 笔`}
-                            />
+                      <div className="mt-1.5 min-w-0 space-y-0.5">
+                        {m.paidMicros > 0 ? (
+                          <div className="text-xs font-bold tabular-nums truncate text-foreground">
+                            {formatMicros(m.paidMicros, currency)}
+                          </div>
+                        ) : m.upMicros > 0 ? (
+                          <div className="text-xs font-bold tabular-nums truncate text-[var(--warning)]">
+                            {formatMicros(m.upMicros, currency)}
+                          </div>
+                        ) : (
+                          <div className="text-xs tabular-nums text-[var(--muted-foreground)]">
+                            —
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-1 text-[10px] tabular-nums">
+                          {m.paidMicros > 0 && m.upMicros > 0 ? (
+                            <span className="text-[var(--warning)] truncate font-medium">
+                              待续 {formatMoneyCompact(m.upMicros, currency)}
+                            </span>
+                          ) : m.upMicros > 0 ? (
+                            <span className="text-[var(--warning)] truncate">
+                              待续 {m.upCount} 笔
+                            </span>
+                          ) : m.paidCount > 0 ? (
+                            <span className="text-[var(--muted-foreground)] truncate">
+                              实付 {m.paidCount} 笔
+                            </span>
+                          ) : (
+                            <span className="text-[var(--muted-foreground)] truncate">无消费</span>
                           )}
                         </div>
-                        <div className="mt-1.5 h-1 rounded-full bg-[var(--border)]/80 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              isSelected ? 'bg-[var(--primary)]' : 'bg-[var(--success)]'
-                            }`}
-                            style={{ width: `${barW}%` }}
-                          />
+                        <div className="pt-1">
+                          <div className="h-1 rounded-full bg-[var(--border)]/80 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                isSelected
+                                  ? 'bg-[var(--primary)]'
+                                  : m.paidMicros > 0
+                                    ? 'bg-[var(--success)]'
+                                    : 'bg-[var(--warning)]'
+                              }`}
+                              style={{ width: `${barW}%` }}
+                            />
+                          </div>
                         </div>
                       </div>
                     </button>
@@ -1097,7 +1232,7 @@ export function BillingPage() {
                 </div>
                 <div className="grid grid-cols-7 gap-1">
                   {Array.from({ length: firstMonOffset }).map((_, i) => (
-                    <div key={`b-${i}`} className="min-h-[42px] sm:min-h-[48px]" />
+                    <div key={`b-${i}`} className="min-h-[48px] sm:min-h-[54px]" />
                   ))}
                   {Array.from({ length: dayCountInCal }).map((_, i) => {
                     const d = i + 1;
@@ -1106,12 +1241,24 @@ export function BillingPage() {
                     const isSel = selectedDay === ymd;
                     const isToday = ymd === todayYmd;
                     const hasAny = Boolean(info && (info.paidCount > 0 || info.dueCount > 0));
+                    const dayTipParts: string[] = [];
+                    if (info && info.paidCount > 0) {
+                      dayTipParts.push(
+                        `实付 ${formatMicros(info.paidMicros, currency)} (${info.paidCount}笔)`,
+                      );
+                    }
+                    if (info && info.dueCount > 0) {
+                      dayTipParts.push(
+                        `待续 ${formatMicros(info.dueMicros, currency)} (${info.dueCount}笔)`,
+                      );
+                    }
                     return (
                       <button
                         key={ymd}
                         type="button"
+                        title={dayTipParts.join(' · ') || ymd}
                         onClick={() => setSelectedDay(isSel ? null : ymd)}
-                        className={`min-h-[42px] sm:min-h-[48px] p-1 rounded-lg border transition flex flex-col items-center justify-start gap-0.5 overflow-hidden ${
+                        className={`min-h-[48px] sm:min-h-[54px] p-0.5 sm:p-1 rounded-lg border transition flex flex-col items-center justify-start gap-0.5 overflow-hidden ${
                           isSel
                             ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
                             : 'border-transparent hover:border-[var(--border)] hover:bg-[var(--content)]'
@@ -1128,30 +1275,14 @@ export function BillingPage() {
                         >
                           {d}
                         </span>
-                        {hasAny && (
-                          <span className="sm:hidden flex items-center justify-center gap-1 mt-0.5">
-                            {info && info.paidCount > 0 && (
-                              <span
-                                className="w-1.5 h-1.5 rounded-full bg-[var(--success)]"
-                                title={formatMoneyCompact(info.paidMicros, currency)}
-                              />
-                            )}
-                            {info && info.dueCount > 0 && (
-                              <span
-                                className="w-1.5 h-1.5 rounded-full bg-[var(--warning)]"
-                                title={`待续 ${info.dueCount}`}
-                              />
-                            )}
-                          </span>
-                        )}
                         {info && info.paidCount > 0 && (
-                          <span className="hidden sm:inline-block text-[9px] px-1 rounded bg-[var(--success)]/12 text-[var(--success)] font-medium tabular-nums leading-tight">
+                          <span className="max-w-full truncate text-[9px] px-1 rounded bg-[var(--success)]/12 text-[var(--success)] font-medium tabular-nums leading-tight">
                             {formatMoneyCompact(info.paidMicros, currency)}
                           </span>
                         )}
                         {info && info.dueCount > 0 && (
-                          <span className="hidden sm:inline-block text-[9px] px-1 rounded bg-[var(--warning)]/12 text-[var(--warning)] font-medium leading-tight">
-                            待续{info.dueCount > 1 ? info.dueCount : ''}
+                          <span className="max-w-full truncate text-[9px] px-1 rounded bg-[var(--warning)]/14 text-[var(--warning)] font-medium tabular-nums leading-tight">
+                            {formatMoneyCompact(info.dueMicros, currency)}
                           </span>
                         )}
                       </button>
@@ -1166,11 +1297,11 @@ export function BillingPage() {
             <div className="flex items-center gap-3">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
-                历史实付
+                实付金额
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-[var(--warning)]" />
-                待续费
+                待续金额
               </span>
             </div>
             <span>
@@ -1182,11 +1313,12 @@ export function BillingPage() {
         </Card>
       </div>
 
-      {/* SECTION 2: Unified Expense Ledger (Historical Paid + Upcoming Renewals with Direct Renew Button) */}
+      {/* UNIFIED SINGLE LIST: Historical Expense Details + Next-Month Renewal Planner */}
       <Card className="overflow-hidden flex flex-col">
-        <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="text-xs font-semibold">消费明细列表</span>
+            <CalendarClock className="h-4 w-4 text-primary shrink-0" />
+            <span className="text-xs font-semibold">消费明细与续费计划</span>
             <Pill variant="primary">{listScopeInfo.label}</Pill>
             {listScopeInfo.showReset && (
               <Button
@@ -1215,7 +1347,21 @@ export function BillingPage() {
                 <ArrowRight className="h-3 w-3" />
               </Button>
             )}
+            <Button
+              variant={
+                typeFilter === 'upcoming' &&
+                calYear === nextMonthYear &&
+                selectedMonth === nextMonthNum
+                  ? 'default'
+                  : 'outline'
+              }
+              size="xs"
+              onClick={handleJumpNextMonthRenewals}
+            >
+              下月待续 ({nextMonthYm})
+            </Button>
           </div>
+
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
             <AppSelect
               value={typeFilter}
@@ -1223,12 +1369,12 @@ export function BillingPage() {
               ariaLabel="按费用类型筛选"
               className="w-full sm:w-32"
               options={[
-                { value: 'all', label: '全部类型' },
-                { value: 'renewal', label: '周期续费' },
+                { value: 'all', label: '全部记录' },
+                { value: 'upcoming', label: '仅待续费计划' },
+                { value: 'renewal', label: '周期续费(已付)' },
                 { value: 'ip_change', label: '更换 IP' },
                 { value: 'traffic_reset', label: '流量重置' },
                 { value: 'one_time', label: '一次性 / 其他' },
-                { value: 'upcoming', label: '待续费' },
               ]}
             />
             <AppSelect
@@ -1244,32 +1390,112 @@ export function BillingPage() {
           </div>
         </div>
 
-        {/* Mobile Billing Record Cards */}
+        {/* Integrated Compact Renewal Plan Strip (shown whenever current list has upcoming renewals) */}
+        {upcomingTotals.totalCount > 0 && (
+          <div className="px-4 py-2.5 border-b border-border bg-muted/25 flex flex-wrap items-center justify-between gap-2.5 text-[11px] tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>
+                <span className="text-muted-foreground">勾选待续应付：</span>
+                <strong className="text-[var(--primary)] font-mono">
+                  {formatMicros(upcomingTotals.selectedDisplayMicros, currency)}
+                </strong>
+                <span className="text-muted-foreground ml-1">
+                  ({upcomingTotals.selectedCount}/{upcomingTotals.totalCount} 笔)
+                </span>
+              </span>
+              {upcomingTotals.savedDisplayMicros > 0 && (
+                <span>
+                  <span className="text-muted-foreground">跳过已省：</span>
+                  <strong className="text-[var(--success)] font-mono">
+                    {formatMicros(upcomingTotals.savedDisplayMicros, currency)}
+                  </strong>
+                </span>
+              )}
+              <span className="hidden md:inline text-muted-foreground">
+                原币种：
+                <span className="font-mono text-foreground ml-1">
+                  {Object.entries(upcomingTotals.byNative)
+                    .filter(([, amt]) => amt > 0)
+                    .map(([cur, amt]) => formatMicros(amt, cur))
+                    .join(' + ') || '$0.00'}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={updateSelectionsMutation.isPending}
+                onClick={() => void handleToggleUpcomingSelections(filteredUpcomingRows, true)}
+              >
+                全选待续
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={updateSelectionsMutation.isPending}
+                onClick={() => void handleToggleUpcomingSelections(filteredUpcomingRows, false)}
+              >
+                全部跳过
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Unified Cards */}
         <div className="md:hidden p-3 space-y-2.5">
           {filteredListRows.length === 0 ? (
             <div className="py-8 px-3 text-center text-muted-foreground">
-              当前筛选范围内暂无消费记录 · 可点上方「新增消费记录」录入附加费用，或点击日历切换日期
+              当前筛选范围内暂无消费或待续费记录 · 可点上方「新增消费记录」录入附加费用，或点击日历切换日期
             </div>
           ) : (
             filteredListRows.map((r) => {
               const isUp = r.status === 'upcoming';
+              const checked = isUp ? isUpcomingSelected(r) : true;
               const converted = resolveLedgerDisplayMicros(r, currency, fxRates);
               const canRenew = Boolean(r.serverUuid && serverMap.has(r.serverUuid));
               return (
-                <div key={r.id} className="rounded-xl border border-border bg-card p-3 space-y-2">
+                <div
+                  key={r.id}
+                  className={`rounded-xl border border-border bg-card p-3 space-y-2 ${
+                    isUp && !checked ? 'opacity-60' : ''
+                  }`}
+                >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-xs text-foreground truncate">
-                        {r.serverName}
-                      </div>
-                      <div className="text-[11px] font-mono tabular-nums text-muted-foreground mt-0.5">
-                        {r.date}
+                    <div className="flex items-start gap-2 min-w-0">
+                      {isUp && (
+                        <div className="pt-0.5 shrink-0">
+                          <Checkbox
+                            checked={checked}
+                            disabled={updateSelectionsMutation.isPending}
+                            onCheckedChange={(v) =>
+                              void handleToggleUpcomingSelections([r], v === true)
+                            }
+                            aria-label={`选择续费 ${r.serverName}`}
+                          />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs text-foreground truncate">
+                          {r.serverName}
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-muted-foreground mt-0.5">
+                          {r.date}
+                          {r.pricePerTbCny != null && (
+                            <span className="ml-1.5">· ¥{r.pricePerTbCny.toFixed(2)}/TiB</span>
+                          )}
+                        </div>
                       </div>
                     </div>
                     <div className="text-right shrink-0 tabular-nums">
                       <div
                         className={`text-sm font-bold leading-tight ${
-                          isUp ? 'text-[var(--warning)]' : 'text-foreground'
+                          isUp
+                            ? checked
+                              ? 'text-[var(--warning)]'
+                              : 'text-muted-foreground line-through'
+                            : 'text-foreground'
                         }`}
                       >
                         {formatMicros(converted, currency)}
@@ -1283,13 +1509,19 @@ export function BillingPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Pill variant={r.type === 'renewal' ? 'muted' : 'primary'}>{r.category}</Pill>
                     {isUp ? (
-                      <Pill variant="warning">待续费</Pill>
+                      checked ? (
+                        <Pill variant="warning">计划续费</Pill>
+                      ) : (
+                        <Pill variant="muted">已跳过</Pill>
+                      )
                     ) : (
                       <Pill variant="success" className="gap-1">
                         <Check className="h-3 w-3" />
                         已入账
                       </Pill>
                     )}
+                    {r.autoRenewal && <Pill variant="primary">自动续</Pill>}
+                    {r.overdue && <Pill variant="error">已逾期</Pill>}
                     {r.note && (
                       <span className="text-[11px] text-muted-foreground break-words">
                         {r.note}
@@ -1340,15 +1572,16 @@ export function BillingPage() {
           )}
         </div>
 
-        {/* Desktop Billing Ledger Table */}
+        {/* Desktop Unified Table */}
         <div className="hidden md:block">
           <Table
-            containerClassName="max-h-[400px] overflow-y-auto scrollbar-thin"
-            className="text-left border-collapse min-w-[700px]"
+            containerClassName="max-h-[480px] overflow-y-auto scrollbar-thin"
+            className="text-left border-collapse min-w-[780px]"
           >
             <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="px-3.5">消费日期</TableHead>
+                <TableHead className="px-3.5 w-10 text-center">计划</TableHead>
+                <TableHead className="px-3">日期</TableHead>
                 <TableHead>服务器</TableHead>
                 <TableHead>类型与备注</TableHead>
                 <TableHead className="text-right">原币种</TableHead>
@@ -1360,28 +1593,55 @@ export function BillingPage() {
             <TableBody>
               {filteredListRows.length === 0 ? (
                 <TableRow className="hover:bg-transparent">
-                  <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                    当前筛选范围内暂无消费记录 · 可点右上角「新增消费记录」录入附加费用或点击日历切换周期
+                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                    当前筛选范围内暂无消费或待续费记录 · 可点右上角「新增消费记录」录入附加费用或点击日历切换周期
                   </TableCell>
                 </TableRow>
               ) : (
                 filteredListRows.map((r) => {
                   const isUp = r.status === 'upcoming';
+                  const checked = isUp ? isUpcomingSelected(r) : true;
                   const converted = resolveLedgerDisplayMicros(r, currency, fxRates);
                   const canRenew = Boolean(r.serverUuid && serverMap.has(r.serverUuid));
                   return (
-                    <TableRow key={r.id}>
-                      <TableCell className="px-3.5 font-mono tabular-nums whitespace-nowrap text-muted-foreground">
+                    <TableRow key={r.id} className={isUp && !checked ? 'opacity-60' : ''}>
+                      <TableCell className="px-3.5 text-center">
+                        {isUp ? (
+                          <div className="inline-flex items-center justify-center">
+                            <Checkbox
+                              checked={checked}
+                              disabled={updateSelectionsMutation.isPending}
+                              onCheckedChange={(v) =>
+                                void handleToggleUpcomingSelections([r], v === true)
+                              }
+                              aria-label={`选择续费 ${r.serverName}`}
+                            />
+                          </div>
+                        ) : (
+                          <Check className="h-3.5 w-3.5 text-[var(--success)] inline-block" />
+                        )}
+                      </TableCell>
+                      <TableCell className="px-3 font-mono tabular-nums whitespace-nowrap text-muted-foreground">
                         {r.date}
                       </TableCell>
                       <TableCell className="font-medium whitespace-nowrap">
-                        {r.serverName}
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>{r.serverName}</span>
+                          {r.pricePerTbCny != null && (
+                            <span className="text-[10px] font-mono text-muted-foreground">
+                              ¥{r.pricePerTbCny.toFixed(2)}/TiB
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <Pill variant={r.type === 'renewal' ? 'muted' : 'primary'}>
                             {r.category}
                           </Pill>
+                          {r.autoRenewal && <Pill variant="primary">自动续</Pill>}
+                          {r.projected && <Pill variant="muted">顺延</Pill>}
+                          {r.overdue && <Pill variant="error">已逾期</Pill>}
                           {r.note && (
                             <span className="text-[11px] text-muted-foreground">{r.note}</span>
                           )}
@@ -1392,14 +1652,22 @@ export function BillingPage() {
                       </TableCell>
                       <TableCell
                         className={`text-right tabular-nums font-semibold whitespace-nowrap ${
-                          isUp ? 'text-[var(--warning)]' : ''
+                          isUp
+                            ? checked
+                              ? 'text-[var(--warning)]'
+                              : 'text-muted-foreground line-through'
+                            : ''
                         }`}
                       >
                         {formatMicros(converted, currency)}
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap">
                         {isUp ? (
-                          <Pill variant="warning">待续费</Pill>
+                          checked ? (
+                            <Pill variant="warning">计划续费</Pill>
+                          ) : (
+                            <Pill variant="muted">已跳过</Pill>
+                          )
                         ) : (
                           <Pill variant="success" className="gap-1">
                             <Check className="h-3 w-3" />
@@ -1456,312 +1724,35 @@ export function BillingPage() {
 
         <div className="px-4 py-2.5 border-t border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="text-muted-foreground">
-            共 <strong className="text-foreground">{filteredListRows.length}</strong> 条记录
-            {filteredUpcomingDisplayMicros > 0
-              ? ` · 含待续费 ${formatMicros(filteredUpcomingDisplayMicros, currency)}`
-              : ''}
+            共 <strong className="text-foreground">{filteredListRows.length}</strong> 条（实付{' '}
+            {filteredPaidRows.length} · 待续 {filteredUpcomingRows.length}）
           </span>
-          <span className="font-semibold tabular-nums">
-            筛选实付小计：
-            <span className="text-[var(--primary)]">
-              {formatMicros(filteredPaidDisplayMicros, currency)}
-            </span>{' '}
-            <span className="text-[11px] font-normal text-muted-foreground">
-              ({formatMicros(filteredPaidUsdMicros, 'USD')})
+          <div className="flex flex-wrap items-center gap-3 font-semibold tabular-nums">
+            <span>
+              筛选实付：
+              <span className="text-[var(--primary)]">
+                {formatMicros(filteredPaidDisplayMicros, currency)}
+              </span>{' '}
+              <span className="text-[11px] font-normal text-muted-foreground">
+                ({formatMicros(filteredPaidUsdMicros, 'USD')})
+              </span>
             </span>
-          </span>
+            {upcomingTotals.selectedDisplayMicros > 0 && (
+              <span>
+                待续应付：
+                <span className="text-[var(--warning)]">
+                  {formatMicros(upcomingTotals.selectedDisplayMicros, currency)}
+                </span>
+              </span>
+            )}
+          </div>
         </div>
       </Card>
 
-      {/* SECTION 3: Merged Renewal Plan Calculator (Previously Tab 2) */}
-      <Card className="overflow-hidden">
-        <div className="px-4 py-3.5 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <CalendarClock className="h-4 w-4 text-primary shrink-0" />
-            <div className="min-w-0">
-              <div className="font-semibold text-foreground">下月续费计划计算器</div>
-              <div className="text-[11px] text-muted-foreground">
-                勾选决定是否续费以预估预算，也可直接点右侧「续费」办理并自动更新服务器到期时间
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {calcMonthOptions.slice(0, 3).map((m, idx) => (
-                <Button
-                  key={m}
-                  variant={calcMonth === m ? 'default' : 'outline'}
-                  size="xs"
-                  onClick={() => setCalcMonth(m)}
-                >
-                  {m} {idx === 0 ? '本月' : idx === 1 ? '下月' : '下下月'}
-                </Button>
-              ))}
-              <AppSelect
-                value={calcMonth}
-                onValueChange={setCalcMonth}
-                ariaLabel="选择目标续费月"
-                className="w-28 font-mono"
-                options={calcMonthOptions.map((m) => ({ value: m, label: m }))}
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={updateSelectionsMutation.isPending || renewalItems.length === 0}
-                onClick={() =>
-                  void handlePersistSelections(
-                    renewalItems.map((i) => ({ server_uuid: i.server_uuid, selected: true })),
-                  )
-                }
-              >
-                全选
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={updateSelectionsMutation.isPending || renewalItems.length === 0}
-                onClick={() =>
-                  void handlePersistSelections(
-                    renewalItems.map((i) => ({ server_uuid: i.server_uuid, selected: false })),
-                  )
-                }
-              >
-                全跳过
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        {/* Compact 4-Metric Summary Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 border-b border-border bg-muted/20 tabular-nums">
-          <div className="p-3.5 border-b lg:border-b-0 border-r border-border">
-            <div className="text-[11px] text-muted-foreground">勾选后应付总额</div>
-            <div className="mt-1 text-lg font-bold text-[var(--primary)]">
-              {formatMicros(renewalPlan?.payable_total_micros ?? 0, currency)}
-            </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">
-              {renewalPlan?.selected_count ?? 0} 台勾选续费
-            </div>
-          </div>
-          <div className="p-3.5 border-b lg:border-b-0 lg:border-r border-border">
-            <div className="text-[11px] text-muted-foreground">当月全量续费总额</div>
-            <div className="mt-1 text-lg font-bold">
-              {formatMicros(renewalPlan?.full_total_micros ?? 0, currency)}
-            </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">
-              共 {renewalPlan?.total_count ?? renewalItems.length} 台到期
-            </div>
-          </div>
-          <div className="p-3.5 border-r border-border">
-            <div className="text-[11px] text-muted-foreground">跳过不续费已节省</div>
-            <div className="mt-1 text-lg font-bold text-[var(--success)]">
-              {formatMicros(renewalPlan?.saved_total_micros ?? 0, currency)}
-            </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">
-              已跳过 {(renewalPlan?.total_count ?? renewalItems.length) - (renewalPlan?.selected_count ?? 0)} 台
-            </div>
-          </div>
-          <div className="p-3.5">
-            <div className="text-[11px] text-muted-foreground">原币种实付汇总</div>
-            <div className="mt-1 text-base font-bold truncate">
-              {Object.entries(renewalPlan?.original_currency_totals ?? {})
-                .filter(([, amt]) => amt > 0)
-                .map(([cur, amt]) => formatMicros(amt, cur))
-                .join(' + ') || '$0.00'}
-            </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">勾选状态服务端持久化</div>
-          </div>
-        </div>
-
-        {renewalPlanQuery.isLoading ? (
-          <div className="p-4">
-            <LoadingBar text="正在计算续费计划..." />
-          </div>
-        ) : renewalItems.length === 0 ? (
-          <div className="p-4">
-            <EmptyState
-              title={`${calcMonth} 暂无计划续费服务器`}
-              description="可切换其他月份查看月末截断顺延结果"
-            />
-          </div>
-        ) : (
-          <>
-            {/* Mobile Renewal Plan Cards */}
-            <div className="md:hidden p-3 space-y-2.5">
-              {renewalItems.map((item) => {
-                const checked = item.selected;
-                return (
-                  <div
-                    key={item.server_uuid}
-                    className={`rounded-xl border border-border bg-card p-3.5 space-y-2.5 tabular-nums ${
-                      checked ? '' : 'opacity-65'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Checkbox
-                          checked={checked}
-                          disabled={updateSelectionsMutation.isPending}
-                          onCheckedChange={() =>
-                            void handlePersistSelections([
-                              { server_uuid: item.server_uuid, selected: !checked },
-                            ])
-                          }
-                          aria-label={`选择续费 ${item.server_name}`}
-                        />
-                        <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
-                          <span className="font-semibold text-foreground truncate">
-                            {item.server_name}
-                          </span>
-                          {item.renewal_count > 1 && (
-                            <Pill variant="primary">×{item.renewal_count}</Pill>
-                          )}
-                        </div>
-                      </div>
-                      <span className="font-mono font-bold text-sm text-foreground shrink-0">
-                        {formatMicros(item.total_display_micros, currency)}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 border border-border/70 p-2.5 text-[11px]">
-                      <div>
-                        <div className="text-muted-foreground">周期原价</div>
-                        <div className="font-mono font-medium text-foreground mt-0.5">
-                          {formatMicros(item.total_native_micros, item.currency)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground">每 T 流量单价</div>
-                        <div className="font-mono font-medium text-foreground mt-0.5">
-                          {item.price_per_tb_cny_micros != null
-                            ? `¥${(item.price_per_tb_cny_micros / MICROS_PER_UNIT).toFixed(2)}/TiB`
-                            : '--'}
-                        </div>
-                      </div>
-                      <div className="col-span-2">
-                        <div className="text-muted-foreground">到期 / 顺延日</div>
-                        <div className="font-mono text-foreground mt-0.5 break-words">
-                          {(item.renewal_dates ?? []).join(', ') || '--'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {checked ? (
-                          <Pill variant="success">续费</Pill>
-                        ) : (
-                          <Pill variant="muted">跳过</Pill>
-                        )}
-                        {item.auto_renewal && <Pill variant="primary">自动续</Pill>}
-                        {item.projected && <Pill variant="muted">顺延</Pill>}
-                        {item.overdue && <Pill variant="error">已逾期</Pill>}
-                      </div>
-                      <Button
-                        size="xs"
-                        onClick={() => openRenewModalByUuid(item.server_uuid)}
-                      >
-                        <RotateCw className="h-3 w-3" />
-                        <span>立即续费</span>
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Desktop Renewal Plan Table */}
-            <div className="hidden md:block">
-              <Table className="min-w-[800px] tabular-nums">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="px-4 w-10">计划</TableHead>
-                    <TableHead className="px-4">服务器</TableHead>
-                    <TableHead className="px-4">周期原价</TableHead>
-                    <TableHead className="px-4">到期 / 顺延日</TableHead>
-                    <TableHead className="px-4">每 T 流量单价 (CNY)</TableHead>
-                    <TableHead className="px-4">折算实付</TableHead>
-                    <TableHead className="px-4">续费状态</TableHead>
-                    <TableHead className="px-4 text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {renewalItems.map((item) => {
-                    const checked = item.selected;
-                    return (
-                      <TableRow key={item.server_uuid} className={checked ? '' : 'opacity-65'}>
-                        <TableCell className="px-4">
-                          <Checkbox
-                            checked={checked}
-                            disabled={updateSelectionsMutation.isPending}
-                            onCheckedChange={() =>
-                              void handlePersistSelections([
-                                { server_uuid: item.server_uuid, selected: !checked },
-                              ])
-                            }
-                            aria-label={`选择续费 ${item.server_name}`}
-                          />
-                        </TableCell>
-                        <TableCell className="px-4 font-semibold whitespace-nowrap">
-                          {item.server_name}
-                          {item.renewal_count > 1 && (
-                            <Pill variant="primary" className="ml-1.5">
-                              ×{item.renewal_count}
-                            </Pill>
-                          )}
-                        </TableCell>
-                        <TableCell className="px-4 font-mono whitespace-nowrap">
-                          {formatMicros(item.total_native_micros, item.currency)}
-                        </TableCell>
-                        <TableCell className="px-4 font-mono whitespace-nowrap">
-                          {(item.renewal_dates ?? []).join(', ')}
-                        </TableCell>
-                        <TableCell className="px-4 font-mono whitespace-nowrap">
-                          {item.price_per_tb_cny_micros != null
-                            ? `¥${(item.price_per_tb_cny_micros / MICROS_PER_UNIT).toFixed(2)}/TiB`
-                            : '--'}
-                        </TableCell>
-                        <TableCell className="px-4 font-mono font-semibold whitespace-nowrap">
-                          {formatMicros(item.total_display_micros, currency)}
-                        </TableCell>
-                        <TableCell className="px-4 whitespace-nowrap space-x-1">
-                          {checked ? (
-                            <Pill variant="success">计划续费</Pill>
-                          ) : (
-                            <Pill variant="muted">跳过</Pill>
-                          )}
-                          {item.auto_renewal && <Pill variant="primary">自动续</Pill>}
-                          {item.projected && <Pill variant="muted">顺延</Pill>}
-                          {item.overdue && <Pill variant="error">已逾期</Pill>}
-                        </TableCell>
-                        <TableCell className="px-4 text-right whitespace-nowrap">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => openRenewModalByUuid(item.server_uuid)}
-                          >
-                            <RotateCw className="h-3 w-3" />
-                            <span>续费</span>
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          </>
-        )}
-      </Card>
-
-      {/* Server Renewal Modal (.modal-md) */}
+      {/* Compact No-Scroll Server Renewal Modal (.modal-lg) */}
       <Modal
         open={Boolean(renewServer)}
-        size="md"
+        size="lg"
         title={renewServer ? `服务器续费 · ${renewServer.name}` : '服务器续费'}
         subtitle="选择续费周期与优惠比例，确认后将自动记入周期续费流水并更新服务器到期时间"
         onClose={() => setRenewServer(null)}
@@ -1781,49 +1772,49 @@ export function BillingPage() {
         }
       >
         {renewServer && (
-          <div className="space-y-4">
-            {/* Period Picker: Monthly (0%) / Quarterly (10%) / Yearly (20%) */}
-            <div className="space-y-1.5">
-              <Label>选择续费周期 *</Label>
-              <div className="grid grid-cols-3 gap-2">
-                {RENEW_PERIOD_OPTIONS.map((opt) => {
-                  const active = renewPeriod === opt.key;
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() => handleSelectRenewPeriod(opt.key)}
-                      className={`p-3 rounded-xl border text-left transition flex flex-col gap-1 ${
-                        active
-                          ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/25'
-                          : 'border-border bg-card hover:bg-muted/40'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-semibold text-foreground text-xs">{opt.label}</span>
-                        <span className="text-[10px] font-mono text-muted-foreground">
-                          {opt.months}个月
+          <div className="space-y-3">
+            {/* Row 1: Compact 3-Column Period Picker */}
+            <div className="grid grid-cols-3 gap-2">
+              {RENEW_PERIOD_OPTIONS.map((opt) => {
+                const active = renewPeriod === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => handleSelectRenewPeriod(opt.key)}
+                    className={`px-3 py-2 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
+                      active
+                        ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/25'
+                        : 'border-border bg-card hover:bg-muted/40'
+                    }`}
+                  >
+                    <div>
+                      <div className="font-semibold text-foreground text-xs">
+                        {opt.label}{' '}
+                        <span className="font-normal text-[11px] text-muted-foreground">
+                          ({opt.months}月)
                         </span>
                       </div>
-                      <span
-                        className={`text-[10px] ${
+                      <div
+                        className={`text-[10px] mt-0.5 ${
                           opt.defaultDiscount > 0
                             ? 'text-emerald-600 dark:text-emerald-400 font-medium'
                             : 'text-muted-foreground'
                         }`}
                       >
                         {opt.badge}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                      </div>
+                    </div>
+                    {active && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Discount + Paid Date */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>优惠比例 (% · 支持手动修改)</Label>
+            {/* Row 2: 4-Column Compact Inputs (Discount, Amount, Currency, Paid Date) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">优惠比例 (%)</Label>
                 <NumberInput
                   min={0}
                   max={100}
@@ -1836,21 +1827,8 @@ export function BillingPage() {
                   className={NUMBER_INPUT_CLASS}
                 />
               </div>
-              <div className="space-y-1.5">
-                <Label>实付日期</Label>
-                <DatePicker
-                  value={renewPaidDate}
-                  onChange={setRenewPaidDate}
-                  clearable={false}
-                  ariaLabel="续费实付日期"
-                />
-              </div>
-            </div>
-
-            {/* Currency + Final Amount Override */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>本次实付金额（自动按折扣计算，可微调）</Label>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">实付金额 (可微调)</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -1864,8 +1842,8 @@ export function BillingPage() {
                   className="font-mono"
                 />
               </div>
-              <div className="space-y-1.5">
-                <Label>结算币种</Label>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">结算币种</Label>
                 <AppSelect
                   value={renewCurrency}
                   onValueChange={setRenewCurrency}
@@ -1879,10 +1857,20 @@ export function BillingPage() {
                   ]}
                 />
               </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">实付日期</Label>
+                <DatePicker
+                  value={renewPaidDate}
+                  onChange={setRenewPaidDate}
+                  clearable={false}
+                  ariaLabel="续费实付日期"
+                />
+              </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label>备注（选填）</Label>
+            {/* Row 3: Note */}
+            <div className="space-y-1">
+              <Label className="text-[11px] text-muted-foreground">备注（选填）</Label>
               <Input
                 value={renewNote}
                 onChange={(e) => setRenewNote(e.target.value)}
@@ -1890,41 +1878,40 @@ export function BillingPage() {
               />
             </div>
 
-            {/* Live Renewal Settlement Preview */}
-            <div className="rounded-xl bg-muted/45 border border-border p-3.5 space-y-2 text-[11px] tabular-nums">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">到期时间变更</span>
-                <span className="font-mono font-semibold text-foreground inline-flex items-center gap-1.5">
+            {/* Row 4: Compact Horizontal Settlement Summary Bar */}
+            <div className="rounded-xl bg-muted/45 border border-border px-3.5 py-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px] tabular-nums items-center">
+              <div>
+                <div className="text-[10px] text-muted-foreground">到期时间更新</div>
+                <div className="mt-0.5 font-mono font-semibold text-foreground inline-flex items-center gap-1">
                   <span className="text-muted-foreground font-normal">
                     {renewCalc.oldExpiryLabel}
                   </span>
-                  <ArrowRight className="h-3 w-3 text-primary" />
+                  <ArrowRight className="h-3 w-3 text-primary shrink-0" />
                   <span className="text-emerald-600 dark:text-emerald-400">
                     {renewCalc.newExpiryYmd}
                   </span>
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">
-                  周期原价（{activeRenewPeriodMeta.months} 个月）
-                </span>
-                <span className="font-mono text-muted-foreground">
-                  {formatMicros(renewCalc.baseMicros, renewCurrency)}
-                </span>
-              </div>
-              {renewCalc.discountMicros > 0 && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">
-                    优惠减免（{renewDiscount}%）
-                  </span>
-                  <span className="font-mono text-emerald-600 dark:text-emerald-400">
-                    -{formatMicros(renewCalc.discountMicros, renewCurrency)}
-                  </span>
                 </div>
-              )}
-              <div className="pt-2 border-t border-border/80 flex items-center justify-between gap-2">
-                <span className="font-semibold text-foreground">本次预计实付</span>
-                <div className="text-right">
+              </div>
+              <div>
+                <div className="text-[10px] text-muted-foreground">
+                  原价 ({activeRenewPeriodMeta.months}个月) / 优惠
+                </div>
+                <div className="mt-0.5 font-mono">
+                  <span className="text-muted-foreground">
+                    {formatMicros(renewCalc.baseMicros, renewCurrency)}
+                  </span>
+                  {renewCalc.discountMicros > 0 ? (
+                    <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                      -{formatMicros(renewCalc.discountMicros, renewCurrency)} ({renewDiscount}%)
+                    </span>
+                  ) : (
+                    <span className="ml-1.5 text-muted-foreground">无优惠</span>
+                  )}
+                </div>
+              </div>
+              <div className="sm:text-right">
+                <div className="text-[10px] text-muted-foreground">本次预计实付</div>
+                <div className="mt-0.5">
                   <span className="text-sm font-bold text-primary font-mono">
                     {formatMicros(renewCalc.finalMicros, renewCurrency)}
                   </span>

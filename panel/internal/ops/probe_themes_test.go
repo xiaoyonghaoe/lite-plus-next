@@ -183,14 +183,20 @@ func TestKomariThemeLifecycleAndRPC2(t *testing.T) {
 		t.Fatalf("expected cpu_name=AMD EPYC, got %v", rpcResp.Result[pubSrv.UUID]["cpu_name"])
 	}
 
-	// 6b. Verify Komari 1.5+ public:* JSON-RPC 2.0 methods used by Komari Glass & modern themes.
+	// 6b. Verify Komari 1.5+ / ink RPC2 methods (public:*, common:getNodeRecentStatus, public:queryMetrics).
 	batchReq := `[
 		{"jsonrpc":"2.0","id":1,"method":"public:getPublicSettings"},
 		{"jsonrpc":"2.0","id":2,"method":"public:getNodesInformation"},
 		{"jsonrpc":"2.0","id":3,"method":"public:listMetricDefinitions"},
 		{"jsonrpc":"2.0","id":4,"method":"public:getRecordsByUUID","params":{"uuid":"` + pubSrv.UUID + `","hours":"24"}},
 		{"jsonrpc":"2.0","id":5,"method":"public:getPingRecords","params":{"uuid":"` + pubSrv.UUID + `","hours":"24"}},
-		{"jsonrpc":"2.0","id":6,"method":"public:getPingMetricStats","params":{"entity_id":"` + pubSrv.UUID + `","hours":1}}
+		{"jsonrpc":"2.0","id":6,"method":"public:getPingMetricStats","params":{"entity_id":"` + pubSrv.UUID + `","hours":1}},
+		{"jsonrpc":"2.0","id":7,"method":"common:getNodeRecentStatus","params":{"uuid":"` + pubSrv.UUID + `","limit":150}},
+		{"jsonrpc":"2.0","id":8,"method":"common:getBackendVersion"},
+		{"jsonrpc":"2.0","id":9,"method":"public:getMe"},
+		{"jsonrpc":"2.0","id":10,"method":"public:getPublicPingTasks"},
+		{"jsonrpc":"2.0","id":11,"method":"public:queryMetrics","params":{"entity_id":"` + pubSrv.UUID + `","metric_keys":["cpu.usage","load.average","ping.latency_ms"],"hours":1}},
+		{"jsonrpc":"2.0","id":12,"method":"public:recordVisitorEvent","params":{"path":"/"}}
 	]`
 	recBatch := httptest.NewRecorder()
 	svc.handleKomariRPC2(recBatch, httptest.NewRequest(http.MethodPost, "/api/rpc2", strings.NewReader(batchReq)))
@@ -205,8 +211,8 @@ func TestKomariThemeLifecycleAndRPC2(t *testing.T) {
 	if err := json.Unmarshal(recBatch.Body.Bytes(), &batchOut); err != nil {
 		t.Fatalf("decode batch rpc2: %v", err)
 	}
-	if len(batchOut) != 6 {
-		t.Fatalf("expected 6 batch responses, got %d", len(batchOut))
+	if len(batchOut) != 12 {
+		t.Fatalf("expected 12 batch responses, got %d", len(batchOut))
 	}
 	for _, item := range batchOut {
 		if item.Error != nil {

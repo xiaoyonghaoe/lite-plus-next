@@ -1588,10 +1588,21 @@ func (s *Service) buildKomariMetricDefinitions() []map[string]any {
 	return []map[string]any{
 		{"name": "cpu.usage", "retention_days": 3, "unit": "%"},
 		{"name": "memory.used", "retention_days": 3, "unit": "bytes"},
+		{"name": "memory.total", "retention_days": 3, "unit": "bytes"},
+		{"name": "swap.used", "retention_days": 3, "unit": "bytes"},
+		{"name": "swap.total", "retention_days": 3, "unit": "bytes"},
 		{"name": "disk.used", "retention_days": 3, "unit": "bytes"},
+		{"name": "disk.total", "retention_days": 3, "unit": "bytes"},
+		{"name": "load.average", "retention_days": 3, "unit": ""},
 		{"name": "net.in.rate", "retention_days": 3, "unit": "B/s"},
 		{"name": "net.out.rate", "retention_days": 3, "unit": "B/s"},
+		{"name": "net.total.up", "retention_days": 3, "unit": "bytes"},
+		{"name": "net.total.down", "retention_days": 3, "unit": "bytes"},
+		{"name": "connections.tcp", "retention_days": 3, "unit": ""},
+		{"name": "connections.udp", "retention_days": 3, "unit": ""},
+		{"name": "process.count", "retention_days": 3, "unit": ""},
 		{"name": "ping.latency_ms", "retention_days": 3, "unit": "ms"},
+		{"name": "ping.loss", "retention_days": 3, "unit": "%"},
 	}
 }
 
@@ -1682,6 +1693,211 @@ func (s *Service) buildKomariPingTasks(ctx context.Context) []map[string]any {
 	return out
 }
 
+func (s *Service) buildKomariNodeRecentStatus(ctx context.Context, uuid string, limit int) map[string]any {
+	if limit <= 0 || limit > 600 {
+		limit = 150
+	}
+	res := s.buildKomariLoadRecords(ctx, uuid, 2)
+	records, _ := res["records"].([]map[string]any)
+	// Append latest real-time sample if newer than last rollup bucket.
+	s.mu.RLock()
+	if nt, ok := s.telemetry[uuid]; ok && nt.latest != nil {
+		m := nt.latest.Metrics
+		latestTime := db.FormatUTC(nt.latest.Timestamp.UTC())
+		if len(records) == 0 || records[len(records)-1]["time"] != latestTime {
+			records = append(records, map[string]any{
+				"client":          uuid,
+				"time":            latestTime,
+				"cpu":             m.CPUUsage,
+				"gpu":             0.0,
+				"ram":             m.MemUsed,
+				"ram_total":       m.MemTotal,
+				"swap":            m.SwapUsed,
+				"swap_total":      m.SwapTotal,
+				"load":            m.Load1,
+				"load5":           m.Load5,
+				"load15":          m.Load15,
+				"temp":            0.0,
+				"disk":            m.DiskUsed,
+				"disk_total":      m.DiskTotal,
+				"net_in":          m.NetInRate,
+				"net_out":         m.NetOutRate,
+				"net_total_up":    m.NetOutTotal,
+				"net_total_down":  m.NetInTotal,
+				"process":         m.Processes,
+				"connections":     m.TCPConns,
+				"connections_udp": m.UDPConns,
+				"uptime":          m.UptimeSec,
+			})
+		}
+	}
+	s.mu.RUnlock()
+	if len(records) > limit {
+		records = records[len(records)-limit:]
+	}
+	return map[string]any{
+		"count":   len(records),
+		"records": records,
+	}
+}
+
+func (s *Service) buildKomariQueryMetrics(ctx context.Context, entityID string, metricKeys []string, hours int, startStr, endStr string) map[string]any {
+	now := s.now().UTC()
+	var cutoff time.Time
+	endTime := now
+	if startStr != "" {
+		if t, err := time.Parse(time.RFC3339, startStr); err == nil {
+			cutoff = t.UTC()
+		}
+	}
+	if endStr != "" {
+		if t, err := time.Parse(time.RFC3339, endStr); err == nil {
+			endTime = t.UTC()
+		}
+	}
+	if cutoff.IsZero() {
+		if hours <= 0 {
+			hours = 1
+		}
+		cutoff = now.Add(-time.Duration(hours) * time.Hour)
+	}
+	if hours <= 0 {
+		hours = int(math.Ceil(endTime.Sub(cutoff).Hours()))
+		if hours <= 0 {
+			hours = 1
+		}
+	}
+
+	series := make([]map[string]any, 0, len(metricKeys))
+	if entityID == "" || len(metricKeys) == 0 {
+		return map[string]any{"series": series}
+	}
+
+	// Build load records once if any non-ping metric is requested.
+	var loadRecords []map[string]any
+	needLoad := false
+	for _, k := range metricKeys {
+		if k != "ping.latency_ms" && k != "ping.loss" && k != "ping" {
+			needLoad = true
+			break
+		}
+	}
+	if needLoad {
+		res := s.buildKomariLoadRecords(ctx, entityID, hours)
+		loadRecords, _ = res["records"].([]map[string]any)
+	}
+
+	for _, mk := range metricKeys {
+		if mk == "ping.latency_ms" || mk == "ping" || mk == "ping.loss" {
+			s.mu.RLock()
+			if nt, ok := s.telemetry[entityID]; ok {
+				tids := make([]string, 0, len(nt.pingSamples))
+				for tid := range nt.pingSamples {
+					tids = append(tids, tid)
+				}
+				sort.Strings(tids)
+				for _, tid := range tids {
+					taskIDStr := strconv.Itoa(stableTaskIntID(tid))
+					pts := make([]map[string]any, 0)
+					for _, pt := range nt.pingSamples[tid] {
+						if pt.ts.Before(cutoff) || pt.ts.After(endTime) {
+							continue
+						}
+						var val any
+						if mk == "ping.loss" {
+							val = pt.lossPct
+						} else if pt.lossPct >= 100 || pt.rttMs <= 0 {
+							val = nil
+						} else {
+							val = pt.rttMs
+						}
+						pts = append(pts, map[string]any{
+							"time":  db.FormatUTC(pt.ts.UTC()),
+							"value": val,
+						})
+					}
+					tagMap := map[string]string{"task_id": taskIDStr}
+					series = append(series, map[string]any{
+						"metric_key": mk,
+						"entity_id":  entityID,
+						"tag":        tagMap,
+						"tags":       tagMap,
+						"count":      len(pts),
+						"points":     pts,
+					})
+				}
+			}
+			s.mu.RUnlock()
+			continue
+		}
+
+		pts := make([]map[string]any, 0, len(loadRecords))
+		for _, rec := range loadRecords {
+			tsStr, _ := rec["time"].(string)
+			if tsStr != "" {
+				if t, err := time.Parse(time.RFC3339, tsStr); err == nil {
+					if t.Before(cutoff) || t.After(endTime) {
+						continue
+					}
+				}
+			}
+			var val any
+			switch mk {
+			case "cpu.usage":
+				val = rec["cpu"]
+			case "memory.used", "ram.used":
+				val = rec["ram"]
+			case "memory.total", "ram.total":
+				val = rec["ram_total"]
+			case "swap.used":
+				val = rec["swap"]
+			case "swap.total":
+				val = rec["swap_total"]
+			case "disk.used":
+				val = rec["disk"]
+			case "disk.total":
+				val = rec["disk_total"]
+			case "net.in.rate":
+				val = rec["net_in"]
+			case "net.out.rate":
+				val = rec["net_out"]
+			case "net.total.up":
+				val = rec["net_total_up"]
+			case "net.total.down":
+				val = rec["net_total_down"]
+			case "load.average", "load.1m", "load":
+				val = rec["load"]
+			case "load.5m":
+				val = rec["load5"]
+			case "load.15m":
+				val = rec["load15"]
+			case "connections.tcp":
+				val = rec["connections"]
+			case "connections.udp":
+				val = rec["connections_udp"]
+			case "process.count":
+				val = rec["process"]
+			default:
+				continue
+			}
+			pts = append(pts, map[string]any{
+				"time":  tsStr,
+				"value": val,
+			})
+		}
+		series = append(series, map[string]any{
+			"metric_key": mk,
+			"entity_id":  entityID,
+			"tag":        map[string]string{},
+			"tags":       map[string]string{},
+			"count":      len(pts),
+			"points":     pts,
+		})
+	}
+
+	return map[string]any{"series": series}
+}
+
 func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request, sess *auth.SessionInfo) jsonRPC2Response {
 	res := jsonRPC2Response{JSONRPC: "2.0", ID: req.ID}
 	switch req.Method {
@@ -1689,7 +1905,7 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request, s
 		res.Result = "pong"
 	case "common:getPublicInfo", "public:getPublicSettings":
 		res.Result = s.buildKomariPublicInfo(ctx)
-	case "common:getVersion":
+	case "common:getVersion", "common:getBackendVersion", "public:getVersion":
 		res.Result = map[string]any{"version": api.Version, "hash": "lite-plus-next"}
 	case "common:getNodes":
 		var p struct {
@@ -1711,6 +1927,8 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request, s
 		res.Result = nodes
 	case "public:listMetricDefinitions":
 		res.Result = s.buildKomariMetricDefinitions()
+	case "public:getPublicPingTasks", "common:getPingTasks":
+		res.Result = s.buildKomariPingTasks(ctx)
 	case "common:getNodesLatestStatus":
 		status, err := s.buildKomariNodesLatestStatus(ctx)
 		if err != nil {
@@ -1718,6 +1936,13 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request, s
 			return res
 		}
 		res.Result = status
+	case "common:getNodeRecentStatus":
+		var p struct {
+			UUID  string  `json:"uuid"`
+			Limit flexInt `json:"limit"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		res.Result = s.buildKomariNodeRecentStatus(ctx, strings.TrimSpace(p.UUID), int(p.Limit))
 	case "public:getClientRecentRecords":
 		var p struct {
 			UUID string `json:"uuid"`
@@ -1750,6 +1975,23 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request, s
 			id = strings.TrimSpace(p.UUID)
 		}
 		res.Result = s.buildKomariPingMetricStats(ctx, id, int(p.Hours))
+	case "public:queryMetrics":
+		var p struct {
+			MetricKeys []string `json:"metric_keys"`
+			EntityID   string   `json:"entity_id"`
+			UUID       string   `json:"uuid"`
+			Hours      flexInt  `json:"hours"`
+			Start      string   `json:"start"`
+			End        string   `json:"end"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		id := strings.TrimSpace(p.EntityID)
+		if id == "" {
+			id = strings.TrimSpace(p.UUID)
+		}
+		res.Result = s.buildKomariQueryMetrics(ctx, id, p.MetricKeys, int(p.Hours), strings.TrimSpace(p.Start), strings.TrimSpace(p.End))
+	case "public:recordVisitorEvent":
+		res.Result = map[string]any{"ok": true}
 	case "common:getRecords":
 		var p struct {
 			Type  string  `json:"type"`
@@ -1762,7 +2004,7 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request, s
 		} else {
 			res.Result = s.buildKomariLoadRecords(ctx, strings.TrimSpace(p.UUID), int(p.Hours))
 		}
-	case "common:getMe":
+	case "common:getMe", "public:getMe":
 		res.Result = s.buildKomariMePayload(sess)
 	default:
 		res.Error = &jsonRPC2Error{Code: -32601, Message: fmt.Sprintf("method %q not found", req.Method)}

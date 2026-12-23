@@ -47,10 +47,10 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
   if (method === 'rpc.ping' || method === 'ping') {
     return { jsonrpc: '2.0', result: 'pong', id };
   }
-  if (method === 'common:getVersion') {
+  if (method === 'common:getVersion' || method === 'common:getBackendVersion' || method === 'public:getVersion') {
     return { jsonrpc: '2.0', result: { version: '2.0.0', hash: 'cf-pages-edge' }, id };
   }
-  if (method === 'common:getMe') {
+  if (method === 'common:getMe' || method === 'public:getMe') {
     return {
       jsonrpc: '2.0',
       result: {
@@ -63,6 +63,22 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
       },
       id,
     };
+  }
+  if (method === 'public:recordVisitorEvent') {
+    return { jsonrpc: '2.0', result: { ok: true }, id };
+  }
+  if (method === 'public:getPublicPingTasks' || method === 'common:getPingTasks') {
+    const live = safeParse<Partial<ProbeLiveKV>>(await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeLive));
+    const taskMap = new Map<string, { id: number; name: string; interval: number; clients: string[] }>();
+    for (const n of live?.nodes ?? []) {
+      for (const t of n.latency_targets ?? []) {
+        const key = t.id || t.name;
+        const existing = taskMap.get(key) ?? { id: stableTaskId(key), name: t.name, interval: 60, clients: [] };
+        if (!existing.clients.includes(n.uuid)) existing.clients.push(n.uuid);
+        taskMap.set(key, existing);
+      }
+    }
+    return { jsonrpc: '2.0', result: Array.from(taskMap.values()), id };
   }
   if (method === 'common:getPublicInfo' || method === 'public:getPublicSettings') {
     const meta = safeParse<Partial<ProbeMetaKV>>(await env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta));
@@ -254,6 +270,7 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
   }
   if (
     method === 'common:getRecords' ||
+    method === 'common:getNodeRecentStatus' ||
     method === 'public:getRecordsByUUID' ||
     method === 'public:getPingRecords'
   ) {
@@ -343,6 +360,64 @@ async function dispatchRpc(req: JSONRPC2Request, env: EdgeEnv): Promise<JSONRPC2
       result: { count: records.length, records, gpu_devices: {} },
       id,
     };
+  }
+
+  if (method === 'public:queryMetrics') {
+    const entityId =
+      typeof req.params?.entity_id === 'string'
+        ? req.params.entity_id.trim()
+        : typeof req.params?.uuid === 'string'
+          ? req.params.uuid.trim()
+          : '';
+    const metricKeys = Array.isArray(req.params?.metric_keys)
+      ? (req.params.metric_keys.filter((x): x is string => typeof x === 'string'))
+      : [];
+    const [histRaw, metaRaw] = await Promise.all([
+      env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeHistory),
+      env.PUBLIC_KV.get(PUBLIC_KV_KEYS.probeMeta),
+    ]);
+    const hist = safeParse<Partial<ProbeHistoryKV>>(histRaw);
+    const meta = safeParse<Partial<ProbeMetaKV>>(metaRaw);
+    const nodeMeta = (meta?.nodes ?? []).find((m) => m.uuid === entityId);
+    const nodeHist = entityId ? hist?.by_node?.[entityId] : undefined;
+    const memTotal = nodeMeta?.mem_total_bytes ?? 0;
+
+    const series: unknown[] = [];
+    for (const mk of metricKeys) {
+      if (mk === 'ping.latency_ms' || mk === 'ping' || mk === 'ping.loss') {
+        const byTask = new Map<string, Array<{ time: string; value: number | null }>>();
+        for (const pt of nodeHist?.ping ?? []) {
+          const tid = String(stableTaskId(pt.target));
+          const arr = byTask.get(tid) ?? [];
+          arr.push({
+            time: pt.ts,
+            value: mk === 'ping.loss' ? pt.loss_pct : pt.loss_pct >= 100 || pt.rtt_ms === null ? null : pt.rtt_ms,
+          });
+          byTask.set(tid, arr);
+        }
+        for (const [tid, points] of byTask.entries()) {
+          series.push({
+            metric_key: mk,
+            entity_id: entityId,
+            tag: { task_id: tid },
+            tags: { task_id: tid },
+            count: points.length,
+            points,
+          });
+        }
+        continue;
+      }
+      const points = (nodeHist?.load ?? []).map((pt) => {
+        let value: number = 0;
+        if (mk === 'cpu.usage') value = pt.cpu;
+        else if (mk === 'memory.used' || mk === 'ram.used') value = Math.round((pt.mem / 100) * memTotal);
+        else if (mk === 'memory.total' || mk === 'ram.total') value = memTotal;
+        else if (mk === 'load.average' || mk === 'load.1m' || mk === 'load') value = pt.load;
+        return { time: pt.ts, value };
+      });
+      series.push({ metric_key: mk, entity_id: entityId, tag: {}, tags: {}, count: points.length, points });
+    }
+    return { jsonrpc: '2.0', result: { series }, id };
   }
 
   return {

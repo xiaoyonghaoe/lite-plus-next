@@ -50,6 +50,8 @@ export function CfsmThemeManager() {
   const [applyingId, setApplyingId] = useState<string | null>(null);
 
   const [optionsModalOpen, setOptionsModalOpen] = useState(false);
+  const [customBgInput, setCustomBgInput] = useState('');
+  const [customBgMobileInput, setCustomBgMobileInput] = useState('');
   const [optionsJsonText, setOptionsJsonText] = useState('{}');
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [marketUrlInput, setMarketUrlInput] = useState('');
@@ -176,17 +178,32 @@ export function CfsmThemeManager() {
     }
   };
 
+  const openOptionsModal = () => {
+    const opts = { ...(themesQuery.data?.theme_options ?? {}) };
+    setCustomBgInput(typeof opts.custom_bg === 'string' ? opts.custom_bg : '');
+    setCustomBgMobileInput(typeof opts.custom_bg_mobile === 'string' ? opts.custom_bg_mobile : '');
+    setOptionsJsonText(JSON.stringify(opts, null, 2));
+    setOptionsModalOpen(true);
+  };
+
   const handleSaveThemeOptions = async () => {
     setError(null);
     setFeedback(null);
     try {
       const parsed = JSON.parse(optionsJsonText || '{}') as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('theme_options 必须是 JSON 对象，例如 {"desktopNodeViewMode":"compact"}');
+        throw new Error('theme_options 必须是 JSON 对象，例如 {"accent":"blue"}');
       }
-      await saveSettingsMutation.mutateAsync(parsed as Record<string, unknown>);
+      const next = { ...(parsed as Record<string, unknown>) };
+      const bg = customBgInput.trim();
+      const bgMobile = customBgMobileInput.trim();
+      if (bg) next.custom_bg = bg;
+      else delete next.custom_bg;
+      if (bgMobile) next.custom_bg_mobile = bgMobile;
+      else delete next.custom_bg_mobile;
+      await saveSettingsMutation.mutateAsync(next);
       setOptionsModalOpen(false);
-      setFeedback('已保存 CFSM theme_options 并同步至 Cloudflare KV');
+      setFeedback('已保存背景图与 theme_options，并已同步至 Cloudflare KV');
     } catch (e) {
       setError(e);
     }
@@ -242,13 +259,10 @@ export function CfsmThemeManager() {
               variant="outline"
               size="sm"
               className="h-8 text-xs"
-              onClick={() => {
-                setOptionsJsonText(JSON.stringify(themesQuery.data?.theme_options ?? {}, null, 2));
-                setOptionsModalOpen(true);
-              }}
+              onClick={openOptionsModal}
             >
               <Settings2 className="h-3.5 w-3.5" />
-              <span>theme_options</span>
+              <span>背景图与外观</span>
             </Button>
             <Button
               variant="outline"
@@ -569,11 +583,11 @@ export function CfsmThemeManager() {
         </div>
       )}
 
-      {/* Modal: theme_options JSON */}
+      {/* Modal: Background & theme_options */}
       <Modal
         open={optionsModalOpen}
         onClose={() => setOptionsModalOpen(false)}
-        title="编辑 CFSM theme_options（主题运行时配置）"
+        title="背景图与外观设置（CFSM theme_options）"
         footer={
           <>
             <Button variant="outline" size="sm" onClick={() => setOptionsModalOpen(false)}>
@@ -589,17 +603,34 @@ export function CfsmThemeManager() {
           </>
         }
       >
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
-            登录后也可以直接在探针页内的主题设置（<code className="font-mono">/#/theme-manage</code>）自动通过{' '}
-            <code className="font-mono">POST /api/theme_options</code> 保存。
-          </p>
-          <Textarea
-            value={optionsJsonText}
-            onChange={(e) => setOptionsJsonText(e.target.value)}
-            rows={10}
-            className="font-mono text-xs"
-          />
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label className="text-xs">桌面端背景图片 URL（custom_bg）</Label>
+            <Input
+              value={customBgInput}
+              onChange={(e) => setCustomBgInput(e.target.value)}
+              placeholder="https://example.com/wallpaper.jpg（留空不使用照片背景）"
+              className="font-mono text-xs"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">移动端背景图片 URL（custom_bg_mobile，选填）</Label>
+            <Input
+              value={customBgMobileInput}
+              onChange={(e) => setCustomBgMobileInput(e.target.value)}
+              placeholder="留空则自动复用桌面端背景图片"
+              className="font-mono text-xs"
+            />
+          </div>
+          <div className="space-y-1.5 pt-1 border-t">
+            <Label className="text-xs">高级 theme_options JSON（如 accent / cardStyle / announcement / footer）</Label>
+            <Textarea
+              value={optionsJsonText}
+              onChange={(e) => setOptionsJsonText(e.target.value)}
+              rows={7}
+              className="font-mono text-xs"
+            />
+          </div>
         </div>
       </Modal>
 

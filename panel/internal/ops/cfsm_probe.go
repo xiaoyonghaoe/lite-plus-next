@@ -1819,6 +1819,45 @@ func fetchCFSMThemeRaw(ctx context.Context, rawURL, fallbackCT string, isCommit 
 	return body, ct, http.StatusOK
 }
 
+func sanitizeCFSMBgURL(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s, `"'()<>\`+"\r\n") {
+		return ""
+	}
+	if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "data:image/") {
+		return s
+	}
+	return ""
+}
+
+func buildCFSMBackgroundStyle(opts map[string]any) string {
+	if len(opts) == 0 {
+		return ""
+	}
+	desktop := sanitizeCFSMBgURL(opts["custom_bg"])
+	mobile := sanitizeCFSMBgURL(opts["custom_bg_mobile"])
+	if desktop == "" && mobile == "" {
+		return ""
+	}
+	var rules strings.Builder
+	effectiveMobile := ""
+	if desktop != "" {
+		fmt.Fprintf(&rules, `body{background-image:url('%s') !important;background-size:cover !important;background-attachment:fixed !important;background-position:center !important;background-repeat:no-repeat !important;}`, desktop)
+		effectiveMobile = desktop
+	}
+	if mobile != "" {
+		effectiveMobile = mobile
+	}
+	if effectiveMobile != "" {
+		fmt.Fprintf(&rules, `@media (max-width: 767px){body{position:relative;min-height:100vh;background-image:none !important;background-color:transparent !important;background-attachment:scroll !important;}body::after{content:"";position:fixed;top:0;left:0;width:100%%;height:100vh;height:100lvh;pointer-events:none;z-index:-1;background-image:url('%s') !important;background-size:cover !important;background-position:center !important;background-repeat:no-repeat !important;}}`, effectiveMobile)
+	}
+	return `<style id="cfsm-custom-bg">` + rules.String() + `</style>`
+}
+
 func (s *Service) renderCFSMHtml(ctx context.Context, raw []byte, previewLabel string) string {
 	html := cfsmAssetUrlRe.ReplaceAllString(string(raw), `$1=$2/assets/`)
 	siteTitle := s.getSystemSetting(ctx, "site_title")
@@ -1829,10 +1868,19 @@ func (s *Service) renderCFSMHtml(ctx context.Context, raw []byte, previewLabel s
 	if cfsmTitleTagRe.MatchString(html) {
 		html = cfsmTitleTagRe.ReplaceAllString(html, "<title>"+safeTitle+"</title>")
 	}
+	var headAdds []string
 	if !strings.Contains(strings.ToLower(html), `rel="icon"`) {
-		iconTag := `<link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="icon" href="/favicon.ico">`
+		headAdds = append(headAdds, `<link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="icon" href="/favicon.ico">`)
+	}
+	if bgStyle := buildCFSMBackgroundStyle(s.GetCFSMThemeOptions(ctx)); bgStyle != "" {
+		headAdds = append(headAdds, bgStyle)
+	}
+	if len(headAdds) > 0 {
+		joined := strings.Join(headAdds, "\n")
 		if idx := strings.Index(strings.ToLower(html), "</head>"); idx >= 0 {
-			html = html[:idx] + iconTag + "\n" + html[idx:]
+			html = html[:idx] + joined + "\n" + html[idx:]
+		} else {
+			html = joined + "\n" + html
 		}
 	}
 	if previewLabel != "" {

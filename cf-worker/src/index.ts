@@ -109,7 +109,18 @@ export async function handleWorkerFetch(
     if (env.ASSETS) {
       try {
         const assetRes = await env.ASSETS.fetch(request);
-        if (assetRes.ok) return assetRes;
+        if (assetRes.status === 304) {
+          return assetRes;
+        }
+        if (assetRes.ok) {
+          const headers = new Headers(assetRes.headers);
+          headers.set('Cache-Control', 'public, max-age=604800');
+          return new Response(assetRes.body, {
+            status: assetRes.status,
+            statusText: assetRes.statusText,
+            headers,
+          });
+        }
       } catch {
         // fall through to clean SVG fallbacks
       }
@@ -143,10 +154,16 @@ export async function handleWorkerFetch(
     return new Response('Not Found', { status: 404 });
   }
 
-  // Load probe:meta once for dynamic sub_path, site_title, and online theme_url.
+  // Load probe:meta once for dynamic sub_path, site_title, theme_options, and online theme_url.
   const meta = await loadProbeMeta(env);
   const siteTitle = meta?.site_title || 'Lite-Plus Next';
   const onlineThemeUrl = (meta?.theme_url ?? '').trim();
+  const themeOptions =
+    meta?.theme_options && typeof meta.theme_options === 'object' && !Array.isArray(meta.theme_options)
+      ? meta.theme_options
+      : meta?.theme_settings && typeof meta.theme_settings === 'object' && !Array.isArray(meta.theme_settings)
+        ? meta.theme_settings
+        : null;
 
   // ── 4. Dynamic Subscription Prefix `/<sub_path>/<token>` ─────────────────
   // Reads sub_path automatically from probe:meta.sub_path (synced by Panel), falling back to env.SUB_PATH || 's'.
@@ -210,7 +227,7 @@ export async function handleWorkerFetch(
   // ── 6. Public Probe Root `/` (Online theme_url proxy + Edge Cache -> LuminaPlus fallback) ─
   if (path === '/') {
     if (onlineThemeUrl) {
-      const proxied = await proxyOnlineThemeIndex(onlineThemeUrl, siteTitle, ctx);
+      const proxied = await proxyOnlineThemeIndex(onlineThemeUrl, siteTitle, themeOptions, ctx);
       if (proxied) return proxied;
     }
 
@@ -220,7 +237,7 @@ export async function handleWorkerFetch(
         const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: 'GET' }));
         if (assetRes.ok) {
           const text = await assetRes.text();
-          return new Response(patchEdgeCFSMHtml(text, siteTitle), {
+          return new Response(patchEdgeCFSMHtml(text, siteTitle, themeOptions), {
             status: 200,
             headers: {
               'Content-Type': 'text/html; charset=utf-8',
@@ -254,7 +271,7 @@ export async function handleWorkerFetch(
     if (env.ASSETS) {
       try {
         const assetRes = await env.ASSETS.fetch(request);
-        if (assetRes.ok) return assetRes;
+        if (assetRes.ok || assetRes.status === 304) return assetRes;
       } catch {
         // fall through to 404
       }

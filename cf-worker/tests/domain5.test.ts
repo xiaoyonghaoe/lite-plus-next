@@ -325,8 +325,44 @@ describe('Domain 5: Cloudflare Worker CFSM Protocol & Online Theme Proxy', () =>
       assert.ok((jsRes.headers.get('Cache-Control') ?? '').includes('immutable'));
       assert.ok((await jsRes.text()).includes('emerald-worker'));
 
-      // Flag & OS icon fallbacks return SVG
-      const flagRes = await handleWorkerFetch(new Request('https://edge.test/flags/us.svg'), env);
+      // Flag & OS icon 304 Not Modified revalidation must pass through (never fall back to text badge)
+      const envWith304Flag: EdgeEnv = {
+        ...env,
+        ASSETS: {
+          fetch: async (input: Request | string) => {
+            const u = typeof input === 'string' ? input : input.url;
+            if (u.endsWith('/flags/us.svg')) {
+              return new Response(null, { status: 304, headers: { ETag: '"abc"' } });
+            }
+            return new Response('Not Found', { status: 404 });
+          },
+        },
+      };
+      const flag304 = await handleWorkerFetch(
+        new Request('https://edge.test/flags/us.svg', { headers: { 'If-None-Match': '"abc"' } }),
+        envWith304Flag,
+      );
+      assert.equal(flag304.status, 304);
+
+      // Custom background photo CSS injection via theme_options.custom_bg
+      publicKv.store.set(
+        PUBLIC_KV_KEYS.probeMeta,
+        JSON.stringify({
+          site_title: 'Emerald Edge',
+          theme_url: onlineThemeUrl,
+          theme_options: { custom_bg: 'https://cdn.example.com/bg.webp' },
+          updated_at: '2026-12-23T10:00:30Z',
+          nodes: [],
+        }),
+      );
+      const bgHtmlRes = await handleWorkerFetch(new Request('https://edge.test/'), env);
+      assert.equal(bgHtmlRes.status, 200);
+      const bgHtml = await bgHtmlRes.text();
+      assert.ok(bgHtml.includes('https://cdn.example.com/bg.webp'));
+      assert.ok(bgHtml.includes('id="cfsm-custom-bg"'));
+
+      // Flag & OS icon fallbacks return SVG when asset truly missing
+      const flagRes = await handleWorkerFetch(new Request('https://edge.test/flags/zz.svg'), env);
       assert.equal(flagRes.status, 200);
       assert.ok((flagRes.headers.get('Content-Type') ?? '').includes('image/svg+xml'));
 

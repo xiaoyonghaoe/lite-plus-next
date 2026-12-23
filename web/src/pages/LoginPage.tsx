@@ -144,7 +144,7 @@ export function LoginPage() {
 
   return (
     <div className="min-h-[100dvh] auth-backdrop flex flex-col px-4 py-6 relative">
-      <div className="w-full max-w-[390px] sm:max-w-none mx-auto flex items-center justify-between sm:justify-end gap-2 mb-4 sm:mb-0 sm:fixed sm:top-4 sm:left-4 sm:right-4 sm:z-20 sm:pointer-events-none">
+      <div className="w-full max-w-[390px] sm:max-w-none mx-auto flex items-center justify-between gap-2 mb-4 sm:mb-0 sm:fixed sm:top-4 sm:left-4 sm:right-4 sm:w-auto sm:z-20 sm:pointer-events-none">
         <Button
           variant="outline"
           size="default"

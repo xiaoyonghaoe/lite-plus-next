@@ -587,21 +587,42 @@ func (s *Service) FetchProbeThemeMarket(ctx context.Context, overrideURL string)
 		return nil, err
 	}
 	var payload struct {
-		Schema    int                 `json:"schema"`
-		UpdatedAt string              `json:"updated_at"`
-		Themes    []KomariMarketTheme `json:"themes"`
+		Schema    int    `json:"schema"`
+		UpdatedAt string `json:"updated_at"`
+		Themes    []struct {
+			Name        json.RawMessage `json:"name"`
+			Short       string          `json:"short"`
+			Description json.RawMessage `json:"description"`
+			Version     string          `json:"version"`
+			Author      json.RawMessage `json:"author"`
+			URL         string          `json:"url"`
+			Preview     string          `json:"preview"`
+			Download    string          `json:"download"`
+			SHA256      string          `json:"sha256,omitempty"`
+		} `json:"themes"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("解析主题市场 JSON 失败: %v", err))
 	}
-	if payload.Themes == nil {
-		payload.Themes = []KomariMarketTheme{}
+	themes := make([]KomariMarketTheme, 0, len(payload.Themes))
+	for _, raw := range payload.Themes {
+		themes = append(themes, KomariMarketTheme{
+			Name:        resolveI18nText(raw.Name, raw.Short),
+			Short:       strings.TrimSpace(raw.Short),
+			Description: resolveI18nText(raw.Description, ""),
+			Version:     strings.TrimSpace(raw.Version),
+			Author:      resolveI18nText(raw.Author, ""),
+			URL:         strings.TrimSpace(raw.URL),
+			Preview:     strings.TrimSpace(raw.Preview),
+			Download:    strings.TrimSpace(raw.Download),
+			SHA256:      strings.TrimSpace(raw.SHA256),
+		})
 	}
 	return &KomariThemeMarketResponse{
 		Schema:    payload.Schema,
 		UpdatedAt: payload.UpdatedAt,
 		SourceURL: u.String(),
-		Themes:    payload.Themes,
+		Themes:    themes,
 	}, nil
 }
 
@@ -1532,10 +1553,14 @@ func (s *Service) dispatchKomariRPC2(ctx context.Context, req jsonRPC2Request) j
 }
 
 func (s *Service) handleKomariPublic(w http.ResponseWriter, r *http.Request) {
+	live, hist, meta, _ := s.BuildSanitizedProbeSnapshots(r.Context())
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "",
 		"data":    s.buildKomariPublicInfo(r.Context()),
+		"meta":    meta,
+		"live":    live,
+		"history": hist,
 	})
 }
 
@@ -1726,6 +1751,16 @@ func (s *Service) handleDynamicProbeTheme(w http.ResponseWriter, r *http.Request
 			if info, err := os.Stat(idx); err == nil && !info.IsDir() {
 				w.Header().Set("Cache-Control", "no-store")
 				http.ServeFile(w, r, idx)
+				return true
+			}
+		}
+		// When built-in default theme is active, serve the panel SPA's rich Lite-Plus PublicProbePage
+		// if web assets exist (so /probe and / look 100% identical to Lite-Plus!), else fallback HTML.
+		if s.staticWebDir != "" {
+			spaIdx := filepath.Join(s.staticWebDir, "index.html")
+			if info, err := os.Stat(spaIdx); err == nil && !info.IsDir() {
+				w.Header().Set("Cache-Control", "no-store")
+				http.ServeFile(w, r, spaIdx)
 				return true
 			}
 		}

@@ -105,28 +105,36 @@ function RootGate() {
   }
 
   return (
-    <AppShell me={me}>
-      <Suspense fallback={<LoadingBar text="正在加载视图..." />}>
-        <Routes>
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/servers" element={<ServersPage />} />
-          <Route path="/inbounds" element={<InboundsPage />} />
-          <Route path="/outbounds" element={<OutboundsPage />} />
-          <Route path="/routes" element={<RoutesPage />} />
-          <Route path="/users" element={<UsersPage />} />
-          <Route path="/decoy" element={<DecoyPage />} />
-          <Route path="/stats" element={<StatsPage />} />
-          <Route path="/monitor" element={<MonitorPage />} />
-          <Route path="/notify" element={<NotifyPage />} />
-          <Route path="/billing" element={<BillingPage />} />
-          <Route path="/firewall" element={<FirewallPage />} />
-          <Route path="/ai" element={<AiControlPage />} />
-          <Route path="/settings-cf" element={<SettingsCfPage />} />
-          <Route path="/cf-edge" element={<CfEdgePreviewPage />} />
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
-      </Suspense>
-    </AppShell>
+    <Routes>
+      <Route path="/probe" element={<PublicProbePage />} />
+      <Route
+        path="*"
+        element={
+          <AppShell me={me}>
+            <Suspense fallback={<LoadingBar text="正在加载视图..." />}>
+              <Routes>
+                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route path="/servers" element={<ServersPage />} />
+                <Route path="/inbounds" element={<InboundsPage />} />
+                <Route path="/outbounds" element={<OutboundsPage />} />
+                <Route path="/routes" element={<RoutesPage />} />
+                <Route path="/users" element={<UsersPage />} />
+                <Route path="/decoy" element={<DecoyPage />} />
+                <Route path="/stats" element={<StatsPage />} />
+                <Route path="/monitor" element={<MonitorPage />} />
+                <Route path="/notify" element={<NotifyPage />} />
+                <Route path="/billing" element={<BillingPage />} />
+                <Route path="/firewall" element={<FirewallPage />} />
+                <Route path="/ai" element={<AiControlPage />} />
+                <Route path="/settings-cf" element={<SettingsCfPage />} />
+                <Route path="/cf-edge" element={<CfEdgePreviewPage />} />
+                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              </Routes>
+            </Suspense>
+          </AppShell>
+        }
+      />
+    </Routes>
   );
 }
 

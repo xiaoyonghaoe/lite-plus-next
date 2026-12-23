@@ -391,9 +391,9 @@ export function renderProbePageHtml(options: ProbeHtmlOptions): string {
           return '<div class="net-row"><span style="width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(t.name) + '</span><span class="bars12">' + bars + '</span><span style="width:46px;text-align:right;font-variant-numeric:tabular-nums">' + (t.rtt_ms == null ? '--' : Math.round(t.rtt_ms) + 'ms') + '</span></div>';
         }).join('');
         const monthUsed = Number(n.month_used_bytes || 0);
-        const monthLim = Number(n.traffic_limit_bytes || 0);
+        const monthLim = Number(n.month_limit_bytes || n.traffic_limit_bytes || 0);
         const monthPct = monthLim > 0 ? Math.min(100, Math.round((monthUsed / monthLim) * 100)) : 0;
-        const monthBar = '<div style="display:flex;flex-direction:column;gap:4px"><div style="display:flex;justify-content:space-between;font-size:11px"><span class="muted">本月流量</span><span style="font-variant-numeric:tabular-nums">' + fmtBytes(monthUsed) + (monthLim > 0 ? ' / ' + fmtBytes(monthLim) : ' / 不限') + '</span></div>' + (monthLim > 0 ? '<div class="bar-bg"><div class="bar-fill" style="width:' + monthPct + '%;background:var(--primary)"></div></div>' : '') + '</div>';
+        const monthBar = '<div style="display:flex;flex-direction:column;gap:4px"><div style="display:flex;justify-content:space-between;font-size:11px"><span class="muted">本月流量</span><span style="font-variant-numeric:tabular-nums">' + fmtBytes(monthUsed) + (monthLim > 0 ? ' / ' + fmtBytes(monthLim) + ' (' + monthPct + '%)' : ' / 不限') + '</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + (monthLim > 0 ? Math.max(2, monthPct) : 18) + '%;background:var(--primary)"></div></div></div>';
         return '<article class="node-card" data-node-uuid="' + escapeHtml(n.uuid) + '">' +
           '<div class="node-head"><div><strong>' + escapeHtml(n.name) + '</strong><div class="muted">' + escapeHtml((n.region || '') + ' · ' + (n.os || '') + ' ' + (n.arch || '')) + '</div></div><span class="dot ' + (n.online ? 'on' : 'off') + '"></span></div>' +
           '<div class="speeds"><div><div class="muted">↑ 上传</div><strong>' + fmtSpeed(n.net_up_bps) + '</strong></div><div><div class="muted">↓ 下载</div><strong>' + fmtSpeed(n.net_down_bps) + '</strong></div></div>' +

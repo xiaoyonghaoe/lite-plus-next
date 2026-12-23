@@ -9,12 +9,14 @@ import {
   Eye,
   GitCompareArrows,
   MessageSquare,
+  Plus,
   RefreshCw,
   Search,
   Send,
   ServerOff,
   ShieldAlert,
   SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -32,11 +34,14 @@ import { AppSelect } from '@/components/ui/select';
 import { SegmentedTabs } from '@/components/ui/tabs';
 import {
   useAlertEvents,
+  useDeleteNotifyNodeSilenceMutation,
   useNotifyConfig,
+  useNotifyNodeSilences,
   useSaveNotifyConfigMutation,
   useServers,
   useTelegramPreview,
   useTestTelegramNotifyMutation,
+  useUpsertNotifyNodeSilenceMutation,
 } from '../api/endpoints';
 import type { NotifyTelegramConfig } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
@@ -58,6 +63,7 @@ const DEFAULT_CFG: NotifyTelegramConfig = {
   event_node_online_offline: true,
   event_renewal_expiry: true,
   event_return_route: true,
+  enable_inline_actions: true,
   silence_mode: 'off',
   silence_until: null,
 };
@@ -171,8 +177,11 @@ export function NotifyPage() {
   const cfgQuery = useNotifyConfig();
   const serversQuery = useServers();
   const alertEventsQuery = useAlertEvents(100);
+  const nodeSilencesQuery = useNotifyNodeSilences();
   const saveMutation = useSaveNotifyConfigMutation();
   const testMutation = useTestTelegramNotifyMutation();
+  const upsertSilenceMutation = useUpsertNotifyNodeSilenceMutation();
+  const deleteSilenceMutation = useDeleteNotifyNodeSilenceMutation();
 
   const [tab, setTab] = useState<NotifyTab>('config');
   const [draft, setDraft] = useState<NotifyTelegramConfig | null>(null);
@@ -180,6 +189,13 @@ export function NotifyPage() {
   const [showAdvancedApi, setShowAdvancedApi] = useState(false);
   const [previewKey, setPreviewKey] = useState<EventKey>('node_online_offline');
   const previewQuery = useTelegramPreview(previewKey);
+
+  // Per-node silence form
+  const [silenceNodeUUID, setSilenceNodeUUID] = useState('');
+  const [silenceScope, setSilenceScope] = useState<'latency' | 'all'>('latency');
+  const [silenceDuration, setSilenceDuration] = useState<
+    '1h' | '6h' | '24h' | '3d' | '7d' | 'forever'
+  >('24h');
 
   // History filters
   const [historyKind, setHistoryKind] = useState('all');
@@ -195,6 +211,9 @@ export function NotifyPage() {
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const serverNameMap = useMemo(() => new Map(servers.map((s) => [s.uuid, s.name])), [servers]);
   const alertEvents = useMemo(() => alertEventsQuery.data ?? [], [alertEventsQuery.data]);
+  const nodeSilences = useMemo(() => nodeSilencesQuery.data ?? [], [nodeSilencesQuery.data]);
+  const inlineActionsEnabled = cfg.enable_inline_actions !== false;
+  const effectiveSilenceNodeUUID = silenceNodeUUID || servers[0]?.uuid || '';
 
   const filteredEvents = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
@@ -302,6 +321,36 @@ export function NotifyPage() {
           ? res.message || '测试消息已发送至 Telegram 会话'
           : `${res.message || '测试消息已发送至 Telegram 会话'}（提示：当前推送总开关未开启，实际告警仍需开启总开关才会推送）`,
       );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleAddNodeSilence = async () => {
+    if (!effectiveSilenceNodeUUID) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const created = await upsertSilenceMutation.mutateAsync({
+        node_uuid: effectiveSilenceNodeUUID,
+        scope: silenceScope,
+        duration: silenceDuration,
+        reason: '面板手动设置',
+      });
+      setNotice(
+        `已为节点「${created.node_name}」开启${created.scope === 'latency' ? '延迟告警' : '全部告警'}静默`,
+      );
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
+  const handleRemoveNodeSilence = async (node_uuid: string, scope: 'all' | 'latency', name: string) => {
+    setErrorState(null);
+    setNotice(null);
+    try {
+      await deleteSilenceMutation.mutateAsync({ node_uuid, scope });
+      setNotice(`已取消节点「${name}」的${scope === 'latency' ? '延迟告警' : '全部告警'}静默`);
     } catch (err) {
       setErrorState(err);
     }
@@ -480,6 +529,26 @@ export function NotifyPage() {
                       </div>
                     </div>
                   )}
+                </div>
+
+                <div className="pt-2 border-t border-border/60 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium text-foreground">TG 消息快捷静默按钮</div>
+                    <div className="text-[11px] text-muted-foreground leading-relaxed">
+                      在节点告警下方附带「静默 1h / 6h / 24h / 仅静默延迟」按钮（30s 长轮询自动响应）
+                    </div>
+                  </div>
+                  <Switch
+                    checked={inlineActionsEnabled}
+                    disabled={saveMutation.isPending}
+                    onChange={(next) =>
+                      void applyAndPersistRulePatch(
+                        { enable_inline_actions: next },
+                        next ? 'TG 快捷静默按钮（已开启）' : 'TG 快捷静默按钮（已关闭）',
+                      )
+                    }
+                    ariaLabel="开启 Telegram 消息下方快捷静默按钮"
+                  />
                 </div>
               </div>
 
@@ -718,12 +787,172 @@ export function NotifyPage() {
                             ? '无法获取服务端预览文案，请稍后重试'
                             : previewQuery.data?.text || '暂无预览文案'}
                       </pre>
+                      {inlineActionsEnabled && previewKey !== 'login' && (
+                        <div className="pt-2 border-t border-border/60 space-y-1.5">
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {['🔕 静默此节点 1h', '🔕 6h', '🔕 24h'].map((label) => (
+                              <div
+                                key={label}
+                                className="rounded-lg bg-muted/65 border border-border/80 px-2 py-1 text-center text-[10px] font-medium text-foreground/90"
+                              >
+                                {label}
+                              </div>
+                            ))}
+                          </div>
+                          {previewKey === 'return_route' && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {['🔇 仅静默延迟 24h', '🚫 永久静默延迟'].map((label) => (
+                                <div
+                                  key={label}
+                                  className="rounded-lg bg-muted/65 border border-border/80 px-2 py-1 text-center text-[10px] font-medium text-foreground/90"
+                                >
+                                  {label}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
             </Card>
           </div>
+
+          {/* Row 3: Per-Node Targeted Silence Rules (Synced with Telegram Inline Buttons) */}
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3.5 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400 inline-flex items-center justify-center shrink-0">
+                  <BellOff className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-foreground flex items-center gap-2">
+                    <span>单节点定向静默</span>
+                    <Pill variant={nodeSilences.length > 0 ? 'warning' : 'muted'}>
+                      {nodeSilences.length} 条生效中
+                    </Pill>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                    支持在面板或直接在 Telegram 告警消息下方点击按钮静默单个节点（可仅静默延迟抖动，保留离线/回程切线提醒）
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="w-[155px]">
+                  <AppSelect
+                    value={effectiveSilenceNodeUUID}
+                    onValueChange={setSilenceNodeUUID}
+                    ariaLabel="选择静默节点"
+                    options={
+                      servers.length > 0
+                        ? servers.map((s) => ({ value: s.uuid, label: s.name }))
+                        : [{ value: '', label: '暂无可用节点' }]
+                    }
+                  />
+                </div>
+                <div className="w-[135px]">
+                  <AppSelect
+                    value={silenceScope}
+                    onValueChange={(v) => setSilenceScope(v === 'all' ? 'all' : 'latency')}
+                    ariaLabel="选择静默范围"
+                    options={[
+                      { value: 'latency', label: '仅静默延迟告警' },
+                      { value: 'all', label: '静默全部告警' },
+                    ]}
+                  />
+                </div>
+                <div className="w-[100px]">
+                  <AppSelect
+                    value={silenceDuration}
+                    onValueChange={(v) =>
+                      setSilenceDuration(
+                        v as '1h' | '6h' | '24h' | '3d' | '7d' | 'forever',
+                      )
+                    }
+                    ariaLabel="选择静默时长"
+                    options={[
+                      { value: '1h', label: '1 小时' },
+                      { value: '6h', label: '6 小时' },
+                      { value: '24h', label: '24 小时' },
+                      { value: '3d', label: '3 天' },
+                      { value: '7d', label: '7 天' },
+                      { value: 'forever', label: '永久静默' },
+                    ]}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  disabled={!effectiveSilenceNodeUUID || upsertSilenceMutation.isPending}
+                  onClick={() => void handleAddNodeSilence()}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{upsertSilenceMutation.isPending ? '保存中...' : '添加静默'}</span>
+                </Button>
+              </div>
+            </div>
+
+            {nodeSilences.length === 0 ? (
+              <div className="px-4 py-6 text-center text-muted-foreground">
+                当前没有单节点静默规则，所有在线节点均正常推送告警；收到 TG 告警时也可直接点消息下方按钮一键静默。
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>节点</TableHead>
+                      <TableHead>静默范围</TableHead>
+                      <TableHead>到期时间</TableHead>
+                      <TableHead>来源</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {nodeSilences.map((item) => (
+                      <TableRow key={`${item.node_uuid}:${item.scope}`}>
+                        <TableCell className="font-medium text-foreground">
+                          {item.node_name || serverNameMap.get(item.node_uuid) || item.node_uuid}
+                        </TableCell>
+                        <TableCell>
+                          <Pill variant={item.scope === 'latency' ? 'primary' : 'warning'}>
+                            {item.scope === 'latency' ? '仅静默延迟告警' : '静默全部告警'}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {item.until_at ? formatDateTime(item.until_at) : '永久静默（需手动解除）'}
+                        </TableCell>
+                        <TableCell>
+                          <Pill variant="muted">
+                            {item.created_by === 'telegram' ? 'Telegram 按钮' : '面板设置'}
+                          </Pill>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={deleteSilenceMutation.isPending}
+                            onClick={() =>
+                              void handleRemoveNodeSilence(
+                                item.node_uuid,
+                                item.scope,
+                                item.node_name || item.node_uuid,
+                              )
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                            <span>取消静默</span>
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </Card>
         </div>
       )}
 

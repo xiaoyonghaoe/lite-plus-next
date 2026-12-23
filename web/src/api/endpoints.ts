@@ -25,6 +25,7 @@ import type {
   McpJsonRpcResponse,
   MonitorNodeReading,
   MonitorTargetItem,
+  NotifyNodeSilence,
   NotifyTelegramConfig,
   OnlineIpEntry,
   OutboundItem,
@@ -1761,6 +1762,49 @@ export function useAlertEvents(limit = 20) {
         ),
       ),
     retry: false,
+  });
+}
+
+export function useNotifyNodeSilences() {
+  return useQuery({
+    queryKey: ['notify', 'silences'],
+    queryFn: async () =>
+      unwrapList(
+        await apiRequest<NotifyNodeSilence[] | ListWrap<NotifyNodeSilence>>(
+          '/api/v1/notify/silences',
+        ),
+      ),
+    retry: false,
+    refetchInterval: 30_000,
+  });
+}
+
+export function useUpsertNotifyNodeSilenceMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      node_uuid: string;
+      scope: 'all' | 'latency';
+      duration: '1h' | '6h' | '24h' | '3d' | '7d' | 'forever';
+      reason?: string;
+    }) =>
+      apiRequest<NotifyNodeSilence>('/api/v1/notify/silences', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['notify', 'silences'] }),
+  });
+}
+
+export function useDeleteNotifyNodeSilenceMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ node_uuid, scope }: { node_uuid: string; scope: 'all' | 'latency' }) =>
+      apiRequest<{ ok: boolean }>(
+        `/api/v1/notify/silences/${encodeURIComponent(node_uuid)}/${encodeURIComponent(scope)}`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['notify', 'silences'] }),
   });
 }
 

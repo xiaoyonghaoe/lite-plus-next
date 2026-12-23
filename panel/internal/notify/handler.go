@@ -23,6 +23,9 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("PUT /api/v1/notify/telegram", sessionOnly(s.handlePutTelegram(deps.Audit)))
 	mux.Handle("POST /api/v1/notify/telegram/test", sessionOnly(s.handleTestTelegram(deps.Audit)))
 	mux.Handle("POST /api/v1/notify/telegram/preview", readScoped(s.handlePreviewTelegram))
+	mux.Handle("GET /api/v1/notify/silences", readScoped(s.handleListNodeSilences))
+	mux.Handle("POST /api/v1/notify/silences", sessionOnly(s.handleUpsertNodeSilence(deps.Audit)))
+	mux.Handle("DELETE /api/v1/notify/silences/{node_uuid}/{scope}", sessionOnly(s.handleDeleteNodeSilence(deps.Audit)))
 }
 
 func (s *Service) handleGetTelegram(w http.ResponseWriter, r *http.Request) {
@@ -127,4 +130,78 @@ func (s *Service) handlePreviewTelegram(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, res)
+}
+
+func (s *Service) handleListNodeSilences(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListNodeSilences(r.Context())
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Service) handleUpsertNodeSilence(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, _ := auth.PrincipalFromContext(r.Context())
+		var req UpsertNodeSilenceRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+			return
+		}
+		item, err := s.SetNodeSilence(r.Context(), req, "admin")
+		if err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		if auditSvc != nil && p != nil {
+			_ = auditSvc.RecordMap(r.Context(), audit.Entry{
+				ActorType:    p.ActorType,
+				ActorID:      p.AdminID,
+				TokenID:      p.TokenID,
+				ClientName:   p.ClientName,
+				Action:       "notify.node_silence.upsert",
+				ResourceType: "notify_node_silences",
+				ResourceID:   item.NodeUUID + ":" + item.Scope,
+				IP:           auth.ClientIP(r),
+				Status:       audit.StatusOK,
+			}, map[string]any{
+				"node_uuid": item.NodeUUID,
+				"node_name": item.NodeName,
+				"scope":     item.Scope,
+				"duration":  req.Duration,
+				"until_at":  item.UntilAt,
+			})
+		}
+		apierr.WriteJSON(w, http.StatusOK, item)
+	}
+}
+
+func (s *Service) handleDeleteNodeSilence(auditSvc *audit.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, _ := auth.PrincipalFromContext(r.Context())
+		nodeUUID := r.PathValue("node_uuid")
+		scope := r.PathValue("scope")
+		if err := s.DeleteNodeSilence(r.Context(), nodeUUID, scope); err != nil {
+			apierr.WriteError(w, err)
+			return
+		}
+		if auditSvc != nil && p != nil {
+			_ = auditSvc.RecordMap(r.Context(), audit.Entry{
+				ActorType:    p.ActorType,
+				ActorID:      p.AdminID,
+				TokenID:      p.TokenID,
+				ClientName:   p.ClientName,
+				Action:       "notify.node_silence.delete",
+				ResourceType: "notify_node_silences",
+				ResourceID:   nodeUUID + ":" + scope,
+				IP:           auth.ClientIP(r),
+				Status:       audit.StatusOK,
+			}, map[string]any{
+				"node_uuid": nodeUUID,
+				"scope":     scope,
+			})
+		}
+		apierr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
 }

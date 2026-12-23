@@ -515,8 +515,19 @@ export interface NotifyTelegramConfig {
   event_node_online_offline: boolean;
   event_renewal_expiry: boolean;
   event_return_route: boolean;
+  enable_inline_actions?: boolean;
   silence_mode: 'off' | '24h' | '3d' | '7d' | 'forever';
   silence_until: string | null;
+}
+
+export interface NotifyNodeSilence {
+  node_uuid: string;
+  node_name: string;
+  scope: 'all' | 'latency';
+  until_at?: string | null;
+  reason?: string;
+  created_by: string;
+  updated_at: string;
 }
 
 export interface AlertEventItem {

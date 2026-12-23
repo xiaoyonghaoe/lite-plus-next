@@ -37,6 +37,7 @@ type TelegramConfig struct {
 	EventNodeOnlineOffline bool    `json:"event_node_online_offline"`
 	EventRenewalExpiry     bool    `json:"event_renewal_expiry"`
 	EventReturnRoute       bool    `json:"event_return_route"`
+	EnableInlineActions    bool    `json:"enable_inline_actions"`
 	SilenceMode            string  `json:"silence_mode"`
 	SilenceUntil           *string `json:"silence_until,omitempty"`
 	UpdatedAt              string  `json:"updated_at"`
@@ -53,6 +54,7 @@ type UpdateTelegramConfigRequest struct {
 	EventNodeOnlineOffline bool    `json:"event_node_online_offline"`
 	EventRenewalExpiry     bool    `json:"event_renewal_expiry"`
 	EventReturnRoute       bool    `json:"event_return_route"`
+	EnableInlineActions    *bool   `json:"enable_inline_actions,omitempty"` // omitted preserves existing (default true)
 	SilenceMode            string  `json:"silence_mode"`
 }
 
@@ -227,13 +229,18 @@ func (s *Service) UpdateConfig(ctx context.Context, req UpdateTelegramConfigRequ
 		silenceUntilSQL = sql.NullString{String: db.FormatUTC(*until), Valid: true}
 	}
 
+	enableInline := existing.cfg.EnableInlineActions
+	if req.EnableInlineActions != nil {
+		enableInline = *req.EnableInlineActions
+	}
+
 	nowStr := db.FormatUTC(now)
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO notify_telegram_config (
 			id, enabled, bot_token_enc, chat_id, message_thread_id, api_base_url,
 			event_login, event_node_online_offline, event_renewal_expiry, event_return_route,
-			silence_mode, silence_until, updated_at
-		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			enable_inline_actions, silence_mode, silence_until, updated_at
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			enabled = excluded.enabled,
 			bot_token_enc = excluded.bot_token_enc,
@@ -244,6 +251,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req UpdateTelegramConfigRequ
 			event_node_online_offline = excluded.event_node_online_offline,
 			event_renewal_expiry = excluded.event_renewal_expiry,
 			event_return_route = excluded.event_return_route,
+			enable_inline_actions = excluded.enable_inline_actions,
 			silence_mode = excluded.silence_mode,
 			silence_until = excluded.silence_until,
 			updated_at = excluded.updated_at
@@ -251,7 +259,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req UpdateTelegramConfigRequ
 		boolToInt(req.Enabled), tokenEnc, chatID, threadID, apiBase,
 		boolToInt(req.EventLogin), boolToInt(req.EventNodeOnlineOffline),
 		boolToInt(req.EventRenewalExpiry), boolToInt(req.EventReturnRoute),
-		silenceMode, silenceUntilSQL, nowStr,
+		boolToInt(enableInline), silenceMode, silenceUntilSQL, nowStr,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("upsert notify_telegram_config: %w", err)
@@ -331,7 +339,11 @@ func (s *Service) Send(ctx context.Context, ev Event) error {
 	if !IsEventEnabled(st.cfg, ev.Type) {
 		return nil
 	}
-	if IsSilenced(st.cfg, ev, s.now().UTC()) {
+	nowUTC := s.now().UTC()
+	if IsSilenced(st.cfg, ev, nowUTC) {
+		return nil
+	}
+	if s.IsNodeSilenced(ctx, ev, nowUTC) {
 		return nil
 	}
 	if st.botTokenEnc == "" || st.cfg.ChatID == "" {
@@ -344,7 +356,11 @@ func (s *Service) Send(ctx context.Context, ev Event) error {
 	}
 
 	text := RenderMessage(ev)
-	return s.sendWithRetry(ctx, st.cfg.APIBaseURL, string(tokenBytes), st.cfg.ChatID, st.cfg.MessageThreadID, text)
+	var markup *tgInlineKeyboardMarkup
+	if st.cfg.EnableInlineActions {
+		markup = buildInlineKeyboard(ev)
+	}
+	return s.sendWithRetry(ctx, st.cfg.APIBaseURL, string(tokenBytes), st.cfg.ChatID, st.cfg.MessageThreadID, text, markup)
 }
 
 // SendTest sends an immediate verification message using stored config or request overrides.
@@ -401,7 +417,7 @@ func (s *Service) SendTest(ctx context.Context, req TestMessageRequest) error {
 			OccurredAt: s.now().UTC(),
 		})
 	}
-	return s.sendWithRetry(ctx, apiBase, botToken, chatID, threadID, msg)
+	return s.sendWithRetry(ctx, apiBase, botToken, chatID, threadID, msg, nil)
 }
 
 // Preview renders a live template preview for one of the 4 locked event types.
@@ -464,7 +480,7 @@ func fillSamplePreview(ev *Event) {
 	}
 }
 
-func (s *Service) sendWithRetry(ctx context.Context, apiBase, botToken, chatID, threadID, text string) error {
+func (s *Service) sendWithRetry(ctx context.Context, apiBase, botToken, chatID, threadID, text string, markup *tgInlineKeyboardMarkup) error {
 	var lastErr error
 	backoff := 500 * time.Millisecond
 	for attempt := 0; attempt <= maxRetryCount; attempt++ {
@@ -478,7 +494,7 @@ func (s *Service) sendWithRetry(ctx context.Context, apiBase, botToken, chatID, 
 			backoff *= 2
 		}
 
-		retryable, err := s.sendOnce(ctx, apiBase, botToken, chatID, threadID, text)
+		retryable, err := s.sendOnce(ctx, apiBase, botToken, chatID, threadID, text, markup)
 		if err == nil {
 			return nil
 		}
@@ -490,7 +506,7 @@ func (s *Service) sendWithRetry(ctx context.Context, apiBase, botToken, chatID, 
 	return fmt.Errorf("telegram send failed after %d retries: %w", maxRetryCount, lastErr)
 }
 
-func (s *Service) sendOnce(ctx context.Context, apiBase, botToken, chatID, threadID, text string) (retryable bool, err error) {
+func (s *Service) sendOnce(ctx context.Context, apiBase, botToken, chatID, threadID, text string, markup *tgInlineKeyboardMarkup) (retryable bool, err error) {
 	payload := map[string]any{
 		"chat_id":                  chatID,
 		"text":                     text,
@@ -500,6 +516,9 @@ func (s *Service) sendOnce(ctx context.Context, apiBase, botToken, chatID, threa
 		if tid, parseErr := strconv.ParseInt(threadID, 10, 64); parseErr == nil {
 			payload["message_thread_id"] = tid
 		}
+	}
+	if markup != nil && len(markup.InlineKeyboard) > 0 {
+		payload["reply_markup"] = markup
 	}
 
 	bodyBytes, err := json.Marshal(payload)
@@ -542,19 +561,19 @@ func (s *Service) sendOnce(ctx context.Context, apiBase, botToken, chatID, threa
 
 func (s *Service) loadStoredConfig(ctx context.Context) (*storedTelegramConfig, error) {
 	var st storedTelegramConfig
-	var enabled, evLogin, evOnline, evRenewal, evRoute int
+	var enabled, evLogin, evOnline, evRenewal, evRoute, enableInline int
 	var silenceUntil sql.NullString
 
 	err := s.db.QueryRowContext(ctx, `
 		SELECT enabled, bot_token_enc, chat_id, message_thread_id, api_base_url,
 		       event_login, event_node_online_offline, event_renewal_expiry, event_return_route,
-		       silence_mode, silence_until, updated_at
+		       enable_inline_actions, silence_mode, silence_until, updated_at
 		FROM notify_telegram_config
 		WHERE id = 1
 	`).Scan(
 		&enabled, &st.botTokenEnc, &st.cfg.ChatID, &st.cfg.MessageThreadID, &st.cfg.APIBaseURL,
 		&evLogin, &evOnline, &evRenewal, &evRoute,
-		&st.cfg.SilenceMode, &silenceUntil, &st.cfg.UpdatedAt,
+		&enableInline, &st.cfg.SilenceMode, &silenceUntil, &st.cfg.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		st.cfg = TelegramConfig{
@@ -564,6 +583,7 @@ func (s *Service) loadStoredConfig(ctx context.Context) (*storedTelegramConfig, 
 			EventNodeOnlineOffline: true,
 			EventRenewalExpiry:     true,
 			EventReturnRoute:       true,
+			EnableInlineActions:    true,
 			SilenceMode:            SilenceOff,
 		}
 		return &st, nil
@@ -586,6 +606,7 @@ func (s *Service) loadStoredConfig(ctx context.Context) (*storedTelegramConfig, 
 	st.cfg.EventNodeOnlineOffline = evOnline == 1
 	st.cfg.EventRenewalExpiry = evRenewal == 1
 	st.cfg.EventReturnRoute = evRoute == 1
+	st.cfg.EnableInlineActions = enableInline == 1
 	if silenceUntil.Valid && silenceUntil.String != "" {
 		v := silenceUntil.String
 		st.cfg.SilenceUntil = &v

@@ -319,10 +319,21 @@ func (s *Service) handleEWMATransition(ctx context.Context, nodeUUID, targetID s
 		cfg = m.Cfg
 	}
 	s.mu.RUnlock()
-	highThresh := tr.BaselineMs * (1.0 + cfg.DeviationRatio)
-	lowThresh := tr.BaselineMs * (1.0 - cfg.DeviationRatio)
-	body := fmt.Sprintf("目标 %s 当前 %ds 窗口均延迟 %.1fms (EWMA 基线 %.1fms, 阈值 %.1f~%.1fms [±%.0f%%], 状态 %s)",
-		targetLabel, cfg.WindowSec, avgMs, tr.BaselineMs, lowThresh, highThresh, cfg.DeviationRatio*100, tr.State)
+	alertDelta := tr.BaselineMs * cfg.DeviationRatio
+	if cfg.MinDeltaMs > alertDelta {
+		alertDelta = cfg.MinDeltaMs
+	}
+	highThresh := tr.BaselineMs + alertDelta
+	lowThresh := tr.BaselineMs - alertDelta
+	if lowThresh < 0 {
+		lowThresh = 0
+	}
+	recRatio := cfg.RecoveryRatio
+	if recRatio <= 0 || recRatio >= cfg.DeviationRatio {
+		recRatio = cfg.DeviationRatio * 0.6
+	}
+	body := fmt.Sprintf("目标 %s 当前 %ds 窗口均延迟 %.1fms (EWMA 基线 %.1fms, 告警阈值 %.1f~%.1fms [±%.0f%%/≥%.0fms], 恢复带 ±%.0f%%, 状态 %s)",
+		targetLabel, cfg.WindowSec, avgMs, tr.BaselineMs, lowThresh, highThresh, cfg.DeviationRatio*100, cfg.MinDeltaMs, recRatio*100, tr.State)
 	s.insertAlertEvent(ctx, "latency", nodeUUID, sev, title, body, now)
 
 	if s.notifier != nil {

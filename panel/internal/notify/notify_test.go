@@ -290,3 +290,171 @@ func TestTelegramHTTPRoutesAndScopes(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+func TestNodeSilenceAndTelegramCallbacks(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	nodeUUID := "11111111-2222-3333-4444-555555555555"
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	_, err = store.DB.ExecContext(ctx, `
+		INSERT INTO servers (uuid, name, token_hash, created_at, updated_at)
+		VALUES (?, 'node1', 'hmac-test', ?, ?)
+	`, nodeUUID, db.FormatUTC(now), db.FormatUTC(now))
+	if err != nil {
+		t.Fatalf("seed server: %v", err)
+	}
+
+	var sentPayloads []map[string]any
+	var callbackAnswers []map[string]any
+	var editedMarkups []map[string]any
+	tgMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			sentPayloads = append(sentPayloads, body)
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			callbackAnswers = append(callbackAnswers, body)
+		case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
+			editedMarkups = append(editedMarkups, body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgMock.Close()
+
+	var masterKey [32]byte
+	for i := range masterKey {
+		masterKey[i] = byte(i + 1)
+	}
+	keys, err := crypto.NewKeyRing(masterKey[:])
+	if err != nil {
+		t.Fatalf("new keyring: %v", err)
+	}
+	curNow := now
+	svc := NewService(store.DB, keys, WithHTTPClient(tgMock.Client()), WithClock(func() time.Time { return curNow }), WithSleep(func(time.Duration) {}))
+
+	tok := "123456:TESTTOKEN"
+	if _, err := svc.UpdateConfig(ctx, UpdateTelegramConfigRequest{
+		Enabled:                true,
+		BotToken:               &tok,
+		ChatID:                 "987654",
+		APIBaseURL:             tgMock.URL,
+		EventLogin:             true,
+		EventNodeOnlineOffline: true,
+		EventRenewalExpiry:     true,
+		EventReturnRoute:       true,
+		SilenceMode:            SilenceOff,
+	}); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+
+	// 1. Latency alert sends inline keyboard buttons.
+	latEv := Event{
+		Type:     EventReturnRoute,
+		Severity: SeverityWarning,
+		NodeUUID: nodeUUID,
+		NodeName: "node1",
+		Title:    "延迟异常升高告警",
+		Body:     "test body",
+		Meta:     map[string]any{"subtype": "ewma_latency"},
+	}
+	if err := svc.Send(ctx, latEv); err != nil {
+		t.Fatalf("send latency alert: %v", err)
+	}
+	if len(sentPayloads) != 1 || sentPayloads[0]["reply_markup"] == nil {
+		t.Fatalf("expected inline reply_markup on latency alert, got %+v", sentPayloads)
+	}
+
+	// 2. Unauthorized chat callback is rejected.
+	svc.handleCallbackQuery(ctx, tgMock.URL, tok, "987654", &tgCallbackQuery{
+		ID:   "cb-unauth",
+		Data: "m:" + nodeUUID + ":l:24h",
+		Message: &struct {
+			MessageID int64 `json:"message_id"`
+			Chat      struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+		}{MessageID: 10, Chat: struct {
+			ID int64 `json:"id"`
+		}{ID: 111111}},
+	})
+	if len(callbackAnswers) != 1 || callbackAnswers[0]["show_alert"] != true {
+		t.Fatalf("expected unauthorized callback rejection, got %+v", callbackAnswers)
+	}
+	if list, _ := svc.ListNodeSilences(ctx); len(list) != 0 {
+		t.Fatalf("expected 0 silences after unauthorized callback, got %d", len(list))
+	}
+
+	// 3. Authorized callback sets latency silence for 24h and updates inline markup.
+	svc.handleCallbackQuery(ctx, tgMock.URL, tok, "987654", &tgCallbackQuery{
+		ID:   "cb-mute-lat",
+		Data: "m:" + nodeUUID + ":l:24h",
+		Message: &struct {
+			MessageID int64 `json:"message_id"`
+			Chat      struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+		}{MessageID: 11, Chat: struct {
+			ID int64 `json:"id"`
+		}{ID: 987654}},
+	})
+	if len(editedMarkups) != 1 {
+		t.Fatalf("expected reply_markup edit after mute, got %d", len(editedMarkups))
+	}
+
+	// Both latency warning AND latency recovery are suppressed, while offline & login STILL pass!
+	sentPayloads = nil
+	_ = svc.Send(ctx, latEv)
+	latRec := latEv
+	latRec.IsRecovery = true
+	latRec.Severity = SeverityRecovery
+	_ = svc.Send(ctx, latRec)
+	if len(sentPayloads) != 0 {
+		t.Fatalf("expected latency alert & recovery suppressed, got %d", len(sentPayloads))
+	}
+
+	_ = svc.Send(ctx, Event{Type: EventNodeOnlineOffline, Severity: SeverityCritical, NodeUUID: nodeUUID, NodeName: "node1", Title: "离线"})
+	if len(sentPayloads) != 1 {
+		t.Fatalf("expected node offline to pass when only latency is silenced, got %d", len(sentPayloads))
+	}
+
+	// 4. Advance clock past 24h -> latency silence expires automatically!
+	curNow = now.Add(25 * time.Hour)
+	_ = svc.Send(ctx, latEv)
+	if len(sentPayloads) != 2 {
+		t.Fatalf("expected latency alert to resume after 24h expiry, got %d", len(sentPayloads))
+	}
+
+	// 5. All-scope silence blocks offline alerts, but login security still passes; unmute callback deletes rule.
+	if _, err := svc.SetNodeSilence(ctx, UpsertNodeSilenceRequest{NodeUUID: nodeUUID, Scope: NodeSilenceScopeAll, Duration: NodeSilenceDur6h}, "admin"); err != nil {
+		t.Fatalf("set all silence: %v", err)
+	}
+	sentPayloads = nil
+	_ = svc.Send(ctx, Event{Type: EventNodeOnlineOffline, Severity: SeverityCritical, NodeUUID: nodeUUID, NodeName: "node1", Title: "离线"})
+	_ = svc.Send(ctx, Event{Type: EventLogin, Severity: SeverityInfo, NodeUUID: nodeUUID, Title: "登录"})
+	if len(sentPayloads) != 1 {
+		t.Fatalf("expected only login to pass under all-scope node silence, got %d", len(sentPayloads))
+	}
+
+	svc.handleCallbackQuery(ctx, tgMock.URL, tok, "987654", &tgCallbackQuery{
+		ID:   "cb-unmute",
+		Data: "u:" + nodeUUID + ":a",
+		Message: &struct {
+			MessageID int64 `json:"message_id"`
+			Chat      struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+		}{MessageID: 12, Chat: struct {
+			ID int64 `json:"id"`
+		}{ID: 987654}},
+	})
+	if list, _ := svc.ListNodeSilences(ctx); len(list) != 0 {
+		t.Fatalf("expected 0 silences after unmute, got %+v", list)
+	}
+}

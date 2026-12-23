@@ -925,10 +925,12 @@ const (
 // EWMAConfig holds adaptive latency anomaly detection thresholds.
 type EWMAConfig struct {
 	WindowSec          int     // default 300s
-	MinSamples         int     // default 30
+	MinSamples         int     // default 5
 	CooldownSec        int     // default 1800s
-	DeviationRatio     float64 // default 0.25 (±25%)
-	BaselineMinSamples int     // default 30
+	DeviationRatio     float64 // default 0.25 (±25% alert band)
+	RecoveryRatio      float64 // default 0.15 (±15% hysteresis recovery band, strictly tighter than DeviationRatio)
+	MinDeltaMs         float64 // default 30ms minimum absolute deviation to prevent small-jitter flapping
+	BaselineMinSamples int     // default 5
 	MinCoverageRatio   float64 // default 0.80
 }
 
@@ -939,6 +941,8 @@ func DefaultEWMAConfig() EWMAConfig {
 		MinSamples:         5,
 		CooldownSec:        1800,
 		DeviationRatio:     0.25,
+		RecoveryRatio:      0.15,
+		MinDeltaMs:         30.0,
 		BaselineMinSamples: 5,
 		MinCoverageRatio:   0.80,
 	}
@@ -960,13 +964,14 @@ type EWMATransition struct {
 	Event       string // "" | "alert_high" | "alert_low" | "direction_flip_high" | "direction_flip_low" | "recovery"
 }
 
-// EWMAStateMachine implements the exact 4-state adaptive baseline machine from Spec 4.4.
+// EWMAStateMachine implements the 4-state adaptive baseline machine with hysteresis & anti-flapping.
 type EWMAStateMachine struct {
 	Cfg               EWMAConfig
 	State             string
 	BaselineMs        float64
 	WarmupSamples     []float64
 	AlertDirection    string // "high" | "low"
+	AlertSent         bool   // true once an alert has been emitted for the active episode (prevents duplicate recovery)
 	LastAlertAt       time.Time
 	RecoveryHoldStart time.Time
 }
@@ -984,6 +989,12 @@ func NewEWMAStateMachine(cfg EWMAConfig) *EWMAStateMachine {
 	}
 	if cfg.DeviationRatio <= 0 {
 		cfg.DeviationRatio = 0.25
+	}
+	if cfg.RecoveryRatio <= 0 || cfg.RecoveryRatio >= cfg.DeviationRatio {
+		cfg.RecoveryRatio = cfg.DeviationRatio * 0.6
+	}
+	if cfg.MinDeltaMs < 0 {
+		cfg.MinDeltaMs = 0
 	}
 	if cfg.BaselineMinSamples <= 0 {
 		cfg.BaselineMinSamples = 5
@@ -1029,11 +1040,41 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
 	}
 
-	high := m.BaselineMs * (1.0 + m.Cfg.DeviationRatio)
-	low := m.BaselineMs * (1.0 - m.Cfg.DeviationRatio)
+	alertDelta := m.BaselineMs * m.Cfg.DeviationRatio
+	if m.Cfg.MinDeltaMs > alertDelta {
+		alertDelta = m.Cfg.MinDeltaMs
+	}
+	high := m.BaselineMs + alertDelta
+	low := m.BaselineMs - alertDelta
+	if low < 0 {
+		low = 0
+	}
+
+	recoveryRatio := m.Cfg.RecoveryRatio
+	if recoveryRatio <= 0 || recoveryRatio >= m.Cfg.DeviationRatio {
+		recoveryRatio = m.Cfg.DeviationRatio * 0.6
+	}
+	recoveryDelta := m.BaselineMs * recoveryRatio
+	if m.Cfg.MinDeltaMs > 0 {
+		minRecDelta := m.Cfg.MinDeltaMs * 0.6
+		if minRecDelta > recoveryDelta {
+			recoveryDelta = minRecDelta
+		}
+	}
+	if recoveryDelta >= alertDelta {
+		recoveryDelta = alertDelta * 0.6
+	}
+	recHigh := m.BaselineMs + recoveryDelta
+	recLow := m.BaselineMs - recoveryDelta
+	if recLow < 0 {
+		recLow = 0
+	}
+
 	isHigh := win.AvgMs >= high
-	isLow := win.AvgMs > 0 && win.AvgMs <= low
+	isLow := low > 0 && win.AvgMs > 0 && win.AvgMs <= low
 	isAnomaly := isHigh || isLow
+	isWithinRecoveryBand := win.AvgMs < recHigh && (recLow <= 0 || win.AvgMs > recLow)
+
 	dir := ""
 	if isHigh {
 		dir = "high"
@@ -1046,6 +1087,7 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 		if isAnomaly {
 			m.State = EWMAStateFrozen
 			m.AlertDirection = dir
+			m.AlertSent = true
 			m.LastAlertAt = now
 			ev := "alert_high"
 			if dir == "low" {
@@ -1066,6 +1108,7 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 			// Direction reversal (high <-> low) triggers immediate notification!
 			if dir != m.AlertDirection {
 				m.AlertDirection = dir
+				m.AlertSent = true
 				m.LastAlertAt = now
 				ev := "direction_flip_high"
 				if dir == "low" {
@@ -1075,6 +1118,7 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 			}
 			// Same direction: respect cooldown.
 			if now.Sub(m.LastAlertAt) >= time.Duration(m.Cfg.CooldownSec)*time.Second {
+				m.AlertSent = true
 				m.LastAlertAt = now
 				ev := "alert_high"
 				if dir == "low" {
@@ -1084,11 +1128,14 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 			}
 			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
 		}
-		// Recovered from anomaly: enter recovery_hold for 1 full clean window before returning to ready.
-		m.State = EWMAStateRecoveryHold
-		m.RecoveryHoldStart = now
-		m.AlertDirection = ""
-		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: "recovery"}
+		// Only begin recovery hold once average returns inside the tighter hysteresis recovery band;
+		// do NOT emit "recovery" immediately — wait for 1 full clean window to prevent boundary flapping.
+		if isWithinRecoveryBand {
+			m.State = EWMAStateRecoveryHold
+			m.RecoveryHoldStart = now
+			m.AlertDirection = ""
+		}
+		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
 
 	case EWMAStateRecoveryHold:
 		if isAnomaly {
@@ -1096,6 +1143,7 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 			m.State = EWMAStateFrozen
 			m.AlertDirection = dir
 			if m.LastAlertAt.IsZero() || now.Sub(m.LastAlertAt) >= time.Duration(m.Cfg.CooldownSec)*time.Second {
+				m.AlertSent = true
 				m.LastAlertAt = now
 				ev := "alert_high"
 				if dir == "low" {
@@ -1105,9 +1153,18 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 			}
 			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
 		}
-		// Clean for 1 full window -> return to ready.
+		if !isWithinRecoveryBand {
+			// Still hovering in the hysteresis dead-zone: reset hold timer until latency settles cleanly.
+			m.RecoveryHoldStart = now
+			return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
+		}
+		// Clean inside recovery band for 1 full window -> return to ready and emit recovery ONCE.
 		if now.Sub(m.RecoveryHoldStart) >= time.Duration(m.Cfg.WindowSec)*time.Second {
 			m.State = EWMAStateReady
+			if m.AlertSent {
+				m.AlertSent = false
+				return EWMATransition{State: m.State, BaselineMs: m.BaselineMs, Event: "recovery"}
+			}
 		}
 		return EWMATransition{State: m.State, BaselineMs: m.BaselineMs}
 	}

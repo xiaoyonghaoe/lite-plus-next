@@ -485,14 +485,29 @@ func TestAlertStateMachinesEWMAAndReturnRouteAndReachability(t *testing.T) {
 	if tr.Event != "direction_flip_low" {
 		t.Fatalf("expected immediate direction_flip_low, got %+v", tr)
 	}
-	// Normal window -> recovery_hold, then clean full window -> ready!
-	tr = ewma.Evaluate(EWMAWindowStats{AvgMs: 100, MinMs: 95, MaxMs: 105, SampleCount: 15, CoverageRatio: 0.9}, t0.Add(10*time.Minute))
-	if ewma.State != EWMAStateRecoveryHold || tr.Event != "recovery" {
-		t.Fatalf("expected recovery_hold, got %+v", tr)
+	// Hysteresis dead-zone (e.g. 120ms when baseline=101, recovery band is ±15% -> <116.15ms): stays frozen without premature recovery!
+	tr = ewma.Evaluate(EWMAWindowStats{AvgMs: 120, MinMs: 115, MaxMs: 124, SampleCount: 15, CoverageRatio: 0.9}, t0.Add(8*time.Minute))
+	if ewma.State != EWMAStateFrozen || tr.Event != "" {
+		t.Fatalf("expected frozen in hysteresis dead-zone without premature recovery, got %+v", tr)
 	}
-	ewma.Evaluate(EWMAWindowStats{AvgMs: 100, MinMs: 95, MaxMs: 105, SampleCount: 15, CoverageRatio: 0.9}, t0.Add(16*time.Minute))
-	if ewma.State != EWMAStateReady {
-		t.Fatalf("expected ready after recovery_hold window, got %s", ewma.State)
+	// Normal window inside recovery band -> recovery_hold (no immediate recovery spam yet!).
+	tr = ewma.Evaluate(EWMAWindowStats{AvgMs: 100, MinMs: 95, MaxMs: 105, SampleCount: 15, CoverageRatio: 0.9}, t0.Add(10*time.Minute))
+	if ewma.State != EWMAStateRecoveryHold || tr.Event != "" {
+		t.Fatalf("expected silent recovery_hold before full clean window, got %+v", tr)
+	}
+	// Relapse during hold within cooldown -> frozen silently; recovering back to hold does NOT emit duplicate recovery!
+	tr = ewma.Evaluate(EWMAWindowStats{AvgMs: 150, MinMs: 140, MaxMs: 160, SampleCount: 15, CoverageRatio: 0.9}, t0.Add(12*time.Minute))
+	if ewma.State != EWMAStateFrozen || tr.Event != "" {
+		t.Fatalf("expected silent relapse during cooldown, got %+v", tr)
+	}
+	tr = ewma.Evaluate(EWMAWindowStats{AvgMs: 100, MinMs: 95, MaxMs: 105, SampleCount: 15, CoverageRatio: 0.9}, t0.Add(13*time.Minute))
+	if ewma.State != EWMAStateRecoveryHold || tr.Event != "" {
+		t.Fatalf("expected recovery_hold restart, got %+v", tr)
+	}
+	// Clean full window inside recovery band -> ready + single recovery event!
+	tr = ewma.Evaluate(EWMAWindowStats{AvgMs: 100, MinMs: 95, MaxMs: 105, SampleCount: 15, CoverageRatio: 0.9}, t0.Add(19*time.Minute))
+	if ewma.State != EWMAStateReady || tr.Event != "recovery" {
+		t.Fatalf("expected ready + single recovery after full clean recovery_hold window, got state=%s ev=%s", ewma.State, tr.Event)
 	}
 
 	// 3. Return-Route 3-Tier ASN Classifier + Edge-Triggered 1-Time Alert.

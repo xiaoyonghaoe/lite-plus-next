@@ -490,7 +490,7 @@ func TestUserCreateGrantsExtraLinksClearExpireAndKick(t *testing.T) {
 	en := true
 
 	created, _, err := svc.CreateUser(ctx, nodemgt.ProxyUserInput{
-		Username:        "yamin",
+		Username:        "zhangsan",
 		Status:          "active",
 		QuotaBytes:      &quota,
 		TrafficResetDay: &resetDay,

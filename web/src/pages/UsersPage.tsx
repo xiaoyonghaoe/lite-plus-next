@@ -1166,7 +1166,7 @@ export function UsersPage() {
                       setDraft({ ...draft, username: e.target.value });
                       if (modalError) setModalError(null);
                     }}
-                    placeholder="如：alice / yamin"
+                    placeholder="如：alice / zhangsan"
                   />
                 </div>
                 <div className="space-y-1.5">

@@ -3042,7 +3042,7 @@
     <div class="modal-lg rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl text-xs">
       <div class="shrink-0 px-6 py-4 border-b border-[var(--border)] flex items-center justify-between gap-3">
         <div>
-          <h3 id="userModalTitle" class="text-sm font-semibold">编辑用户 · yamin</h3>
+          <h3 id="userModalTitle" class="text-sm font-semibold">编辑用户 · zhangsan</h3>
           <p class="text-[var(--muted-foreground)] mt-0.5">直接配置流量上限与限速 · 权密分离独立密钥 · 保留原订阅 Token</p>
         </div>
         <button onclick="closeUserModal()" class="p-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--content)] shrink-0">✕</button>
@@ -3068,7 +3068,7 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <label class="space-y-1">
               <span class="text-[var(--muted-foreground)]">用户名</span>
-              <input id="uNameInput" type="text" value="yamin" class="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
+              <input id="uNameInput" type="text" value="zhangsan" class="w-full px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
             </label>
             <label class="space-y-1">
               <span class="text-[var(--muted-foreground)]">备注 / 邮箱</span>
@@ -3201,7 +3201,7 @@
     <div class="modal-md rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl text-xs">
       <div class="shrink-0 px-5 py-4 border-b border-[var(--border)] flex items-center justify-between gap-3">
         <div>
-          <h3 id="uGrantsTitle" class="text-sm font-semibold">编辑授权入站 · yamin</h3>
+          <h3 id="uGrantsTitle" class="text-sm font-semibold">编辑授权入站 · zhangsan</h3>
           <p class="text-[var(--muted-foreground)] mt-0.5">勾选该用户可访问的物理入站与中文虚拟入站 · 保存即按权密分离自动签发/回收独立密钥</p>
         </div>
         <button onclick="closeUserGrantsModal()" class="p-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--content)] shrink-0">✕</button>
@@ -3226,7 +3226,7 @@
     <div class="modal-sm rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl text-xs">
       <div class="shrink-0 px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
         <div>
-          <h3 id="uIpsTitle" class="text-sm font-semibold">在线公网 IP · yamin</h3>
+          <h3 id="uIpsTitle" class="text-sm font-semibold">在线公网 IP · zhangsan</h3>
           <p class="text-[var(--muted-foreground)] mt-0.5">45 秒活跃窗口 · 超出同时在线 IP 上限时自动拒绝新连接</p>
         </div>
         <button onclick="closeUserIpsModal()" class="p-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--content)] shrink-0">✕</button>
@@ -3253,7 +3253,7 @@
         <div class="p-3.5 rounded-xl bg-[var(--content)] border border-[var(--card-border)] space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div id="cfSubHubUserTitle" class="font-semibold text-sm">yamin · 有效订阅</div>
+              <div id="cfSubHubUserTitle" class="font-semibold text-sm">zhangsan · 有效订阅</div>
               <div id="cfSubHubUserMeta" class="text-[var(--muted-foreground)] mt-0.5 tabular-nums">已用 186 / 500 GiB · 每月 1 日重置 · 到期 2027-06-30</div>
             </div>
             <span id="cfSubHubNodeCount" class="px-2.5 py-1 rounded-full pill-success">3 个可用节点</span>
@@ -6523,7 +6523,7 @@
       { id: 'ps2_chi',    label: '🇺🇸 美国-ps2 [芝加哥家宽]', meta: '虚拟入站 · 路由指定落地' }
     ];
     const mockUsers = [
-      { id: 'yamin', name: 'yamin', note: '家人 iPhone + Mac', status: 'active', grantIds: ['ppfmi_base', 'ppfmi_chi', 'ps1_gb'], usedGb: 186, quotaGb: 500, resetDay: 1, rateMbps: 0, deviceLimit: 3, expire: '2027-06-30', ips: [{ ip: '114.245.35.192', node: '美国 -p', ago: '5s 前' }, { ip: '114.245.35.198', node: '美国 -ps1', ago: '18s 前' }] },
+      { id: 'zhangsan', name: 'zhangsan', note: '家人 iPhone + Mac', status: 'active', grantIds: ['ppfmi_base', 'ppfmi_chi', 'ps1_gb'], usedGb: 186, quotaGb: 500, resetDay: 1, rateMbps: 0, deviceLimit: 3, expire: '2027-06-30', ips: [{ ip: '114.245.35.192', node: '美国 -p', ago: '5s 前' }, { ip: '114.245.35.198', node: '美国 -ps1', ago: '18s 前' }] },
       { id: 'xiaoyong', name: 'xiaoyong', note: '管理员自用主号', status: 'active', grantIds: ['ppfmi_base', 'ppfmi_chi', 'ppfmi_gb', 'ps1_base', 'ps1_gb', 'ps2_base', 'ps2_chi'], usedGb: 342, quotaGb: 0, resetDay: 1, rateMbps: 0, deviceLimit: 0, expire: '', ips: [{ ip: '124.65.133.158', node: '美国 -p', ago: '2s 前' }, { ip: '114.248.4.233', node: '美国-ps2', ago: '9s 前' }] },
       { id: 'huijian', name: 'huijian', note: '朋友合租节点', status: 'active', grantIds: ['ps1_base', 'ps2_chi'], usedGb: 148, quotaGb: 300, resetDay: 15, rateMbps: 100, deviceLimit: 2, expire: '2027-03-15', ips: [{ ip: '223.72.81.44', node: '美国 -ps1', ago: '12s 前' }] },
       { id: 'guest', name: 'guest_tmp', note: '临时测试账号', status: 'disabled', grantIds: ['ps1_base'], usedGb: 16, quotaGb: 50, resetDay: 0, rateMbps: 50, deviceLimit: 1, expire: '2026-12-01', ips: [] }

@@ -8,7 +8,7 @@ import (
 )
 
 // Version is injected at build time or defaults to milestone1 dev tag.
-const Version = "2.0.0-m1"
+const Version = "2.1.0"
 
 type healthResponse struct {
 	Status      string `json:"status"`

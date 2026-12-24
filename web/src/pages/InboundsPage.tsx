@@ -223,7 +223,7 @@ function makeNewDraft(defaultNodeUuid: string): InboundDraft {
     public_port: 0,
     firewall_allow: true,
     firewall_allow_nodes: [],
-    max_conns_per_ip: 50,
+    max_conns_per_ip: 200,
     ss_method: SS_2022_MULTIUSER_CIPHERS[0],
     ss_network: 'tcp,udp',
     ss_server_key: '',
@@ -307,7 +307,7 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     public_port: item.public_port ?? 0,
     firewall_allow: item.firewall_allow,
     firewall_allow_nodes: (item.firewall_allow_nodes ?? []).filter((u) => u && u !== item.node_uuid),
-    max_conns_per_ip: item.max_conns_per_ip ?? 50,
+    max_conns_per_ip: item.max_conns_per_ip ?? 200,
     ss_method: item.settings.ss_method ?? SS_2022_MULTIUSER_CIPHERS[0],
     ss_network: item.settings.ss_network ?? 'tcp,udp',
     ss_server_key: '',
@@ -890,7 +890,7 @@ export function InboundsPage() {
       return {
         ...prev,
         firewall_allow_nodes: nextNodes,
-        max_conns_per_ip: nextNodes.length > 0 ? 0 : prev.max_conns_per_ip || 50,
+        max_conns_per_ip: nextNodes.length > 0 ? 0 : prev.max_conns_per_ip || 200,
       };
     });
   };
@@ -2498,7 +2498,7 @@ export function InboundsPage() {
                         )}
                       </div>
                       <div className="text-[11px] text-muted-foreground mt-0.5">
-                        独立于防火墙联动生效；默认 50，填 0 不限制（不拦 UDP）；白名单落地模式自动置 0 防误伤中转。
+                        独立于防火墙联动生效；默认 200，填 0 不限制（不拦 UDP）；白名单落地模式自动置 0 防误伤中转。
                       </div>
                     </div>
                     <NumberInput

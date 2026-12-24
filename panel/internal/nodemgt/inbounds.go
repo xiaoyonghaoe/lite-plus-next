@@ -253,7 +253,7 @@ func (s *Service) CreateInbound(ctx context.Context, in InboundInput) (*Inbound,
 		}
 	}
 
-	maxConns := 50
+	maxConns := 200
 	if in.MaxConnsPerIP != nil {
 		maxConns = *in.MaxConnsPerIP
 	} else if len(in.FirewallAllowNodes) > 0 {

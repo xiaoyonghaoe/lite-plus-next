@@ -294,7 +294,13 @@ func (s *Service) buildFirewallApplyPayload(ctx context.Context, nodeUUID string
 		r.Enabled = en == 1
 		p.Rules = append(p.Rules, r)
 	}
-	return p, rows.Err()
+	if err := rows.Err(); err != nil {
+		return p, err
+	}
+	if extra := s.PanelLockdownFirewallRules(ctx, nodeUUID); len(extra) > 0 {
+		p.Rules = append(p.Rules, extra...)
+	}
+	return p, nil
 }
 
 // ============================================================================
@@ -568,6 +574,9 @@ func (s *Service) OnServerIPChanged(ctx context.Context, changedNodeUUID string)
 			_ = s.PushNodeSnapshot(ctx, nid)
 		}
 	}
+
+	// 4. Panel public lockdown firewall follow: refresh managed server IP whitelist on panel host node.
+	_ = s.SyncPanelLockdownFirewall(ctx)
 
 	return nil
 }

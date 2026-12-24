@@ -632,6 +632,15 @@ func (s *Service) buildFirewallApplyPayload(ctx context.Context, nodeUUID string
 		})
 	}
 
+	s.mu.RLock()
+	extraFn := s.extraFirewallRules
+	s.mu.RUnlock()
+	if extraFn != nil {
+		if extra := extraFn(ctx, nodeUUID); len(extra) > 0 {
+			specs = append(specs, extra...)
+		}
+	}
+
 	return wsproto.FirewallApplyPayload{
 		Revision:            pol.Revision,
 		DefaultDenyV4:       pol.DefaultDenyV4,

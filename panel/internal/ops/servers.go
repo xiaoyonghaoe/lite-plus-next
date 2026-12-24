@@ -513,7 +513,15 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerRequest) (*C
 
 	s.mu.Lock()
 	delete(s.deletedNodes, srv.UUID)
+	onSrvChanged := s.onServersChanged
 	s.mu.Unlock()
+	if onSrvChanged != nil {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			onSrvChanged(bgCtx)
+		}()
+	}
 
 	return &CreateServerResult{
 		Server:     srv,
@@ -804,7 +812,20 @@ func (s *Service) ReorderServers(ctx context.Context, orderedUUIDs []string) err
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	onSrvChanged := s.onServersChanged
+	s.mu.RUnlock()
+	if onSrvChanged != nil {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			onSrvChanged(bgCtx)
+		}()
+	}
+	return nil
 }
 
 // RotateServerToken performs zero-downtime 24h token rotation.
@@ -929,7 +950,20 @@ func (s *Service) DeleteServer(ctx context.Context, uuid string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apierr.NotFound(apierr.CodeNotFound, "server not found")
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	onSrvChanged := s.onServersChanged
+	s.mu.RUnlock()
+	if onSrvChanged != nil {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			onSrvChanged(bgCtx)
+		}()
+	}
+	return nil
 }
 
 // GetDeploymentProfile returns the server's 25-parameter deployment profile.

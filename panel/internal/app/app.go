@@ -193,9 +193,13 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 		})
 	})
 
-	// 2. Public IP change detected by ops -> nodemgt.OnServerIPChanged (relay-whitelist firewall + CF DDNS).
+	// 2. Public IP change / server CRUD -> nodemgt firewall & panel lockdown sync.
 	opsSvc.SetOnPublicIPChanged(func(hctx context.Context, nodeUUID string) {
 		_ = nodemgtSvc.OnServerIPChanged(hctx, nodeUUID)
+	})
+	opsSvc.SetExtraFirewallRulesProvider(nodemgtSvc.PanelLockdownFirewallRules)
+	opsSvc.SetOnServersChanged(func(hctx context.Context) {
+		_ = nodemgtSvc.SyncPanelLockdownFirewall(hctx)
 	})
 
 	// 3. NodeMgt subscription mutations / usage -> sub debounced CF KV sync & deletion.

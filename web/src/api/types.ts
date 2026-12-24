@@ -794,6 +794,9 @@ export interface PanelAccessConfig {
   effective_port: number;
   effective_domains: string[];
   effective_ips: string[];
+  firewall_enforced?: boolean;
+  panel_host_node_uuid?: string;
+  panel_host_node_name?: string;
   updated_at?: string;
 }
 

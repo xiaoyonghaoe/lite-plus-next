@@ -72,6 +72,62 @@ func TestPanelAccessPublicLockdownGate(t *testing.T) {
 	}
 }
 
+func TestPanelAccessKernelFirewallDropRules(t *testing.T) {
+	_, _, hub, _, svc := setupTestEnv(t)
+	ctx := context.Background()
+	// Pretend panel runs on node-relay (1.1.1.10:27902).
+	svc.SetPanelRuntimeEndpoint("0.0.0.0:27902", "panel.example.com", "1.1.1.10")
+
+	// Before enabling Switch 1: no lockdown firewall rules.
+	if rules := svc.PanelLockdownFirewallRules(ctx, "node-relay"); len(rules) != 0 {
+		t.Fatalf("expected 0 lockdown firewall rules when disabled, got %d", len(rules))
+	}
+
+	// Enable Switch 1 -> panel host detected as node-relay, firewall_enforced=true, firewall.apply pushed!
+	cfg, err := svc.UpdatePanelAccessConfig(ctx, nodemgt.PanelAccessConfigInput{
+		BlockPublicPanel: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("enable block_public_panel: %v", err)
+	}
+	if !cfg.FirewallEnforced || cfg.PanelHostNodeUUID != "node-relay" {
+		t.Fatalf("expected FirewallEnforced=true on node-relay, got %+v", cfg)
+	}
+	if hub.countFrames("node-relay", "firewall.apply") == 0 {
+		t.Fatal("expected firewall.apply pushed to panel host node-relay")
+	}
+
+	// Verify generated Priority-1 allow rules for managed server IPs + DROP rules for v4/v6.
+	rules := svc.PanelLockdownFirewallRules(ctx, "node-relay")
+	var allowRelay, allowLand, denyV4, denyV6 bool
+	for _, r := range rules {
+		if r.Priority != 1 || r.Port != "27902" || r.Protocol != "tcp" {
+			t.Fatalf("unexpected lockdown rule metadata: %+v", r)
+		}
+		if r.Action == "allow" && r.Source == "1.1.1.10/32" {
+			allowRelay = true
+		}
+		if r.Action == "allow" && r.Source == "2.2.2.20/32" {
+			allowLand = true
+		}
+		if r.ID == "sys-panel-z-deny-v4" && r.Action == "deny" && r.Stack == "v4" && r.Source == "" {
+			denyV4 = true
+		}
+		if r.ID == "sys-panel-z-deny-v6" && r.Action == "deny" && r.Stack == "v6" && r.Source == "" {
+			denyV6 = true
+		}
+	}
+	if !allowRelay || !allowLand || !denyV4 || !denyV6 {
+		t.Fatalf("missing expected lockdown firewall rules: allowRelay=%v allowLand=%v denyV4=%v denyV6=%v rules=%+v",
+			allowRelay, allowLand, denyV4, denyV6, rules)
+	}
+
+	// Non-host node (node-land) must NOT receive panel lockdown rules.
+	if otherRules := svc.PanelLockdownFirewallRules(ctx, "node-land"); len(otherRules) != 0 {
+		t.Fatalf("expected 0 panel lockdown rules on non-host node-land, got %d", len(otherRules))
+	}
+}
+
 func TestPanelAccessAdminProxySystemRoutesAndSnapshot(t *testing.T) {
 	_, _, _, _, svc := setupTestEnv(t)
 	ctx := context.Background()

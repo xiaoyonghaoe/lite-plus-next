@@ -740,13 +740,13 @@ func FormatNodeShareURI(n SubNode) string {
 			if idx := strings.IndexByte(base, '#'); idx >= 0 {
 				base = base[:idx]
 			}
-			return base + "#" + url.QueryEscape(n.Name)
+			return base + "#" + url.PathEscape(n.Name)
 		}
 		return n.RawURI
 	}
 
 	hostPort := formatHostPort(n.Server, n.Port)
-	frag := url.QueryEscape(n.Name)
+	frag := url.PathEscape(n.Name)
 
 	switch n.Protocol {
 	case "vless":

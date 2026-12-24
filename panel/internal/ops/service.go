@@ -38,8 +38,10 @@ type Service struct {
 	notifier notify.Notifier
 	billing  *billing.Service
 	kv            KVClient
-	onIPChanged   func(ctx context.Context, nodeUUID string)
-	geoIPLookup   func(ctx context.Context, ip string) string
+	onIPChanged        func(ctx context.Context, nodeUUID string)
+	onServersChanged   func(ctx context.Context)
+	extraFirewallRules func(ctx context.Context, nodeUUID string) []wsproto.FirewallRuleSpec
+	geoIPLookup        func(ctx context.Context, ip string) string
 	panelURL      string
 	dbPath        string
 	dataDir       string
@@ -132,6 +134,22 @@ func WithOnPublicIPChanged(fn func(ctx context.Context, nodeUUID string)) Option
 func (s *Service) SetOnPublicIPChanged(fn func(ctx context.Context, nodeUUID string)) {
 	s.mu.Lock()
 	s.onIPChanged = fn
+	s.mu.Unlock()
+}
+
+// SetOnServersChanged registers a callback invoked when servers are created or deleted
+// (used to keep panel host nftables whitelist synchronized with managed servers).
+func (s *Service) SetOnServersChanged(fn func(ctx context.Context)) {
+	s.mu.Lock()
+	s.onServersChanged = fn
+	s.mu.Unlock()
+}
+
+// SetExtraFirewallRulesProvider registers an optional provider of system-injected firewall rules
+// (e.g., kernel nftables DROP rules for panel public lockdown on the panel host node).
+func (s *Service) SetExtraFirewallRulesProvider(fn func(ctx context.Context, nodeUUID string) []wsproto.FirewallRuleSpec) {
+	s.mu.Lock()
+	s.extraFirewallRules = fn
 	s.mu.Unlock()
 }
 

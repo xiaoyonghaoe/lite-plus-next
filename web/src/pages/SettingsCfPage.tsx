@@ -257,8 +257,9 @@ export function SettingsCfPage() {
     if (turningOnPublicBlock) {
       const ok = await confirmAction({
         title: '确认关闭面板公网直连访问？',
-        description:
-          '关闭后，外部公网 IP 直连面板端口将全部返回 403，仅允许通过代理节点出口、本机回环或已纳管节点访问。请确保你已连接代理，或已配置 Telegram 机器人（可通过 /panel 一键永久恢复公网访问）。',
+        description: panelAccess?.firewall_enforced
+          ? `关闭后将由宿主节点「${panelAccess.panel_host_node_name || '本机'}」内核防火墙 (nftables) 直接静默丢弃（DROP）公网访问面板端口的数据包（扫描端口无响应、无 403 暴露），仅放行本机回环与已纳管代理节点出口 IP。请确保你已连接代理，或已配置 Telegram 机器人（发送 /panel 可随时永久恢复公网访问）。`
+          : '关闭后，外部公网 IP 直连面板端口将全部被拒绝，仅允许通过代理节点出口、本机回环或已纳管节点访问。请确保你已连接代理，或已配置 Telegram 机器人（可通过 /panel 一键永久恢复公网访问）。',
         confirmText: '确认关闭公网访问',
       });
       if (!ok) return;
@@ -1365,12 +1366,21 @@ export function SettingsCfPage() {
               <div className="p-3.5 rounded-xl border border-border bg-muted/25 flex flex-col justify-between gap-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
-                    <div className="font-medium text-sm flex items-center gap-1.5">
+                    <div className="font-medium text-sm flex flex-wrap items-center gap-1.5">
                       <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       <span>开关 1：关闭面板外网直连访问</span>
+                      {panelAccess?.firewall_enforced ? (
+                        <Pill variant="success">
+                          防火墙 DROP 隐身 · {panelAccess.panel_host_node_name || '宿主节点'}
+                        </Pill>
+                      ) : (
+                        <Pill variant="muted">应用层 403 兜底</Pill>
+                      )}
                     </div>
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      拒绝公网 IP 直接访问面板端口（返回 403），仅放行本机回环、已纳管代理节点的出口 IP 以及 Agent 心跳通道（<code className="font-mono">/api/agent/*</code>）。
+                      {panelAccess?.firewall_enforced
+                        ? '开启后由宿主机内核防火墙 (nftables) 直接静默丢包（DROP），端口扫描完全无响应且不暴露 403 / 证书；仅放行本机回环与已纳管代理节点出口 IP（节点变更自动同步白名单）。'
+                        : '拒绝公网 IP 直接访问面板端口（返回 403），仅放行本机回环、已纳管代理节点的出口 IP 以及 Agent 心跳通道；在面板宿主机安装探针后自动升级为内核防火墙静默丢包（DROP）。'}
                     </p>
                   </div>
                   <Switch

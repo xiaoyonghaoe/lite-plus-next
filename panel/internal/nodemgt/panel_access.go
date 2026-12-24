@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/auth"
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
 const (
@@ -42,6 +44,9 @@ type PanelAccessConfig struct {
 	EffectivePort     int                  `json:"effective_port"`
 	EffectiveDomains  []string             `json:"effective_domains"`
 	EffectiveIPs      []string             `json:"effective_ips"`
+	FirewallEnforced  bool                 `json:"firewall_enforced"`
+	PanelHostNodeUUID string               `json:"panel_host_node_uuid,omitempty"`
+	PanelHostNodeName string               `json:"panel_host_node_name,omitempty"`
 	UpdatedAt         string               `json:"updated_at,omitempty"`
 }
 
@@ -193,6 +198,7 @@ func (s *Service) GetPanelAccessConfig(ctx context.Context) (*PanelAccessConfig,
 	}
 
 	port, domains, ips := s.collectPanelTargets(ctx, hostOverride)
+	hostUUID, hostName, hostOnline := s.DetectPanelHostNode(ctx)
 	return &PanelAccessConfig{
 		BlockPublicPanel:  blockPub == 1,
 		AdminProxyOnly:    adminOnly == 1,
@@ -202,6 +208,9 @@ func (s *Service) GetPanelAccessConfig(ctx context.Context) (*PanelAccessConfig,
 		EffectivePort:     port,
 		EffectiveDomains:  domains,
 		EffectiveIPs:      ips,
+		FirewallEnforced:  hostUUID != "" && hostOnline && port > 0,
+		PanelHostNodeUUID: hostUUID,
+		PanelHostNodeName: hostName,
 		UpdatedAt:         updatedAt,
 	}, nil
 }
@@ -265,6 +274,7 @@ func (s *Service) UpdatePanelAccessConfig(ctx context.Context, in PanelAccessCon
 	if err := s.reconcilePanelAccessSystemRoutes(ctx, adminOnly, userIDs, hostOverride); err != nil {
 		return nil, err
 	}
+	_ = s.SyncPanelLockdownFirewall(ctx)
 	return s.GetPanelAccessConfig(ctx)
 }
 
@@ -389,6 +399,221 @@ func (s *Service) pushSnapshotsToAllNodes(ctx context.Context) {
 			_ = s.PushNodeSnapshot(pctx, nodeID)
 		}(nid)
 	}
+}
+
+// DetectPanelHostNode locates the managed server record running on the same host as lite-panel
+// (by matching panelTLSPublicIP or local host network interface IPs), preferring an online node.
+func (s *Service) DetectPanelHostNode(ctx context.Context) (nodeUUID, nodeName string, online bool) {
+	localIPs := make(map[netip.Addr]struct{})
+	addAddr := func(raw string) {
+		if a, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
+			a = a.Unmap()
+			if !a.IsLoopback() && !a.IsUnspecified() {
+				localIPs[a] = struct{}{}
+			}
+		}
+	}
+
+	s.panelAccessMu.RLock()
+	addAddr(s.panelTLSPublicIP)
+	s.panelAccessMu.RUnlock()
+
+	if ifAddrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range ifAddrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil {
+				if addr, ok2 := netip.AddrFromSlice(ipNet.IP); ok2 {
+					addr = addr.Unmap()
+					if !addr.IsLoopback() && !addr.IsUnspecified() {
+						localIPs[addr] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if len(localIPs) == 0 {
+		return "", "", false
+	}
+
+	rows, err := s.db.QueryContext(ctx, `SELECT uuid, name, ipv4, ipv6, online FROM servers ORDER BY online DESC, created_at ASC`)
+	if err != nil {
+		return "", "", false
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var uuid, name, v4, v6 string
+		var onInt int
+		if rows.Scan(&uuid, &name, &v4, &v6, &onInt) != nil {
+			continue
+		}
+		matched := false
+		for _, raw := range []string{v4, v6} {
+			if a, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
+				if _, ok := localIPs[a.Unmap()]; ok {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			return uuid, name, onInt == 1 || s.isNodeOnline(uuid)
+		}
+	}
+	return "", "", false
+}
+
+// PanelLockdownFirewallRules synthesizes Priority-1 kernel nftables DROP rules for the panel host node
+// when Switch 1 (block_public_panel) is enabled:
+//   - Allows loopback (handled by `iif lo accept` at chain top)
+//   - Allows all managed server IPs + host local IPs to reach the panel TCP port (Priority 1, allow)
+//   - Silently DROPs all other public IPv4 & IPv6 packets to the panel TCP port (Priority 1, deny -> nft drop)
+//
+// Port scanners receive zero response (timeout/filtered) instead of TCP handshake / TLS cert / HTTP 403.
+func (s *Service) PanelLockdownFirewallRules(ctx context.Context, nodeUUID string) []wsproto.FirewallRuleSpec {
+	s.panelAccessMu.RLock()
+	port := s.panelListenPort
+	pubIP := s.panelTLSPublicIP
+	s.panelAccessMu.RUnlock()
+	if port <= 0 || nodeUUID == "" {
+		return nil
+	}
+
+	var blockPub int
+	if err := s.db.QueryRowContext(ctx, `SELECT block_public_panel FROM panel_access_config WHERE id = 1`).Scan(&blockPub); err != nil || blockPub == 0 {
+		return nil
+	}
+
+	hostUUID, _, _ := s.DetectPanelHostNode(ctx)
+	if hostUUID == "" || hostUUID != nodeUUID {
+		return nil
+	}
+
+	v4Set := make(map[string]struct{})
+	v6Set := make(map[string]struct{})
+	addAllowed := func(raw string) {
+		a, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err != nil {
+			return
+		}
+		a = a.Unmap()
+		if a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() {
+			return
+		}
+		if a.Is4() {
+			v4Set[a.String()+"/32"] = struct{}{}
+		} else {
+			v6Set[a.String()+"/128"] = struct{}{}
+		}
+	}
+
+	addAllowed(pubIP)
+	if ifAddrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range ifAddrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil {
+				if addr, ok2 := netip.AddrFromSlice(ipNet.IP); ok2 {
+					addAllowed(addr.String())
+				}
+			}
+		}
+	}
+	if rows, err := s.db.QueryContext(ctx, `SELECT ipv4, ipv6 FROM servers`); err == nil {
+		for rows.Next() {
+			var v4, v6 string
+			if rows.Scan(&v4, &v6) == nil {
+				addAllowed(v4)
+				addAllowed(v6)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	v4List := make([]string, 0, len(v4Set))
+	for c := range v4Set {
+		v4List = append(v4List, c)
+	}
+	sort.Strings(v4List)
+
+	v6List := make([]string, 0, len(v6Set))
+	for c := range v6Set {
+		v6List = append(v6List, c)
+	}
+	sort.Strings(v6List)
+
+	portStr := strconv.Itoa(port)
+	rules := make([]wsproto.FirewallRuleSpec, 0, len(v4List)+len(v6List)+2)
+	for i, cidr := range v4List {
+		rules = append(rules, wsproto.FirewallRuleSpec{
+			ID:       fmt.Sprintf("sys-panel-allow-v4-%03d", i),
+			Action:   "allow",
+			Protocol: "tcp",
+			Port:     portStr,
+			Source:   cidr,
+			Stack:    "v4",
+			Priority: 1,
+			Enabled:  true,
+			Origin:   "host",
+			Comment:  "panel-lockdown-allow",
+		})
+	}
+	for i, cidr := range v6List {
+		rules = append(rules, wsproto.FirewallRuleSpec{
+			ID:       fmt.Sprintf("sys-panel-allow-v6-%03d", i),
+			Action:   "allow",
+			Protocol: "tcp",
+			Port:     portStr,
+			Source:   cidr,
+			Stack:    "v6",
+			Priority: 1,
+			Enabled:  true,
+			Origin:   "host",
+			Comment:  "panel-lockdown-allow",
+		})
+	}
+	// Lexicographically after "sys-panel-allow-*" at Priority 1 -> silently DROPs all other public traffic.
+	rules = append(rules,
+		wsproto.FirewallRuleSpec{
+			ID:       "sys-panel-z-deny-v4",
+			Action:   "deny",
+			Protocol: "tcp",
+			Port:     portStr,
+			Source:   "",
+			Stack:    "v4",
+			Priority: 1,
+			Enabled:  true,
+			Origin:   "host",
+			Comment:  "panel-lockdown-drop",
+		},
+		wsproto.FirewallRuleSpec{
+			ID:       "sys-panel-z-deny-v6",
+			Action:   "deny",
+			Protocol: "tcp",
+			Port:     portStr,
+			Source:   "",
+			Stack:    "v6",
+			Priority: 1,
+			Enabled:  true,
+			Origin:   "host",
+			Comment:  "panel-lockdown-drop",
+		},
+	)
+	return rules
+}
+
+// SyncPanelLockdownFirewall bumps firewall revision on the panel host node (if managed by an agent)
+// and pushes firewall.apply so Switch 1 toggles & server IP changes take effect immediately in nftables.
+func (s *Service) SyncPanelLockdownFirewall(ctx context.Context) error {
+	s.invalidatePanelAccessCache()
+	hostUUID, _, _ := s.DetectPanelHostNode(ctx)
+	if hostUUID == "" {
+		return nil
+	}
+	nowStr := db.FormatUTC(s.now())
+	_, _ = s.db.ExecContext(ctx, `
+		INSERT INTO firewall_node_policies(node_uuid, revision, updated_at)
+		VALUES(?, 1, ?)
+		ON CONFLICT(node_uuid) DO UPDATE SET revision = revision + 1, updated_at = excluded.updated_at
+	`, hostUUID, nowStr)
+	return s.pushFirewallApply(ctx, hostUUID)
 }
 
 // IsPanelRequestAllowed enforces Switch 1 (block_public_panel) in the root HTTP middleware.

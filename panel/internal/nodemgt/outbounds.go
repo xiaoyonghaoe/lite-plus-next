@@ -722,6 +722,17 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 			merged[k] = v
 		}
 		normalizeOutboundProbeSettings(merged)
+		if d.SourceInboundID != "" && req.OutboundID == "" {
+			needsUUID := proto == "vless" || proto == "vmess" || proto == "tuic"
+			needsPass := proto == "trojan" || proto == "anytls" || proto == "hysteria2" || proto == "tuic"
+			missingUUID := needsUUID && outboundStringVal(merged, "uuid") == ""
+			missingPass := needsPass && outboundStringVal(merged, "password") == ""
+			if missingUUID || missingPass {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+					"该入站尚未授权给任何活跃用户，无法建立端到端代理自检连接，请先在「用户管理」中授权至少 1 位用户后再自检").
+					WithField("source_inbound_id")
+			}
+		}
 		addr := strings.TrimSpace(d.Address)
 		if addr == "" {
 			addr = fallbackAddr

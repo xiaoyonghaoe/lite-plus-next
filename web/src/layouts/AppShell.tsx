@@ -293,17 +293,21 @@ export function AppShell({ me, children }: AppShellProps) {
         )}
       >
         <div className="px-4 h-16 border-b border-border flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+          <a
+            href="/"
+            title="前往探针首页"
+            className="flex items-center gap-3 min-w-0 rounded-lg py-1 -ml-1 px-1 transition-colors hover:bg-accent/60 focus-visible:outline-none"
+          >
             <div className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm shrink-0">
               L+
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-bold leading-tight tracking-tight truncate">
+              <div className="text-[15px] font-bold leading-tight tracking-tight truncate text-foreground">
                 Lite-Plus Next
               </div>
               <div className="text-xs text-muted-foreground truncate mt-0.5">sing-box + Xray</div>
             </div>
-          </div>
+          </a>
           <Button
             variant="ghost"
             size="icon"

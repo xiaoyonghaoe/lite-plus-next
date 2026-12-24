@@ -27,7 +27,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
-const agentVersion = "2.0.0"
+const agentVersion = "3.0.0"
 
 // AgentRuntime wires all Lite-Plus Next Agent subsystems onto a single multiplexed WSS Client.
 type AgentRuntime struct {

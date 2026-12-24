@@ -2948,7 +2948,7 @@ export function FirewallPage() {
           </div>
 
           <div className="text-[11px] text-muted-foreground leading-relaxed">
-            安全机制：TOTP 密钥与「CF 凭证与订阅设置 → SSH 2FA」同步校验，验证通过后以{' '}
+            安全机制：TOTP 密钥与「系统与安全设置 → SSH 2FA」同步校验，验证通过后以{' '}
             <code className="font-mono">source=cf_2fa</code> 写入临时放行集合并立即下发 Agent。
           </div>
         </div>

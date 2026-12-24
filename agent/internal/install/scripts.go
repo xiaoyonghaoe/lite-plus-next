@@ -320,7 +320,7 @@ func RenderDockerCompose(raw Params) string {
 	p := raw.withDefaults()
 	return fmt.Sprintf(`services:
   %s:
-    image: ghcr.io/xiaoyonghaoe/lite-plus-next-agent:v2.1.0
+    image: ghcr.io/xiaoyonghaoe/lite-plus-next-agent:v3.0.0
     restart: unless-stopped
     network_mode: host
     user: "10001:10001"

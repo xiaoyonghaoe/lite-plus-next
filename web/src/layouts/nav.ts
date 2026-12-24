@@ -185,9 +185,9 @@ export const NAV_GROUPS: NavGroupDef[] = [
       {
         key: 'settings_cf',
         path: '/settings-cf',
-        label: 'CF 凭证与订阅设置',
-        pageTitle: 'CF 凭证与订阅设置',
-        badgeText: 'DNS · KV · 2FA',
+        label: '系统与安全设置',
+        pageTitle: '系统与安全设置',
+        badgeText: 'CF · 探针 · 订阅 · 安全',
         badgeVariant: 'success',
         ownerWorker: 'Worker B (panel/internal/cf) + Worker D (web/)',
         apiPrefix: '/api/v1/cf',

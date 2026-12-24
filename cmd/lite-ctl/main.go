@@ -22,7 +22,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 )
 
-const cliVersion = "2.0.0"
+const cliVersion = "3.0.0"
 
 type globalOpts struct {
 	serverURL      string

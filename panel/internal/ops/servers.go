@@ -1192,7 +1192,7 @@ func (s *Service) GenerateInstallCommands(ctx context.Context, uuid string, rawT
 		dockerExtraEnv = " -e LITE_AGENT_INSECURE_TLS=true"
 	}
 	dockerCmd := fmt.Sprintf(
-		"docker run -d --name %s --restart unless-stopped --user 10001:10001 --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e LITE_AGENT_ENDPOINT=%s -e LITE_AGENT_TOKEN=%s%s -v %s:/opt/lite-plus-agent ghcr.io/xiaoyonghaoe/lite-plus-next-agent:v2.1.0",
+		"docker run -d --name %s --restart unless-stopped --user 10001:10001 --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e LITE_AGENT_ENDPOINT=%s -e LITE_AGENT_TOKEN=%s%s -v %s:/opt/lite-plus-agent ghcr.io/xiaoyonghaoe/lite-plus-next-agent:v3.0.0",
 		prof.Config.ServiceName, wssEndpoint, token, dockerExtraEnv, prof.Config.InstallDir,
 	)
 

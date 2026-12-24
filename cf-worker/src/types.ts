@@ -189,7 +189,7 @@ export interface ProbeMetaKV {
 export interface SSHCommandQueueItem {
   cmd_id: string;
   node_uuid: string;
-  action: 'open' | 'close';
+  action: 'open' | 'close' | 'panel_open' | 'panel_close';
   scope: 'my_ip' | 'all';
   client_ip: string;
   ttl_sec: number;

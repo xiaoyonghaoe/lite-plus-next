@@ -30,7 +30,7 @@ function jsonResponse(status: number, body: Record<string, unknown>): Response {
   });
 }
 
-function generateCmdId(): string {
+function generateCmdId(prefix = 'ssh'): string {
   const bytes = new Uint8Array(12);
   crypto.getRandomValues(bytes);
   let hex = '';
@@ -40,7 +40,7 @@ function generateCmdId(): string {
       hex += b.toString(16).padStart(2, '0');
     }
   }
-  return `ssh_${hex}`;
+  return `${prefix}_${hex}`;
 }
 
 /**
@@ -68,22 +68,33 @@ export async function handleSshKnock(
     return jsonResponse(400, { code: 'INVALID_ARGUMENT', message: '无效的 JSON 请求体' });
   }
 
-  const nodeUuid = typeof body.node_uuid === 'string' ? body.node_uuid.trim() : '';
-  const action = body.action === 'open' || body.action === 'close' ? body.action : null;
+  const action =
+    body.action === 'open' ||
+    body.action === 'close' ||
+    body.action === 'panel_open' ||
+    body.action === 'panel_close'
+      ? body.action
+      : null;
+  const isPanelAction = action === 'panel_open' || action === 'panel_close';
+  const nodeUuid = isPanelAction
+    ? '__panel__'
+    : typeof body.node_uuid === 'string'
+      ? body.node_uuid.trim()
+      : '';
   const scope = body.scope === 'my_ip' || body.scope === 'all' ? body.scope : 'my_ip';
   const rawTtl = typeof body.ttl_sec === 'number' ? Math.floor(body.ttl_sec) : DEFAULT_TTL_SEC;
   const ttlSec = Math.min(MAX_TTL_SEC, Math.max(MIN_TTL_SEC, rawTtl));
   const totpCode = typeof body.totp_code === 'string' ? body.totp_code.trim() : '';
 
-  if (!nodeUuid) {
-    return jsonResponse(400, { code: 'INVALID_ARGUMENT', field: 'node_uuid', message: '缺少目标节点 UUID' });
-  }
   if (!action) {
     return jsonResponse(400, {
       code: 'INVALID_ARGUMENT',
       field: 'action',
-      message: '操作动作必须为 open 或 close',
+      message: '操作动作必须为 open、close、panel_open 或 panel_close',
     });
+  }
+  if (!isPanelAction && !nodeUuid) {
+    return jsonResponse(400, { code: 'INVALID_ARGUMENT', field: 'node_uuid', message: '缺少目标节点 UUID' });
   }
 
   if (!env.SSH_SECRET_KV) {
@@ -161,10 +172,10 @@ export async function handleSshKnock(
   const createdAt = new Date(nowMs).toISOString();
   const expiresAt = new Date(nowMs + CMD_EXPIRY_MS).toISOString();
   const cmdItem: SSHCommandQueueItem = {
-    cmd_id: generateCmdId(),
+    cmd_id: generateCmdId(isPanelAction ? 'panel' : 'ssh'),
     node_uuid: nodeUuid,
     action,
-    scope,
+    scope: isPanelAction ? 'all' : scope,
     client_ip: clientIp,
     ttl_sec: action === 'open' ? ttlSec : 0,
     created_at: createdAt,
@@ -177,6 +188,15 @@ export async function handleSshKnock(
     env.SSH_SECRET_KV.put(SSH_SECRET_KV_KEYS.cmdQueue, JSON.stringify(queue)),
   ]);
 
+  const successMsg =
+    action === 'panel_open'
+      ? '开启面板公网访问指令已入队（预计 10~15 秒内生效，将自动解除防火墙 DROP 限制）'
+      : action === 'panel_close'
+        ? '关闭面板公网访问指令已入队（预计 10~15 秒内生效，公网直连将被静默丢弃）'
+        : action === 'open'
+          ? `指令已入队（预计 10~15 秒内生效，对 ${scope === 'my_ip' ? clientIp : '全公网'} 开放 ${Math.round(ttlSec / 60)} 分钟）`
+          : '关闭指令已入队，预计 10~15 秒内清空临时 SSH 放行集合';
+
   return jsonResponse(200, {
     ok: true,
     cmd_id: cmdItem.cmd_id,
@@ -185,9 +205,6 @@ export async function handleSshKnock(
     client_ip: cmdItem.client_ip,
     ttl_sec: cmdItem.ttl_sec,
     expires_at: cmdItem.expires_at,
-    message:
-      action === 'open'
-        ? `指令已入队（预计 10~15 秒内生效，对 ${scope === 'my_ip' ? clientIp : '全公网'} 开放 ${Math.round(ttlSec / 60)} 分钟）`
-        : '关闭指令已入队，预计 10~15 秒内清空临时 SSH 放行集合',
+    message: successMsg,
   });
 }

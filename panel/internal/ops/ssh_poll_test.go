@@ -97,3 +97,45 @@ func TestSetNodeSSHPublicFromBotPermanentToggle(t *testing.T) {
 		t.Fatalf("expected SSHWhitelistEnabled=false after open, got %+v", res)
 	}
 }
+
+func TestCFQueuePanelPublicOpenAndClose(t *testing.T) {
+	env := setupOpsTest(t)
+	ctx := context.Background()
+
+	encTok, err := env.keys.Encrypt(crypto.PurposeCFToken, []byte("test-ssh-kv-token"), []byte(cfSSHKVTokenAAD))
+	if err != nil {
+		t.Fatalf("encrypt token: %v", err)
+	}
+	_, err = env.store.DB.Exec(`
+		INSERT INTO cf_edge_config (
+			id, sub_mode, sub_base_url, sub_path,
+			ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc,
+			ssh_poll_interval_sec, ssh_poll_max_daily, updated_at
+		) VALUES (1, 'cf_kv', '', 's', 'acct-1', 'ns-1', ?, 15, 0, '2026-06-15T06:00:00Z')
+		ON CONFLICT(id) DO UPDATE SET
+			ssh_kv_account_id = excluded.ssh_kv_account_id,
+			ssh_kv_namespace_id = excluded.ssh_kv_namespace_id,
+			ssh_kv_token_enc = excluded.ssh_kv_token_enc
+	`, encTok)
+	if err != nil {
+		t.Fatalf("seed cf_edge_config: %v", err)
+	}
+
+	var calls []bool
+	env.svc.SetPanelPublicToggleHandler(func(_ context.Context, open bool) error {
+		calls = append(calls, open)
+		return nil
+	})
+
+	exp := env.now.Add(90 * time.Second).UTC().Format(time.RFC3339)
+	queueJSON := `[{"cmd_id":"panel_1","node_uuid":"__panel__","action":"panel_open","scope":"all","client_ip":"203.0.113.8","ttl_sec":0,"created_at":"2026-06-15T06:00:00Z","expires_at":"` + exp + `"},{"cmd_id":"panel_2","node_uuid":"__panel__","action":"panel_close","scope":"all","client_ip":"203.0.113.8","ttl_sec":0,"created_at":"2026-06-15T06:00:00Z","expires_at":"` + exp + `"}]`
+	_ = env.kv.Put(ctx, "acct-1", "ns-1", "test-ssh-kv-token", KVKeySSHCmdQueue, []byte(queueJSON))
+
+	n, err := env.svc.PollSSHCommandQueueOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollSSHCommandQueueOnce: %v", err)
+	}
+	if n != 2 || len(calls) != 2 || !calls[0] || calls[1] {
+		t.Fatalf("expected 2 panel toggles [true, false], got n=%d calls=%+v", n, calls)
+	}
+}

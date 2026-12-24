@@ -201,6 +201,10 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	opsSvc.SetOnServersChanged(func(hctx context.Context) {
 		_ = nodemgtSvc.SyncPanelLockdownFirewall(hctx)
 	})
+	opsSvc.SetPanelPublicToggleHandler(func(hctx context.Context, open bool) error {
+		_, err := nodemgtSvc.SetPublicPanelAccess(hctx, open)
+		return err
+	})
 
 	// 3. NodeMgt subscription mutations / usage -> sub debounced CF KV sync & deletion.
 	nodemgtSvc.OnSubscriptionDirty = func(hctx context.Context, userIDs []string, usageOnly bool) {

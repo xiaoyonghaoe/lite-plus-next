@@ -40,6 +40,7 @@ type Service struct {
 	kv            KVClient
 	onIPChanged        func(ctx context.Context, nodeUUID string)
 	onServersChanged   func(ctx context.Context)
+	onPanelPublicToggle func(ctx context.Context, open bool) error
 	extraFirewallRules func(ctx context.Context, nodeUUID string) []wsproto.FirewallRuleSpec
 	geoIPLookup        func(ctx context.Context, ip string) string
 	panelURL      string
@@ -142,6 +143,14 @@ func (s *Service) SetOnPublicIPChanged(fn func(ctx context.Context, nodeUUID str
 func (s *Service) SetOnServersChanged(fn func(ctx context.Context)) {
 	s.mu.Lock()
 	s.onServersChanged = fn
+	s.mu.Unlock()
+}
+
+// SetPanelPublicToggleHandler registers a callback invoked when the CF Worker 2FA queue
+// requests opening or closing panel public access (`panel_open` / `panel_close`).
+func (s *Service) SetPanelPublicToggleHandler(fn func(ctx context.Context, open bool) error) {
+	s.mu.Lock()
+	s.onPanelPublicToggle = fn
 	s.mu.Unlock()
 }
 

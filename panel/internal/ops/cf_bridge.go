@@ -794,8 +794,12 @@ func (s *Service) PollSSHCommandQueueOnce(ctx context.Context) (processed int, e
 	s.mu.Unlock()
 
 	for _, cmd := range cmds {
-		if strings.TrimSpace(cmd.CmdID) == "" || strings.TrimSpace(cmd.NodeUUID) == "" {
+		isPanelCmd := cmd.Action == "panel_open" || cmd.Action == "panel_close"
+		if strings.TrimSpace(cmd.CmdID) == "" || (!isPanelCmd && strings.TrimSpace(cmd.NodeUUID) == "") {
 			continue
+		}
+		if isPanelCmd && strings.TrimSpace(cmd.NodeUUID) == "" {
+			cmd.NodeUUID = "__panel__"
 		}
 
 		// Dedup by cmd_id.
@@ -822,6 +826,47 @@ func (s *Service) PollSSHCommandQueueOnce(ctx context.Context) (processed int, e
 				Open:      false,
 				Status:    "expired",
 				Detail:    "command expired outside 2m window",
+				UpdatedAt: nowStr,
+			})
+			continue
+		}
+
+		if isPanelCmd {
+			s.mu.RLock()
+			toggleFn := s.onPanelPublicToggle
+			s.mu.RUnlock()
+			openPanel := cmd.Action == "panel_open"
+			var toggleErr error
+			if toggleFn == nil {
+				toggleErr = fmt.Errorf("panel public toggle handler not configured")
+			} else {
+				toggleErr = toggleFn(ctx, openPanel)
+			}
+			if toggleErr != nil {
+				s.writeCFEdgeAudit(ctx, cmd, audit.StatusError, toggleErr.Error())
+				s.putSSHStatus(ctx, acct, ns, token, SSHNodeEdgeStatus{
+					NodeUUID:  "__panel__",
+					CmdID:     cmd.CmdID,
+					Action:    cmd.Action,
+					Scope:     "all",
+					ClientIP:  cmd.ClientIP,
+					Open:      false,
+					Status:    "error",
+					Detail:    toggleErr.Error(),
+					UpdatedAt: nowStr,
+				})
+				continue
+			}
+			processed++
+			s.writeCFEdgeAudit(ctx, cmd, audit.StatusOK, "panel public access updated via cf_2fa queue")
+			s.putSSHStatus(ctx, acct, ns, token, SSHNodeEdgeStatus{
+				NodeUUID:  "__panel__",
+				CmdID:     cmd.CmdID,
+				Action:    cmd.Action,
+				Scope:     "all",
+				ClientIP:  cmd.ClientIP,
+				Open:      openPanel,
+				Status:    "applied",
 				UpdatedAt: nowStr,
 			})
 			continue

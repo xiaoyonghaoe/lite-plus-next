@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ type Server struct {
 	mux             *http.ServeMux
 	dynamicHandlers []func(w http.ResponseWriter, r *http.Request) bool
 	panelAccessGate func(r *http.Request) bool
+	onTOTPChanged   func(ctx context.Context, enabled bool)
 }
 
 // NewServer constructs the HTTP router with all Milestone 1 endpoints and optional Phase 2 registrars.
@@ -130,6 +132,12 @@ func (s *Server) SetOnAdminActivity(fn func()) {
 	if s.auth != nil {
 		s.auth.SetOnActivity(fn)
 	}
+}
+
+// SetOnTOTPChanged registers a hook invoked whenever admin TOTP 2FA is enabled or disabled
+// (used to auto-sync the shared TOTP secret with isolated SSH 2FA KV).
+func (s *Server) SetOnTOTPChanged(fn func(ctx context.Context, enabled bool)) {
+	s.onTOTPChanged = fn
 }
 
 // SetPanelAccessGate registers an optional outer middleware gate enforcing panel public access lockdown.

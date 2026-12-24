@@ -1,18 +1,23 @@
 import {
+  Activity,
   AlertTriangle,
+  ArrowRight,
   Check,
   Cloud,
   Copy,
+  Database,
   ExternalLink,
   Eye,
   Globe,
   KeyRound,
+  Link2,
   Lock,
   Pencil,
   Plus,
   RefreshCw,
   Route,
   Shield,
+  ShieldCheck,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -40,7 +45,6 @@ import {
   useDeleteCfCredentialMutation,
   useDeletePasskeyMutation,
   useGenerateProbeUuidMutation,
-  useGenerateSshTotpMutation,
   usePanelAccessConfig,
   usePasskeys,
   usePollSshQueueNowMutation,
@@ -69,6 +73,8 @@ import { copyText, formatDateTime } from '../lib/format';
 type SettingsTab = 'dns' | 'kv' | 'ssh2fa' | 'security';
 
 const DEFAULT_EDGE: CfEdgeConfig = {
+  probe_enabled: true,
+  sub_enabled: true,
   sub_mode: 'cf_kv',
   sub_base_url: '',
   sub_path: 's',
@@ -80,12 +86,23 @@ const DEFAULT_EDGE: CfEdgeConfig = {
   ssh_kv_account_id: '',
   ssh_kv_namespace_id: '',
   has_ssh_kv_token: false,
+  admin_totp_enabled: false,
   has_ssh_totp_secret: false,
+  ssh_totp_synced_at: '',
   ssh_poll_interval_sec: 15,
   ssh_poll_max_daily: 0,
   ssh_poll_today_count: 0,
   ssh_poll_last_at: '',
 };
+
+const PROBE_INTERVAL_OPTIONS = [
+  { value: '1', label: '每 1 分钟（高频 · ~1,488 写/天，超免费额度）' },
+  { value: '3', label: '每 3 分钟（~528 写/天 · 占免费额度 53%）' },
+  { value: '5', label: '每 5 分钟（推荐 · ~336 写/天 · 34%）' },
+  { value: '10', label: '每 10 分钟（省配额 · ~192 写/天 · 19%）' },
+  { value: '15', label: '每 15 分钟（~144 写/天 · 14%）' },
+  { value: '30', label: '每 30 分钟（极省 · ~96 写/天 · 10%）' },
+];
 
 const VALID_TABS: readonly SettingsTab[] = ['dns', 'kv', 'ssh2fa', 'security'];
 
@@ -138,11 +155,6 @@ export function SettingsCfPage() {
   const [previewUserId, setPreviewUserId] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [modalCopyErr, setModalCopyErr] = useState<string | null>(null);
-  const [sshTotpModal, setSshTotpModal] = useState<{
-    secret: string;
-    otpauth_url: string;
-    pushed: boolean;
-  } | null>(null);
 
   // Admin 2FA & Passkey state
   const [adminTotpSetup, setAdminTotpSetup] = useState<TOTPSetupResult | null>(null);
@@ -176,7 +188,6 @@ export function SettingsCfPage() {
   const saveEdgeMutation = useSaveCfEdgeConfigMutation();
   const genProbeUuidMutation = useGenerateProbeUuidMutation();
   const syncSubKvMutation = useSyncSubKvMutation();
-  const genSshTotpMutation = useGenerateSshTotpMutation();
   const pushSshTotpMutation = usePushSshTotpMutation();
   const pollSshNowMutation = usePollSshQueueNowMutation();
   const updatePanelAccessMutation = useUpdatePanelAccessConfigMutation();
@@ -220,6 +231,16 @@ export function SettingsCfPage() {
     const raw = Math.floor(86400 / sshPollInterval);
     return sshPollMaxDaily > 0 ? Math.min(raw, sshPollMaxDaily) : raw;
   }, [sshPollInterval, sshPollMaxDaily]);
+
+  const estimatedDailyProbeWrites = useMemo(() => {
+    if (!edge.probe_enabled) return 0;
+    const interval = Math.max(1, edge.probe_push_interval_min || 3);
+    return Math.floor(1440 / interval) + 48; // probe:live + probe:history (30m)
+  }, [edge.probe_enabled, edge.probe_push_interval_min]);
+
+  const adminTotpEnabled = Boolean(
+    meQuery.data?.admin?.totp_enabled ?? edge.admin_totp_enabled ?? false,
+  );
 
   const handleSavePanelAccess = async () => {
     setErrorState(null);
@@ -370,28 +391,12 @@ export function SettingsCfPage() {
     }
   };
 
-  const handleGenSshTotp = async (pushToKv: boolean) => {
-    setErrorState(null);
-    try {
-      const res = await genSshTotpMutation.mutateAsync(pushToKv);
-      setModalCopyErr(null);
-      setSshTotpModal(res);
-      setNotice(
-        res.pushed
-          ? '已生成 SSH 2FA 密钥并同步写入独立隔离 SSH_SECRET_KV'
-          : '已生成 SSH 2FA 密钥，可手动填入 Cloudflare KV',
-      );
-    } catch (err) {
-      setErrorState(err);
-    }
-  };
-
   const handlePushExistingSshTotp = async () => {
     setErrorState(null);
     setNotice(null);
     try {
       await pushSshTotpMutation.mutateAsync();
-      setNotice('已将当前 SSH 2FA 密钥推送至独立隔离 SSH_SECRET_KV ✓');
+      setNotice('已将管理员 TOTP 2FA 密钥同步至独立隔离 SSH_SECRET_KV ✓');
     } catch (err) {
       setErrorState(err);
     }
@@ -668,449 +673,696 @@ export function SettingsCfPage() {
         </Card>
       )}
 
-      {/* TAB 2: Public KV (Subscription + Probe Wall + probe_admin_uuid + 3 Final URL Previews) */}
+      {/* TAB 2: Public KV (Probe & Subscription Switches + Credentials + Previews) */}
       {tab === 'kv' && (
-        <Card className="p-4 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold">CF KV 公开数据（订阅分发 + 公开探针墙）</h3>
-              <p className="text-muted-foreground mt-0.5 leading-relaxed">
-                最小权限：<code className="font-mono break-all">Account:Workers KV Storage:Edit</code> · 免费额度每日 1,000 次写入（当前估算 ~600 次/天）
-              </p>
-            </div>
-            <Pill variant="success" className="shrink-0">
-              {edge.has_public_kv_token ? '已启用' : 'PUBLIC_KV'}
-            </Pill>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                CF Account ID（留空可由 Token 自动获取）
-              </Label>
-              <Input
-                type="text"
-                value={edge.public_kv_account_id}
-                onChange={(e) => setEdgeDraft({ ...edge, public_kv_account_id: e.target.value })}
-                placeholder="CF 后台地址栏 dash.cloudflare.com/<32位ID>"
-                className="font-mono"
-              />
-              <div className="text-[11px] text-muted-foreground">
-                CF 账号 32 位标识，调用 Workers KV API 必填（可自动拉取）
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">公开 KV Namespace ID</Label>
-              <Input
-                type="text"
-                value={edge.public_kv_namespace_id}
-                onChange={(e) => setEdgeDraft({ ...edge, public_kv_namespace_id: e.target.value })}
-                className="font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label className="text-muted-foreground">KV API Token</Label>
-                {edge.has_public_kv_token && (
-                  <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
-                    已配置 {edge.public_kv_token_masked || '(已加密)'}
-                  </span>
-                )}
-              </div>
-              <SecretInput
-                value={pubKvToken}
-                onChange={(e) => setPubKvToken(e.target.value)}
-                placeholder={
-                  edge.has_public_kv_token ? '留空保持不变' : '粘贴 Workers KV Storage:Edit Token'
-                }
-                className="font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">探针快照推送间隔</Label>
-              <AppSelect
-                value={String(edge.probe_push_interval_min)}
-                onValueChange={(v) =>
-                  setEdgeDraft({ ...edge, probe_push_interval_min: Number(v) })
-                }
-                ariaLabel="探针快照推送间隔"
-                options={[
-                  { value: '1', label: '每 1 分钟' },
-                  { value: '3', label: '每 3 分钟（推荐 · ~600 写/天）' },
-                  { value: '5', label: '每 5 分钟' },
-                  { value: '10', label: '每 10 分钟' },
-                ]}
-              />
-            </div>
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label className="text-muted-foreground">
-                订阅分发模式（支持填本机面板 IP/域名，或填 Cloudflare Worker 域名）
-              </Label>
-              <AppSelect
-                value={edge.sub_mode}
-                onValueChange={(v) =>
-                  setEdgeDraft({ ...edge, sub_mode: v as 'panel' | 'cf_kv' })
-                }
-                ariaLabel="订阅分发模式"
-                options={[
-                  {
-                    value: 'cf_kv',
-                    label: 'Cloudflare KV 边缘分发（推送至 CF KV，由 Cloudflare Worker 直出）',
-                  },
-                  {
-                    value: 'panel',
-                    label: '主控面板本机直出（填写本机面板 IP / 域名，无需 CF KV）',
-                  },
-                ]}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                订阅公开基础地址（本机面板地址或 CF 域名）
-              </Label>
-              <Input
-                type="text"
-                value={edge.sub_base_url}
-                onChange={(e) => setEdgeDraft({ ...edge, sub_base_url: e.target.value })}
-                placeholder="https://sub.example.com 或 http://面板IP:端口"
-                className="font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                订阅路径前缀（sub_path，如 s / sub）
-              </Label>
-              <Input
-                type="text"
-                value={edge.sub_path}
-                onChange={(e) => setEdgeDraft({ ...edge, sub_path: e.target.value })}
-                placeholder="例如 s（迁移老用户请与旧前缀保持一致）"
-                className="font-mono"
-              />
-            </div>
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label className="text-muted-foreground">
-                管理探针页 UUID 路径（访问此路径展示开启 SSH 端口按钮；根路径{' '}
-                <code className="font-mono">/</code> 绝不展示）
-              </Label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <Input
-                  type="text"
-                  value={edge.probe_admin_uuid}
-                  onChange={(e) => setEdgeDraft({ ...edge, probe_admin_uuid: e.target.value })}
-                  placeholder="输入或生成随机 UUID"
-                  className="flex-1 font-mono"
-                />
-                <Button
-                  variant="outline"
-                  disabled={genProbeUuidMutation.isPending}
-                  onClick={() => void handleGenerateProbeUuid()}
-                  className="shrink-0 w-full sm:w-auto"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${genProbeUuidMutation.isPending ? 'animate-spin' : ''}`}
-                  />
-                  <span>{genProbeUuidMutation.isPending ? '生成中...' : '生成并保存 UUID'}</span>
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          {/* 3 Final URL Previews + Preview Subscription Landing Page Button */}
-          <div className="p-3.5 rounded-xl bg-muted/45 border border-border space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1.5 min-w-0 text-[11px] leading-relaxed">
-                <div className="text-muted-foreground break-all">
-                  ① 根路径纯公开探针页（无 SSH 开启按钮）：
-                  <span className="font-mono text-foreground ml-1 break-all">{cleanBase}/</span>
-                </div>
-                <div className="text-muted-foreground break-all">
-                  ② 管理探针页（带 SSH 开关 · 2FA 校验）：
-                  <span className="font-mono font-semibold text-[var(--warning)] ml-1 break-all">
-                    {adminUuidClean
-                      ? `${cleanBase}/${adminUuidClean}`
-                      : '（未启用 · probe_admin_uuid 为空）'}
-                  </span>
-                </div>
-                <div className="text-muted-foreground break-all">
-                  ③ 订阅分发地址预览：
-                  <span className="font-mono font-semibold text-[var(--primary)] ml-1 break-all">
-                    {cleanBase}/{cleanPrefix}/&lt;32位用户Token&gt;
-                  </span>
-                </div>
-              </div>
-              <Button
-                variant="outline"
-                onClick={() => setSubPreviewOpen(true)}
-                className="shrink-0 w-full sm:w-auto"
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span>预览订阅落地页</span>
-              </Button>
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border">
-            <span className="text-muted-foreground leading-relaxed break-words">
-              写入键：<code className="font-mono">sub:&lt;token&gt;</code>、
-              <code className="font-mono">probe:live</code>、
-              <code className="font-mono">probe:history</code>、
-              <code className="font-mono">probe:meta</code>
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {edge.sub_mode === 'cf_kv' && (
-                <Button
-                  variant="outline"
-                  disabled={syncSubKvMutation.isPending}
-                  onClick={() => void handleSyncAllSubsKv()}
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${syncSubKvMutation.isPending ? 'animate-spin' : ''}`}
-                  />
-                  <span>{syncSubKvMutation.isPending ? '推送中...' : '立即推送订阅到 KV'}</span>
-                </Button>
-              )}
-              <Button
-                disabled={saveEdgeMutation.isPending}
-                onClick={() => void handleSaveEdge()}
-              >
-                <Check className="h-3.5 w-3.5" />
-                <span>{saveEdgeMutation.isPending ? '保存中...' : '保存配置'}</span>
-              </Button>
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {/* TAB 3: Isolated SSH 2FA KV (auto-mirrors probe_admin_uuid) */}
-      {tab === 'ssh2fa' && (
-        <Card className="p-4 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                <Shield className="h-4 w-4 text-muted-foreground shrink-0" />
-                <span>SSH 2FA 敲门独立隔离 KV（高安全隔离）</span>
-              </h3>
-              <p className="text-muted-foreground mt-0.5 leading-relaxed">
-                仅存放 <code className="font-mono">ssh:totp_secret</code> /{' '}
-                <code className="font-mono">ssh:totp_guard</code> /{' '}
-                <code className="font-mono">ssh:cmd_queue</code>，严禁与公开订阅/探针 KV 混用
-              </p>
-            </div>
-            <Pill variant="primary" className="shrink-0">
-              服务端 TOTP
-            </Pill>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                SSH 隔离 KV Account ID（留空自动复用公开 KV / DNS 凭证）
-              </Label>
-              <Input
-                type="text"
-                value={edge.ssh_kv_account_id}
-                onChange={(e) => setEdgeDraft({ ...edge, ssh_kv_account_id: e.target.value })}
-                placeholder={edge.public_kv_account_id || '同账号可留空自动获取'}
-                className="font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">SSH 隔离 KV Namespace ID</Label>
-              <Input
-                type="text"
-                value={edge.ssh_kv_namespace_id}
-                onChange={(e) => setEdgeDraft({ ...edge, ssh_kv_namespace_id: e.target.value })}
-                className="font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label className="text-muted-foreground">SSH_SECRET_KV API Token</Label>
-                {edge.has_ssh_kv_token && (
-                  <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
-                    已配置 {edge.ssh_kv_token_masked || '(已加密)'}
-                  </span>
-                )}
-              </div>
-              <SecretInput
-                value={sshKvToken}
-                onChange={(e) => setSshKvToken(e.target.value)}
-                placeholder={edge.has_ssh_kv_token ? '留空保持不变' : '粘贴隔离 KV Token'}
-                className="font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                关联管理探针 UUID 路径（自动同步自「公开 KV」）
-              </Label>
-              <Input
-                type="text"
-                readOnly
-                value={adminUuidClean ? `/${adminUuidClean}` : '（未配置）'}
-                className="bg-muted/45 font-mono text-muted-foreground"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">主控队列轮询间隔（ssh:cmd_queue）</Label>
-              <AppSelect
-                value={String(sshPollInterval)}
-                onValueChange={(val) =>
-                  setEdgeDraft({ ...edge, ssh_poll_interval_sec: Number(val) })
-                }
-                options={SSH_POLL_INTERVAL_OPTIONS}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-muted-foreground">
-                每日最大轮询次数上限（CST，0 表示不限）
-              </Label>
-              <NumberInput
-                value={sshPollMaxDaily}
-                min={0}
-                max={100000}
-                onChange={(val) =>
-                  setEdgeDraft({ ...edge, ssh_poll_max_daily: Math.max(0, Math.floor(val || 0)) })
-                }
-                className="flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm font-mono tabular-nums"
-              />
-            </div>
-            <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-1 sm:col-span-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <div className="text-muted-foreground text-xs">
-                    今日轮询统计与配额预估（CF KV 免费额度 100,000 读/天）
+        <div className="space-y-4">
+          {/* Top Row: Two independent feature switch cards */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Feature 1: Public Probe Wall Switch */}
+            <Card className="p-4 sm:p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                        edge.probe_enabled
+                          ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-muted border-border text-muted-foreground'
+                      }`}
+                    >
+                      <Activity className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-sm font-semibold">公开探针墙推送</h3>
+                        <Pill variant={edge.probe_enabled ? 'success' : 'muted'}>
+                          {edge.probe_enabled ? '推送已开启' : '已停用 · 0 写入'}
+                        </Pill>
+                      </div>
+                      <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                        定期将脱敏节点状态与历史曲线写入 <code className="font-mono">probe:*</code>；关闭后完全停止探针 KV 写入
+                      </p>
+                    </div>
                   </div>
-                  <div className="font-medium text-xs leading-relaxed flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span>
-                      今日已轮询：
-                      <strong className="font-mono tabular-nums">
-                        {edge.ssh_poll_today_count ?? 0}
-                      </strong>
-                      {sshPollMaxDaily > 0 ? ` / ${sshPollMaxDaily} 次` : ' 次（不限）'}
-                    </span>
-                    <span className="text-muted-foreground">
-                      预计每日消耗：~{estimatedDailySshPolls.toLocaleString()} 次读
-                    </span>
-                    {edge.ssh_poll_last_at && (
-                      <span className="text-muted-foreground">
-                        上次轮询：{formatDateTime(edge.ssh_poll_last_at)}
-                      </span>
-                    )}
+                  <Switch
+                    checked={edge.probe_enabled}
+                    onChange={(next) => setEdgeDraft({ ...edge, probe_enabled: next })}
+                    ariaLabel="切换公开探针墙推送开关"
+                  />
+                </div>
+
+                <div className={`space-y-1.5 ${edge.probe_enabled ? '' : 'opacity-55'}`}>
+                  <Label className="text-muted-foreground">探针快照推送间隔</Label>
+                  <AppSelect
+                    value={String(edge.probe_push_interval_min)}
+                    disabled={!edge.probe_enabled}
+                    onValueChange={(v) =>
+                      setEdgeDraft({ ...edge, probe_push_interval_min: Number(v) })
+                    }
+                    ariaLabel="探针快照推送间隔"
+                    options={PROBE_INTERVAL_OPTIONS}
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-border bg-muted/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-muted-foreground">预估每日 KV 写入（免费额度 1,000/天）</span>
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    estimatedDailyProbeWrites === 0
+                      ? 'text-muted-foreground'
+                      : estimatedDailyProbeWrites <= 400
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : estimatedDailyProbeWrites <= 700
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-destructive'
+                  }`}
+                >
+                  {estimatedDailyProbeWrites === 0
+                    ? '0 次/天（已暂停）'
+                    : `~${estimatedDailyProbeWrites} 次/天（${Math.round((estimatedDailyProbeWrites / 1000) * 100)}%）`}
+                </span>
+              </div>
+            </Card>
+
+            {/* Feature 2: Subscription Distribution Switch */}
+            <Card className="p-4 sm:p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                        edge.sub_enabled
+                          ? 'bg-primary/10 border-primary/25 text-primary'
+                          : 'bg-muted border-border text-muted-foreground'
+                      }`}
+                    >
+                      <Link2 className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-sm font-semibold">订阅分发服务</h3>
+                        <Pill variant={edge.sub_enabled ? 'primary' : 'muted'}>
+                          {edge.sub_enabled ? '分发已开启' : '已停用'}
+                        </Pill>
+                      </div>
+                      <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                        控制用户订阅的 CF KV 边缘同步与面板直出接口；关闭后停止同步且直出返回 404
+                      </p>
+                    </div>
+                  </div>
+                  <Switch
+                    checked={edge.sub_enabled}
+                    onChange={(next) => setEdgeDraft({ ...edge, sub_enabled: next })}
+                    ariaLabel="切换订阅分发开关"
+                  />
+                </div>
+
+                <div
+                  className={`grid grid-cols-1 sm:grid-cols-3 gap-2.5 ${
+                    edge.sub_enabled ? '' : 'opacity-55'
+                  }`}
+                >
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <Label className="text-muted-foreground">分发模式</Label>
+                    <AppSelect
+                      value={edge.sub_mode}
+                      disabled={!edge.sub_enabled}
+                      onValueChange={(v) =>
+                        setEdgeDraft({ ...edge, sub_mode: v as 'panel' | 'cf_kv' })
+                      }
+                      ariaLabel="订阅分发模式"
+                      options={[
+                        { value: 'cf_kv', label: 'Cloudflare KV 边缘直出' },
+                        { value: 'panel', label: '主控面板本机直出' },
+                      ]}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-muted-foreground">路径前缀</Label>
+                    <Input
+                      type="text"
+                      disabled={!edge.sub_enabled}
+                      value={edge.sub_path}
+                      onChange={(e) => setEdgeDraft({ ...edge, sub_path: e.target.value })}
+                      placeholder="s"
+                      className="font-mono"
+                    />
                   </div>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/70">
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={pollSshNowMutation.isPending}
-                  onClick={() => {
-                    setErrorState(null);
-                    setNotice(null);
-                    pollSshNowMutation.mutate(undefined, {
-                      onSuccess: (res) =>
-                        setNotice(
-                          `已手动拉取一次 SSH 敲门队列（今日累计 ${res.today_count} 次）✓`,
-                        ),
-                      onError: (err) => setErrorState(err),
-                    });
-                  }}
+                  onClick={() => setSubPreviewOpen(true)}
                 >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${pollSshNowMutation.isPending ? 'animate-spin' : ''}`}
-                  />
-                  <span>{pollSshNowMutation.isPending ? '拉取中...' : '立即拉取一次'}</span>
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>预览订阅落地页</span>
                 </Button>
+                {edge.sub_enabled && edge.sub_mode === 'cf_kv' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={syncSubKvMutation.isPending}
+                    onClick={() => void handleSyncAllSubsKv()}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${syncSubKvMutation.isPending ? 'animate-spin' : ''}`}
+                    />
+                    <span>{syncSubKvMutation.isPending ? '推送中...' : '立即推送订阅到 KV'}</span>
+                  </Button>
+                )}
+              </div>
+            </Card>
+          </div>
+
+          {/* Middle Card: Public KV Credentials & Domain */}
+          <Card className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Database className="h-4 w-4 text-muted-foreground shrink-0" />
+                  <span>Cloudflare PUBLIC_KV 凭证与访问域名</span>
+                </h3>
+                <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                  最小权限：<code className="font-mono break-all">Account:Workers KV Storage:Edit</code> · 仅存放公开探针与订阅缓存
+                </p>
+              </div>
+              <Pill variant={edge.has_public_kv_token ? 'success' : 'muted'} className="shrink-0">
+                {edge.has_public_kv_token ? 'PUBLIC_KV 已连接' : '未配置 Token'}
+              </Pill>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">
+                  CF Account ID（留空可由 Token 自动获取）
+                </Label>
+                <Input
+                  type="text"
+                  value={edge.public_kv_account_id}
+                  onChange={(e) => setEdgeDraft({ ...edge, public_kv_account_id: e.target.value })}
+                  placeholder="dash.cloudflare.com/<32位ID>"
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">公开 KV Namespace ID</Label>
+                <Input
+                  type="text"
+                  value={edge.public_kv_namespace_id}
+                  onChange={(e) =>
+                    setEdgeDraft({ ...edge, public_kv_namespace_id: e.target.value })
+                  }
+                  placeholder="lite-plus-public-kv 的 Namespace ID"
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-muted-foreground">PUBLIC_KV API Token</Label>
+                  {edge.has_public_kv_token && (
+                    <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                      已配置 {edge.public_kv_token_masked || '(已加密)'}
+                    </span>
+                  )}
+                </div>
+                <SecretInput
+                  value={pubKvToken}
+                  onChange={(e) => setPubKvToken(e.target.value)}
+                  placeholder={
+                    edge.has_public_kv_token ? '留空保持不变' : '粘贴 Workers KV Storage:Edit Token'
+                  }
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">
+                  公开基础地址（CF Worker 域名或面板地址）
+                </Label>
+                <Input
+                  type="text"
+                  value={edge.sub_base_url}
+                  onChange={(e) => setEdgeDraft({ ...edge, sub_base_url: e.target.value })}
+                  placeholder="https://status.example.com"
+                  className="font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2 space-y-1.5">
+                <Label className="text-muted-foreground">
+                  管理探针页 UUID 路径（访问此路径才展示 SSH 敲门按钮；根路径{' '}
+                  <code className="font-mono">/</code> 绝不展示）
+                </Label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    type="text"
+                    value={edge.probe_admin_uuid}
+                    onChange={(e) => setEdgeDraft({ ...edge, probe_admin_uuid: e.target.value })}
+                    placeholder="输入或生成随机 UUID"
+                    className="flex-1 font-mono"
+                  />
+                  <Button
+                    variant="outline"
+                    disabled={genProbeUuidMutation.isPending}
+                    onClick={() => void handleGenerateProbeUuid()}
+                    className="shrink-0 w-full sm:w-auto"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${genProbeUuidMutation.isPending ? 'animate-spin' : ''}`}
+                    />
+                    <span>{genProbeUuidMutation.isPending ? '生成中...' : '生成并保存 UUID'}</span>
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="p-3.5 rounded-xl bg-muted/45 border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="min-w-0 leading-relaxed">
-              <span className="text-muted-foreground">2FA 密钥状态：</span>
-              <strong
-                className={
-                  edge.has_ssh_totp_secret ? 'text-[var(--success)]' : 'text-[var(--warning)]'
-                }
-              >
-                {edge.has_ssh_totp_secret
-                  ? '已生成并同步至独立隔离 KV（前端不可见）'
-                  : '尚未生成'}
-              </strong>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {edge.has_ssh_totp_secret && (
+            {/* Clean Endpoint Preview Strip */}
+            <div className="rounded-xl bg-muted/35 border border-border divide-y divide-border/70 text-[11px]">
+              <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-muted-foreground shrink-0">① 公开探针页</span>
+                  <span className="font-mono text-foreground break-all">{cleanBase}/</span>
+                  {!edge.probe_enabled && <Pill variant="muted">推送已暂停</Pill>}
+                </div>
                 <Button
-                  variant="outline"
-                  disabled={pushSshTotpMutation.isPending}
-                  onClick={() => void handlePushExistingSshTotp()}
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void handleCopy(`${cleanBase}/`, 'url-probe', '公开探针地址')}
                 >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${pushSshTotpMutation.isPending ? 'animate-spin' : ''}`}
-                  />
-                  <span>{pushSshTotpMutation.isPending ? '推送中...' : '推送已有密钥到 KV'}</span>
+                  {copiedKey === 'url-probe' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  <span>{copiedKey === 'url-probe' ? '已复制' : '复制'}</span>
                 </Button>
-              )}
+              </div>
+              <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-muted-foreground shrink-0">② 管理探针页</span>
+                  <span className="font-mono font-medium text-amber-600 dark:text-amber-400 break-all">
+                    {adminUuidClean ? `${cleanBase}/${adminUuidClean}` : '（未配置 probe_admin_uuid）'}
+                  </span>
+                </div>
+                {adminUuidClean && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      void handleCopy(`${cleanBase}/${adminUuidClean}`, 'url-admin-probe', '管理探针地址')
+                    }
+                  >
+                    {copiedKey === 'url-admin-probe' ? (
+                      <Check className="h-3 w-3" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedKey === 'url-admin-probe' ? '已复制' : '复制'}</span>
+                  </Button>
+                )}
+              </div>
+              <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-muted-foreground shrink-0">③ 订阅模板路径</span>
+                  <span className="font-mono font-medium text-primary break-all">
+                    {cleanBase}/{cleanPrefix}/&lt;32位用户Token&gt;
+                  </span>
+                  {!edge.sub_enabled && <Pill variant="muted">分发已停用</Pill>}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border">
+              <span className="text-[11px] text-muted-foreground leading-relaxed">
+                写入键：<code className="font-mono">probe:live</code> ·{' '}
+                <code className="font-mono">probe:history</code> ·{' '}
+                <code className="font-mono">probe:meta</code> ·{' '}
+                <code className="font-mono">sub:&lt;token&gt;</code>
+              </span>
+              <Button
+                disabled={saveEdgeMutation.isPending}
+                onClick={() => void handleSaveEdge()}
+                className="w-full sm:w-auto"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>{saveEdgeMutation.isPending ? '保存中...' : '保存公开 KV 配置'}</span>
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: Isolated SSH 2FA KV (Shares Admin TOTP 2FA Secret) */}
+      {tab === 'ssh2fa' && (
+        <div className="space-y-4">
+          {/* Card 1: Shared Admin TOTP 2FA Status Banner */}
+          <Card
+            className={`p-4 sm:p-5 border ${
+              adminTotpEnabled
+                ? 'border-emerald-500/25 bg-emerald-500/[0.03]'
+                : 'border-amber-500/35 bg-amber-500/[0.04]'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`h-9 w-9 rounded-lg flex items-center justify-center shrink-0 border ${
+                    adminTotpEnabled
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-500/15 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  <ShieldCheck className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold">共用管理员 TOTP 两步验证（2FA）密钥</h3>
+                    <Pill variant={adminTotpEnabled ? 'success' : 'warning'}>
+                      {adminTotpEnabled ? '已复用管理员 2FA' : '待绑定管理员 2FA'}
+                    </Pill>
+                    {adminTotpEnabled && edge.ssh_totp_synced_at && (
+                      <Pill variant="primary">
+                        已同步至 KV · {formatDateTime(edge.ssh_totp_synced_at)}
+                      </Pill>
+                    )}
+                  </div>
+                  <p className="text-muted-foreground leading-relaxed">
+                    {adminTotpEnabled
+                      ? 'SSH 2FA 敲门与面板管理员登录共用同一个 6 位动态验证码，无需重复扫码；在「访问与账号安全」启用或关闭 2FA 时会自动同步至独立隔离 KV。'
+                      : 'SSH 2FA 敲门现已统一复用管理员 TOTP 2FA 密钥。请先前往「访问与账号安全」绑定管理员 TOTP 2FA，绑定后将自动同步至隔离 KV。'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {adminTotpEnabled ? (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={pushSshTotpMutation.isPending}
+                      onClick={() => void handlePushExistingSshTotp()}
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${pushSshTotpMutation.isPending ? 'animate-spin' : ''}`}
+                      />
+                      <span>{pushSshTotpMutation.isPending ? '同步中...' : '立即同步至隔离 KV'}</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setTab('security')}
+                    >
+                      <span>管理 2FA</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    size="sm"
+                    onClick={() => setTab('security')}
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    <span>前往绑定管理员 2FA</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+
+          {/* Card 2: Isolated SSH_SECRET_KV Credentials */}
+          <Card className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Shield className="h-4 w-4 text-muted-foreground shrink-0" />
+                  <span>独立隔离 KV 凭证（SSH_SECRET_KV）</span>
+                </h3>
+                <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                  仅存放 <code className="font-mono">ssh:totp_secret</code> /{' '}
+                  <code className="font-mono">ssh:totp_guard</code> /{' '}
+                  <code className="font-mono">ssh:cmd_queue</code>，严禁与公开探针 KV 混用
+                </p>
+              </div>
+              <Pill variant={edge.has_ssh_kv_token ? 'success' : 'muted'} className="shrink-0">
+                {edge.has_ssh_kv_token ? '隔离 KV 已连接' : '未配置 Token'}
+              </Pill>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">
+                  SSH 隔离 KV Account ID（留空自动复用公开 KV / DNS 凭证）
+                </Label>
+                <Input
+                  type="text"
+                  value={edge.ssh_kv_account_id}
+                  onChange={(e) => setEdgeDraft({ ...edge, ssh_kv_account_id: e.target.value })}
+                  placeholder={edge.public_kv_account_id || '同账号可留空自动获取'}
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">SSH 隔离 KV Namespace ID</Label>
+                <Input
+                  type="text"
+                  value={edge.ssh_kv_namespace_id}
+                  onChange={(e) => setEdgeDraft({ ...edge, ssh_kv_namespace_id: e.target.value })}
+                  placeholder="lite-plus-ssh-secret-kv 的 Namespace ID"
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-muted-foreground">SSH_SECRET_KV API Token</Label>
+                  {edge.has_ssh_kv_token && (
+                    <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                      已配置 {edge.ssh_kv_token_masked || '(已加密)'}
+                    </span>
+                  )}
+                </div>
+                <SecretInput
+                  value={sshKvToken}
+                  onChange={(e) => setSshKvToken(e.target.value)}
+                  placeholder={edge.has_ssh_kv_token ? '留空保持不变' : '粘贴隔离 KV Token'}
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-muted-foreground">关联管理探针 UUID 路径</Label>
+                  <button
+                    type="button"
+                    onClick={() => setTab('kv')}
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    去公开 KV 修改
+                  </button>
+                </div>
+                <Input
+                  type="text"
+                  readOnly
+                  value={adminUuidClean ? `/${adminUuidClean}` : '（未配置 · 需在「公开 KV」生成）'}
+                  className="bg-muted/45 font-mono text-muted-foreground"
+                />
+              </div>
+            </div>
+          </Card>
+
+          {/* Card 3: Queue Polling Frequency & Daily Quota */}
+          <Card className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <RefreshCw className="h-4 w-4 text-muted-foreground shrink-0" />
+                  <span>敲门队列轮询与每日配额控制</span>
+                </h3>
+                <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                  控制主控拉取 <code className="font-mono">ssh:cmd_queue</code> 的频率与每日最大次数；敲门放行后由节点内核 nftables 到期自动关门
+                </p>
+              </div>
+              <Pill variant={sshPollInterval > 0 ? 'primary' : 'muted'} className="shrink-0">
+                {sshPollInterval > 0 ? `每 ${sshPollInterval}s 轮询` : '自动轮询已停用'}
+              </Pill>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">主控队列轮询间隔</Label>
+                <AppSelect
+                  value={String(sshPollInterval)}
+                  onValueChange={(val) =>
+                    setEdgeDraft({ ...edge, ssh_poll_interval_sec: Number(val) })
+                  }
+                  options={SSH_POLL_INTERVAL_OPTIONS}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground">
+                  每日最大轮询次数上限（CST 自然日，0 表示不限）
+                </Label>
+                <NumberInput
+                  value={sshPollMaxDaily}
+                  min={0}
+                  max={100000}
+                  onChange={(val) =>
+                    setEdgeDraft({ ...edge, ssh_poll_max_daily: Math.max(0, Math.floor(val || 0)) })
+                  }
+                  className="flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm font-mono tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-muted/35 border border-border px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="text-[11px] text-muted-foreground">
+                  今日轮询统计（CF KV 免费额度 100,000 读/天）
+                </div>
+                <div className="font-medium text-xs flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                  <span>
+                    今日已轮询：
+                    <strong className="font-mono tabular-nums">
+                      {edge.ssh_poll_today_count ?? 0}
+                    </strong>
+                    {sshPollMaxDaily > 0 ? ` / ${sshPollMaxDaily} 次` : ' 次（不限）'}
+                  </span>
+                  <span className="text-muted-foreground">
+                    预计每日：~{estimatedDailySshPolls.toLocaleString()} 次读
+                  </span>
+                  {edge.ssh_poll_last_at && (
+                    <span className="text-muted-foreground">
+                      上次：{formatDateTime(edge.ssh_poll_last_at)}
+                    </span>
+                  )}
+                </div>
+              </div>
               <Button
                 variant="outline"
-                disabled={genSshTotpMutation.isPending}
-                onClick={() => void handleGenSshTotp(false)}
+                size="sm"
+                disabled={pollSshNowMutation.isPending}
+                onClick={() => {
+                  setErrorState(null);
+                  setNotice(null);
+                  pollSshNowMutation.mutate(undefined, {
+                    onSuccess: (res) =>
+                      setNotice(
+                        `已手动拉取一次 SSH 敲门队列（今日累计 ${res.today_count} 次）✓`,
+                      ),
+                    onError: (err) => setErrorState(err),
+                  });
+                }}
+                className="shrink-0 w-full sm:w-auto"
               >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>生成密钥 (手动填入)</span>
-              </Button>
-              <Button
-                variant="secondary"
-                disabled={genSshTotpMutation.isPending}
-                onClick={() => void handleGenSshTotp(true)}
-              >
-                <Shield className="h-3.5 w-3.5" />
-                <span>生成并一键同步至隔离 KV</span>
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${pollSshNowMutation.isPending ? 'animate-spin' : ''}`}
+                />
+                <span>{pollSshNowMutation.isPending ? '拉取中...' : '立即拉取一次'}</span>
               </Button>
             </div>
-          </div>
 
-          <div className="flex flex-wrap justify-end pt-3 border-t border-border">
-            <Button
-              disabled={saveEdgeMutation.isPending}
-              onClick={() => void handleSaveEdge()}
-              className="w-full sm:w-auto"
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>保存隔离 KV 设置</span>
-            </Button>
-          </div>
-        </Card>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border">
+              <span className="text-[11px] text-muted-foreground">
+                保存隔离 KV 凭证时，若管理员 2FA 已启用将自动同步 <code className="font-mono">ssh:totp_secret</code>
+              </span>
+              <Button
+                disabled={saveEdgeMutation.isPending}
+                onClick={() => void handleSaveEdge()}
+                className="w-full sm:w-auto"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>{saveEdgeMutation.isPending ? '保存中...' : '保存隔离 KV 设置'}</span>
+              </Button>
+            </div>
+          </Card>
+        </div>
       )}
 
       {/* TAB 4: Panel Access Control + Account Security (2FA & Passkey Management) */}
       {tab === 'security' && (
         <div className="space-y-4">
+          {/* Security Posture Summary Bar */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Card className="p-3.5 space-y-1">
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <Globe className="h-3.5 w-3.5" />
+                <span>面板公网直连</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold">
+                  {effectivePanelAccess.block_public_panel ? '已关闭' : '已开放'}
+                </span>
+                <Pill variant={effectivePanelAccess.block_public_panel ? 'warning' : 'success'}>
+                  {effectivePanelAccess.block_public_panel ? '仅代理/内网' : '公网可达'}
+                </Pill>
+              </div>
+            </Card>
+            <Card className="p-3.5 space-y-1">
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5" />
+                <span>代理访问权限</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold">
+                  {effectivePanelAccess.admin_proxy_only
+                    ? `${effectivePanelAccess.admin_proxy_user_ids.length} 位管理员`
+                    : '全部代理用户'}
+                </span>
+                <Pill variant={effectivePanelAccess.admin_proxy_only ? 'primary' : 'muted'}>
+                  {effectivePanelAccess.admin_proxy_only ? '路由限制中' : '未限制'}
+                </Pill>
+              </div>
+            </Card>
+            <Card className="p-3.5 space-y-1">
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <Shield className="h-3.5 w-3.5" />
+                <span>TOTP 两步验证</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold">
+                  {adminTotpEnabled ? '已启用' : '未启用'}
+                </span>
+                <Pill variant={adminTotpEnabled ? 'success' : 'muted'}>
+                  {adminTotpEnabled ? '共用 SSH 2FA' : '建议开启'}
+                </Pill>
+              </div>
+            </Card>
+            <Card className="p-3.5 space-y-1">
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>Passkey / 密码登录</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold tabular-nums">{passkeys.length} 台设备</span>
+                <Pill variant={meQuery.data?.admin?.password_enabled !== false ? 'muted' : 'primary'}>
+                  {meQuery.data?.admin?.password_enabled !== false ? '密码已开' : '纯无密'}
+                </Pill>
+              </div>
+            </Card>
+          </div>
+
+          {/* Section 1: Panel Public Access & Admin Proxy Routing */}
           <Card className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold flex items-center gap-1.5">
                   <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
-                  <span>面板公网访问与代理权限控制</span>
+                  <span>面板网络与代理访问控制</span>
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  支持一键关闭面板公网直连（仅允许连接入站代理后访问），并可通过系统托管路由限制只有指定的管理员代理用户可访问面板。
+                  通过两个独立开关组合，实现「隐藏面板公网端口」与「仅允许指定管理员代理用户经代理访问面板」。
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <Pill variant={effectivePanelAccess.block_public_panel ? 'warning' : 'success'}>
-                  {effectivePanelAccess.block_public_panel ? '公网直连已关闭' : '公网直连已开放'}
-                </Pill>
-                {effectivePanelAccess.admin_proxy_only && (
-                  <Pill variant="primary">
-                    管理员代理路由 ({effectivePanelAccess.admin_proxy_user_ids.length} 人)
-                  </Pill>
-                )}
-              </div>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => navigate('/routes')}
+              >
+                <Route className="h-3 w-3" />
+                <span>查看系统托管路由</span>
+              </Button>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
               {/* Switch 1: Close public access to panel port */}
-              <div className="p-3.5 rounded-xl border border-border bg-muted/30 flex flex-col justify-between gap-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/25 flex flex-col justify-between gap-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
                     <div className="font-medium text-sm flex items-center gap-1.5">
@@ -1118,7 +1370,7 @@ export function SettingsCfPage() {
                       <span>开关 1：关闭面板外网直连访问</span>
                     </div>
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      开启后，面板端口拒绝一切公网 IP 直接访问（返回 403），仅放行本机回环、已纳管代理节点的出口 IP 以及 Agent 内部心跳接口（<code className="font-mono">/api/agent/*</code>）。
+                      拒绝公网 IP 直接访问面板端口（返回 403），仅放行本机回环、已纳管代理节点的出口 IP 以及 Agent 心跳通道（<code className="font-mono">/api/agent/*</code>）。
                     </p>
                   </div>
                   <Switch
@@ -1135,23 +1387,23 @@ export function SettingsCfPage() {
                 <div className="text-[11px] text-muted-foreground flex items-start gap-1.5 pt-2 border-t border-border/70">
                   <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
                   <span>
-                    应急恢复：若不慎断开代理，可在 Telegram 机器人中发送{' '}
-                    <code className="font-mono">/panel</code> 点击「永久开启公网访问」立即解除。
+                    应急恢复：随时在 Telegram 机器人发送{' '}
+                    <code className="font-mono">/panel</code> 点击「永久开启公网访问」即可立即解除。
                   </span>
                 </div>
               </div>
 
               {/* Switch 2: Admin proxy users only (via read-only system route) */}
-              <div className="p-3.5 rounded-xl border border-border bg-muted/30 flex flex-col justify-between gap-3">
+              <div className="p-3.5 rounded-xl border border-border bg-muted/25 flex flex-col justify-between gap-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
                     <div className="font-medium text-sm flex items-center gap-1.5">
                       <Users className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      <span>开关 2：仅允许指定管理员代理用户访问面板</span>
+                      <span>开关 2：仅允许管理员代理用户访问面板</span>
                     </div>
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      开启后，系统将在全部节点自动生成两条高优先级只读系统路由：选中用户的面板流量走{' '}
-                      <code className="font-mono">direct</code> 放行，其余代理用户的面板流量自动{' '}
+                      在全部节点自动下发两条只读系统路由：选中用户访问面板走{' '}
+                      <code className="font-mono">direct</code> 放行，其余代理用户自动{' '}
                       <code className="font-mono">block</code> 拦截。
                     </p>
                   </div>
@@ -1167,9 +1419,9 @@ export function SettingsCfPage() {
                   />
                 </div>
 
-                <div className="space-y-2 pt-2 border-t border-border/70">
-                  <Label className="text-xs text-muted-foreground">
-                    允许经代理访问面板的管理用户（可多选，覆盖其全部物理/虚拟入站凭据）
+                <div className="space-y-1.5 pt-2 border-t border-border/70">
+                  <Label className="text-[11px] text-muted-foreground">
+                    允许经代理访问面板的管理员用户（多选，自动覆盖其全部物理/虚拟入站凭据）
                   </Label>
                   <MultiCombobox
                     values={effectivePanelAccess.admin_proxy_user_ids}
@@ -1190,7 +1442,7 @@ export function SettingsCfPage() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-end">
               <div className="space-y-1.5">
                 <Label className="text-xs text-muted-foreground">
-                  自定义面板访问域名 / IP 覆盖（可选，多个用逗号分隔；留空自动识别当前 TLS 域名与本机公网 IP）
+                  自定义面板域名 / IP 覆盖（可选，逗号分隔；留空自动识别 TLS 域名与本机公网 IP）
                 </Label>
                 <Input
                   type="text"
@@ -1205,7 +1457,7 @@ export function SettingsCfPage() {
                   className="font-mono"
                 />
               </div>
-              <div className="p-2.5 rounded-lg bg-muted/45 border border-border text-[11px] space-y-1">
+              <div className="p-2.5 rounded-lg bg-muted/40 border border-border text-[11px] space-y-0.5">
                 <div className="text-muted-foreground">当前系统路由生效目标（自动计算）</div>
                 <div className="font-mono text-foreground break-all">
                   端口: {panelAccess?.effective_port || '—'} · 域名:{' '}
@@ -1220,18 +1472,11 @@ export function SettingsCfPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => navigate('/routes')}
-              >
-                <Route className="h-3.5 w-3.5" />
-                <span>查看系统托管路由</span>
-              </Button>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-border">
               <Button
                 disabled={updatePanelAccessMutation.isPending}
                 onClick={() => void handleSavePanelAccess()}
+                className="w-full sm:w-auto"
               >
                 <Check className="h-3.5 w-3.5" />
                 <span>
@@ -1241,189 +1486,216 @@ export function SettingsCfPage() {
             </div>
           </Card>
 
-          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-semibold">密码登录开关（最后登录方式防锁死保护）</h3>
-                <Pill variant={meQuery.data?.admin?.password_enabled !== false ? 'success' : 'warning'}>
-                  {meQuery.data?.admin?.password_enabled !== false ? '密码登录已开启' : '纯 Passkey 模式'}
-                </Pill>
-              </div>
-              <p className="text-muted-foreground mt-0.5">
-                至少绑定 1 台 Passkey 设备后可关闭密码登录切换纯无密模式；服务端强制校验至少保留 1 种登录方式，防止账号锁死
-              </p>
-            </div>
-            <Switch
-              checked={meQuery.data?.admin?.password_enabled !== false}
-              disabled={setPasswordEnabledMutation.isPending}
-              onChange={(next) => {
-                setErrorState(null);
-                setNotice(null);
-                setPasswordEnabledMutation.mutate(next, {
-                  onSuccess: () =>
-                    setNotice(next ? '已重新开启密码登录' : '已关闭密码登录，当前为纯 Passkey 无密模式'),
-                  onError: (err) => setErrorState(err),
-                });
-              }}
-              ariaLabel="切换密码登录开关"
-            />
-          </Card>
-
+          {/* Section 2: Identity Authentication (2 balanced cards) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card className="p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                    <Shield className="h-4 w-4 text-muted-foreground" />
-                    <span>管理员 TOTP 两步验证 (2FA)</span>
-                  </h3>
-                  <p className="text-muted-foreground mt-0.5">
-                    SHA1 / 6 位 / 30s / 单调计数器抗重放 · 关闭需步进二次验证
-                  </p>
+            {/* Left Card: Admin TOTP 2FA (shared with SSH 2FA) */}
+            <Card className="p-4 sm:p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                      <Shield className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <span>管理员 TOTP 两步验证（2FA）</span>
+                    </h3>
+                    <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                      SHA1 / 6 位 / 30s 抗重放 · <strong>同时用于面板登录与 SSH 2FA 敲门</strong>，一次绑定两处通用
+                    </p>
+                  </div>
+                  <Pill variant={meQuery.data?.admin?.totp_enabled ? 'success' : 'muted'} className="shrink-0">
+                    {meQuery.data?.admin?.totp_enabled ? '已启用' : '未启用'}
+                  </Pill>
                 </div>
-                <Pill variant={meQuery.data?.admin?.totp_enabled ? 'success' : 'muted'}>
-                  {meQuery.data?.admin?.totp_enabled ? '已启用' : '未启用'}
-                </Pill>
-              </div>
 
-              {!meQuery.data?.admin?.totp_enabled ? (
-                <div className="space-y-3">
-                  {!adminTotpSetup ? (
-                    <Button
-                      disabled={totpSetupMutation.isPending}
-                      onClick={() => {
-                        setErrorState(null);
-                        setNotice(null);
-                        totpSetupMutation.mutate(undefined, {
-                          onSuccess: (res) => setAdminTotpSetup(res),
-                          onError: (err) => setErrorState(err),
-                        });
-                      }}
-                    >
-                      <Shield className="h-3.5 w-3.5" />
-                      <span>开始绑定 TOTP 2FA</span>
-                    </Button>
-                  ) : (
-                    <div className="p-3.5 rounded-xl bg-muted/45 border border-border space-y-3">
-                      <div className="flex flex-col sm:flex-row items-center sm:items-start gap-3.5">
-                        <QrCodeSvg
-                          value={adminTotpSetup.otpauth_url}
-                          size={148}
-                          label="管理员 TOTP 绑定二维码"
-                        />
-                        <div className="space-y-2 min-w-0 flex-1 w-full">
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Base32 密钥</span>
-                              <Button
-                                variant="ghost"
-                                size="xs"
-                                onClick={() =>
-                                  void handleCopy(adminTotpSetup.secret, 'admin-totp', '管理员 2FA 密钥')
-                                }
-                              >
-                                {copiedKey === 'admin-totp' ? (
-                                  <Check className="h-3 w-3" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                <span>{copiedKey === 'admin-totp' ? '已复制' : '复制密钥'}</span>
-                              </Button>
+                {!meQuery.data?.admin?.totp_enabled ? (
+                  <div className="space-y-3">
+                    {!adminTotpSetup ? (
+                      <Button
+                        disabled={totpSetupMutation.isPending}
+                        onClick={() => {
+                          setErrorState(null);
+                          setNotice(null);
+                          totpSetupMutation.mutate(undefined, {
+                            onSuccess: (res) => setAdminTotpSetup(res),
+                            onError: (err) => setErrorState(err),
+                          });
+                        }}
+                      >
+                        <Shield className="h-3.5 w-3.5" />
+                        <span>开始绑定 TOTP 2FA</span>
+                      </Button>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-muted/40 border border-border space-y-3">
+                        <div className="flex flex-col sm:flex-row items-center sm:items-start gap-3.5">
+                          <QrCodeSvg
+                            value={adminTotpSetup.otpauth_url}
+                            size={148}
+                            label="管理员 TOTP 绑定二维码"
+                          />
+                          <div className="space-y-2 min-w-0 flex-1 w-full">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="text-muted-foreground">Base32 密钥</span>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() =>
+                                    void handleCopy(adminTotpSetup.secret, 'admin-totp', '管理员 2FA 密钥')
+                                  }
+                                >
+                                  {copiedKey === 'admin-totp' ? (
+                                    <Check className="h-3 w-3" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  <span>{copiedKey === 'admin-totp' ? '已复制' : '复制密钥'}</span>
+                                </Button>
+                              </div>
+                              <div className="font-mono font-bold select-all break-all">
+                                {adminTotpSetup.secret}
+                              </div>
                             </div>
-                            <div className="font-mono font-bold select-all break-all">
-                              {adminTotpSetup.secret}
-                            </div>
-                          </div>
-                          <div className="space-y-1">
-                            <div className="text-muted-foreground">
-                              otpauth URI（扫码或导入验证器 App）
-                            </div>
-                            <div className="font-mono text-[11px] break-all select-all text-muted-foreground">
-                              {adminTotpSetup.otpauth_url}
+                            <div className="space-y-1">
+                              <div className="text-muted-foreground">
+                                otpauth URI（扫码或导入验证器 App）
+                              </div>
+                              <div className="font-mono text-[11px] break-all select-all text-muted-foreground">
+                                {adminTotpSetup.otpauth_url}
+                              </div>
                             </div>
                           </div>
                         </div>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <Input
+                            type="text"
+                            maxLength={6}
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            value={adminTotpCode}
+                            onChange={(e) => setAdminTotpCode(e.target.value)}
+                            placeholder="输入 6 位动态码确认启用"
+                            className="flex-1 font-mono"
+                          />
+                          <Button
+                            disabled={totpConfirmMutation.isPending || adminTotpCode.trim().length !== 6}
+                            onClick={() => {
+                              setErrorState(null);
+                              setNotice(null);
+                              totpConfirmMutation.mutate(adminTotpCode.trim(), {
+                                onSuccess: () => {
+                                  setAdminTotpSetup(null);
+                                  setAdminTotpCode('');
+                                  setNotice(
+                                    '管理员 TOTP 2FA 已启用（若已配置 SSH 隔离 KV 将自动同步）✓',
+                                  );
+                                },
+                                onError: (err) => setErrorState(err),
+                              });
+                            }}
+                            className="shrink-0 w-full sm:w-auto"
+                          >
+                            确认启用
+                          </Button>
+                        </div>
                       </div>
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <Input
-                          type="text"
-                          maxLength={6}
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          value={adminTotpCode}
-                          onChange={(e) => setAdminTotpCode(e.target.value)}
-                          placeholder="输入 6 位动态码确认启用"
-                          className="flex-1 font-mono"
-                        />
-                        <Button
-                          disabled={totpConfirmMutation.isPending || adminTotpCode.trim().length !== 6}
-                          onClick={() => {
-                            setErrorState(null);
-                            setNotice(null);
-                            totpConfirmMutation.mutate(adminTotpCode.trim(), {
-                              onSuccess: () => {
-                                setAdminTotpSetup(null);
-                                setAdminTotpCode('');
-                                setNotice('管理员 TOTP 2FA 已启用');
-                              },
-                              onError: (err) => setErrorState(err),
-                            });
-                          }}
-                          className="shrink-0 w-full sm:w-auto"
-                        >
-                          确认启用
-                        </Button>
-                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="rounded-lg bg-emerald-500/[0.06] border border-emerald-500/20 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        {edge.ssh_totp_synced_at
+                          ? `已自动同步至 SSH 2FA 隔离 KV（${formatDateTime(edge.ssh_totp_synced_at)}）`
+                          : 'SSH 2FA 敲门将直接共用此 2FA 密钥'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTab('ssh2fa')}
+                        className="text-primary hover:underline font-medium shrink-0"
+                      >
+                        查看 SSH 2FA →
+                      </button>
                     </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <Input
-                    type="text"
-                    maxLength={6}
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    value={disableTotpCode}
-                    onChange={(e) => setDisableTotpCode(e.target.value)}
-                    placeholder="输入当前 6 位 TOTP 步进验证以关闭"
-                    className="flex-1 font-mono"
-                  />
-                  <Button
-                    variant="destructive"
-                    disabled={totpDisableMutation.isPending || disableTotpCode.trim().length !== 6}
-                    onClick={() => {
-                      setErrorState(null);
-                      setNotice(null);
-                      totpDisableMutation.mutate(disableTotpCode.trim(), {
-                        onSuccess: () => {
-                          setDisableTotpCode('');
-                          setNotice('管理员 TOTP 2FA 已关闭');
-                        },
-                        onError: (err) => setErrorState(err),
-                      });
-                    }}
-                    className="shrink-0 w-full sm:w-auto"
-                  >
-                    关闭 2FA
-                  </Button>
-                </div>
-              )}
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <Input
+                        type="text"
+                        maxLength={6}
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        value={disableTotpCode}
+                        onChange={(e) => setDisableTotpCode(e.target.value)}
+                        placeholder="输入当前 6 位动态码步进验证以关闭 2FA"
+                        className="flex-1 font-mono"
+                      />
+                      <Button
+                        variant="destructive"
+                        disabled={totpDisableMutation.isPending || disableTotpCode.trim().length !== 6}
+                        onClick={() => {
+                          setErrorState(null);
+                          setNotice(null);
+                          totpDisableMutation.mutate(disableTotpCode.trim(), {
+                            onSuccess: () => {
+                              setDisableTotpCode('');
+                              setNotice('管理员 TOTP 2FA 已关闭（已同步撤销隔离 KV 密钥）');
+                            },
+                            onError: (err) => setErrorState(err),
+                          });
+                        }}
+                        className="shrink-0 w-full sm:w-auto"
+                      >
+                        关闭 2FA
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </Card>
 
-            <Card className="p-4 sm:p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+            {/* Right Card: Passkey Devices + Integrated Password Login Toggle */}
+            <Card className="p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
                   <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                    <KeyRound className="h-4 w-4 text-muted-foreground" />
-                    <span>WebAuthn Passkey 设备管理</span>
+                    <KeyRound className="h-4 w-4 text-muted-foreground shrink-0" />
+                    <span>Passkey 设备与密码登录策略</span>
                   </h3>
-                  <p className="text-muted-foreground mt-0.5">
-                    支持多设备无密登录 · 服务端强制最后登录方式防锁死校验
+                  <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                    多设备无密登录；服务端强制校验至少保留 1 种登录方式防锁死
                   </p>
                 </div>
-                <Pill variant="primary">{passkeys.length} 台设备</Pill>
+                <Pill variant="primary" className="shrink-0">{passkeys.length} 台设备</Pill>
               </div>
+
+              {/* Integrated Password Login Switch */}
+              <div className="p-3 rounded-xl bg-muted/35 border border-border flex items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-medium flex items-center gap-1.5">
+                    <span>允许密码登录</span>
+                    <Pill
+                      variant={meQuery.data?.admin?.password_enabled !== false ? 'success' : 'warning'}
+                    >
+                      {meQuery.data?.admin?.password_enabled !== false ? '已开启' : '纯 Passkey 模式'}
+                    </Pill>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    绑定至少 1 台 Passkey 后可关闭密码登录切换纯无密模式
+                  </div>
+                </div>
+                <Switch
+                  checked={meQuery.data?.admin?.password_enabled !== false}
+                  disabled={setPasswordEnabledMutation.isPending}
+                  onChange={(next) => {
+                    setErrorState(null);
+                    setNotice(null);
+                    setPasswordEnabledMutation.mutate(next, {
+                      onSuccess: () =>
+                        setNotice(next ? '已重新开启密码登录' : '已关闭密码登录，当前为纯 Passkey 无密模式'),
+                      onError: (err) => setErrorState(err),
+                    });
+                  }}
+                  ariaLabel="切换密码登录开关"
+                />
+              </div>
+
               <div className="flex flex-col sm:flex-row gap-2">
                 <Input
                   type="text"
@@ -1451,6 +1723,7 @@ export function SettingsCfPage() {
                   <span>{registerPasskeyMutation.isPending ? '注册中...' : '注册 Passkey'}</span>
                 </Button>
               </div>
+
               {passkeys.length === 0 ? (
                 <EmptyState title="尚未绑定 Passkey 设备" />
               ) : (
@@ -1807,54 +2080,6 @@ export function SettingsCfPage() {
         </div>
       </Modal>
 
-      {/* SSH 2FA Secret Result Modal (.modal-sm) */}
-      <Modal
-        open={Boolean(sshTotpModal)}
-        size="sm"
-        title="SSH 敲门 2FA 密钥（请立即扫码绑定）"
-        subtitle="仅写入独立隔离 SSH_SECRET_KV 的 ssh:totp_secret，绝不暴露给浏览器 JS"
-        onClose={() => setSshTotpModal(null)}
-        footer={<Button onClick={() => setSshTotpModal(null)}>完成</Button>}
-      >
-        {sshTotpModal && (
-          <div className="space-y-3">
-            <div className="flex justify-center">
-              <QrCodeSvg
-                value={sshTotpModal.otpauth_url}
-                size={168}
-                label="SSH 2FA 绑定二维码"
-              />
-            </div>
-            <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-1">
-              <div className="text-muted-foreground">Base32 密钥</div>
-              <div className="font-mono font-bold select-all break-all">{sshTotpModal.secret}</div>
-            </div>
-            <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-1">
-              <div className="text-muted-foreground">otpauth URI</div>
-              <div className="font-mono text-[11px] break-all select-all">
-                {sshTotpModal.otpauth_url}
-              </div>
-            </div>
-            {modalCopyErr && (
-              <div className="text-[11px] text-[var(--error)]">{modalCopyErr}</div>
-            )}
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() =>
-                void handleCopy(sshTotpModal.secret, 'ssh-totp', 'SSH 2FA 密钥', true)
-              }
-            >
-              {copiedKey === 'ssh-totp' ? (
-                <Check className="h-3.5 w-3.5" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              <span>{copiedKey === 'ssh-totp' ? '已复制' : '复制密钥'}</span>
-            </Button>
-          </div>
-        )}
-      </Modal>
     </section>
   );
 }

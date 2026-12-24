@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
@@ -358,7 +359,9 @@ func (s *Service) syncInboundConnLimit(ctx context.Context, inb *Inbound, oldNod
 	polID := inboundProtectionPolicyID(inb.ID)
 	newPolMap := map[string]any{
 		"id":         polID,
-		"name":       fmt.Sprintf("入站限流 · %s", inb.Name),
+		"name":       fmt.Sprintf("入站限流 · %s (%s :%d · 单IP≤%d)", inb.Name, strings.ToUpper(inb.Protocol), inb.Port, inb.MaxConnsPerIP),
+		"origin":     "inbound",
+		"inbound_id": inb.ID,
 		"mode":       "enforce",
 		"protocol":   "tcp",
 		"port":       inb.Port,

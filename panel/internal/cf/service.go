@@ -56,6 +56,8 @@ type CredentialInput struct {
 
 // EdgeConfig is the redacted view of cf_edge_config.
 type EdgeConfig struct {
+	ProbeEnabled         bool   `json:"probe_enabled"`
+	SubEnabled           bool   `json:"sub_enabled"`
 	SubMode              string `json:"sub_mode"` // panel | cf_kv
 	SubBaseURL           string `json:"sub_base_url"`
 	SubPath              string `json:"sub_path"`
@@ -69,7 +71,9 @@ type EdgeConfig struct {
 	SSHKVNamespaceID     string `json:"ssh_kv_namespace_id"`
 	SSHKVTokenSet        bool   `json:"ssh_kv_token_set"`
 	SSHKVTokenMasked     string `json:"ssh_kv_token_masked,omitempty"`
+	AdminTOTPEnabled     bool   `json:"admin_totp_enabled"`
 	SSHTOTPConfigured    bool   `json:"ssh_totp_configured"`
+	SSHTOTPSyncedAt      string `json:"ssh_totp_synced_at,omitempty"`
 	SSHPollIntervalSec   int    `json:"ssh_poll_interval_sec"`
 	SSHPollMaxDaily      int    `json:"ssh_poll_max_daily"`
 	SSHPollTodayCount    int    `json:"ssh_poll_today_count"`
@@ -82,6 +86,8 @@ type EdgeConfig struct {
 
 // EdgeConfigInput updates cf_edge_config fields. Empty token fields preserve existing encrypted secrets.
 type EdgeConfigInput struct {
+	ProbeEnabled         *bool   `json:"probe_enabled,omitempty"`
+	SubEnabled           *bool   `json:"sub_enabled,omitempty"`
 	SubMode              *string `json:"sub_mode,omitempty"`
 	SubBaseURL           *string `json:"sub_base_url,omitempty"`
 	SubPath              *string `json:"sub_path,omitempty"`
@@ -117,6 +123,7 @@ type Service struct {
 	txtSettleDelay      time.Duration
 	OnEdgeConfigUpdated func(ctx context.Context)
 	OnGetSSHPollStats   func() (todayCount int, lastAt string)
+	GetAdminTOTPSecret  func(ctx context.Context) (secret string, enabled bool, err error)
 }
 
 // NewService constructs a cf.Service with default HTTP Cloudflare API client and 1.1.1.1 TXT resolver.
@@ -671,26 +678,33 @@ func (s *Service) GetEdgeConfig(ctx context.Context) (*EdgeConfig, error) {
 		return nil, err
 	}
 	var cfg EdgeConfig
+	var probeEnabledInt, subEnabledInt int
 	var pubTokEnc, sshTokEnc, totpEnc string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT sub_mode, sub_base_url, sub_path,
+		SELECT probe_enabled, sub_enabled,
+		       sub_mode, sub_base_url, sub_path,
 		       public_kv_account_id, public_kv_namespace_id, public_kv_token_enc,
 		       probe_push_interval_min, probe_admin_uuid,
 		       ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc, ssh_totp_secret_enc,
+		       ssh_totp_synced_at,
 		       ssh_poll_interval_sec, ssh_poll_max_daily,
 		       updated_at
 		FROM cf_edge_config WHERE id = 1
 	`).Scan(
+		&probeEnabledInt, &subEnabledInt,
 		&cfg.SubMode, &cfg.SubBaseURL, &cfg.SubPath,
 		&cfg.PublicKVAccountID, &cfg.PublicKVNamespaceID, &pubTokEnc,
 		&cfg.ProbePushIntervalMin, &cfg.ProbeAdminUUID,
 		&cfg.SSHKVAccountID, &cfg.SSHKVNamespaceID, &sshTokEnc, &totpEnc,
+		&cfg.SSHTOTPSyncedAt,
 		&cfg.SSHPollIntervalSec, &cfg.SSHPollMaxDaily,
 		&cfg.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load cf_edge_config: %w", err)
 	}
+	cfg.ProbeEnabled = probeEnabledInt != 0
+	cfg.SubEnabled = subEnabledInt != 0
 	if s.OnGetSSHPollStats != nil {
 		cfg.SSHPollTodayCount, cfg.SSHPollLastAt = s.OnGetSSHPollStats()
 	}
@@ -706,7 +720,12 @@ func (s *Service) GetEdgeConfig(ctx context.Context) (*EdgeConfig, error) {
 			cfg.SSHKVTokenMasked = maskToken(string(raw))
 		}
 	}
-	cfg.SSHTOTPConfigured = totpEnc != ""
+	if s.GetAdminTOTPSecret != nil {
+		if _, enabled, gerr := s.GetAdminTOTPSecret(ctx); gerr == nil && enabled {
+			cfg.AdminTOTPEnabled = true
+		}
+	}
+	cfg.SSHTOTPConfigured = cfg.AdminTOTPEnabled || totpEnc != ""
 
 	base := strings.TrimRight(cfg.SubBaseURL, "/")
 	if base != "" {
@@ -723,12 +742,31 @@ func (s *Service) GetEdgeConfig(ctx context.Context) (*EdgeConfig, error) {
 	return &cfg, nil
 }
 
+// IsProbeEnabled reports whether public probe snapshot pushing is enabled (default true).
+func (s *Service) IsProbeEnabled(ctx context.Context) bool {
+	var v int
+	if err := s.db.QueryRowContext(ctx, `SELECT probe_enabled FROM cf_edge_config WHERE id = 1`).Scan(&v); err != nil {
+		return true
+	}
+	return v != 0
+}
+
+// IsSubEnabled reports whether subscription distribution & KV syncing is enabled (default true).
+func (s *Service) IsSubEnabled(ctx context.Context) bool {
+	var v int
+	if err := s.db.QueryRowContext(ctx, `SELECT sub_enabled FROM cf_edge_config WHERE id = 1`).Scan(&v); err != nil {
+		return true
+	}
+	return v != 0
+}
+
 // UpdateEdgeConfig validates and persists partial updates to cf_edge_config.
 func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*EdgeConfig, error) {
 	if err := s.ensureEdgeConfigRow(ctx); err != nil {
 		return nil, err
 	}
 
+	var curProbeEnabled, curSubEnabled int
 	var curSubMode, curSubBaseURL, curSubPath string
 	var curPubAcc, curPubNS, curPubTokEnc string
 	var curInterval int
@@ -737,13 +775,15 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 	var curSSHPollInterval, curSSHPollMaxDaily int
 
 	err := s.db.QueryRowContext(ctx, `
-		SELECT sub_mode, sub_base_url, sub_path,
+		SELECT probe_enabled, sub_enabled,
+		       sub_mode, sub_base_url, sub_path,
 		       public_kv_account_id, public_kv_namespace_id, public_kv_token_enc,
 		       probe_push_interval_min, probe_admin_uuid,
 		       ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc,
 		       ssh_poll_interval_sec, ssh_poll_max_daily
 		FROM cf_edge_config WHERE id = 1
 	`).Scan(
+		&curProbeEnabled, &curSubEnabled,
 		&curSubMode, &curSubBaseURL, &curSubPath,
 		&curPubAcc, &curPubNS, &curPubTokEnc,
 		&curInterval, &curAdminUUID,
@@ -752,6 +792,21 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 	)
 	if err != nil {
 		return nil, err
+	}
+
+	if in.ProbeEnabled != nil {
+		if *in.ProbeEnabled {
+			curProbeEnabled = 1
+		} else {
+			curProbeEnabled = 0
+		}
+	}
+	if in.SubEnabled != nil {
+		if *in.SubEnabled {
+			curSubEnabled = 1
+		} else {
+			curSubEnabled = 0
+		}
 	}
 
 	if in.SubMode != nil {
@@ -811,8 +866,8 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 		}
 	}
 	if in.ProbePushIntervalMin != nil {
-		if *in.ProbePushIntervalMin < 1 || *in.ProbePushIntervalMin > 10 {
-			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "probe_push_interval_min must be between 1 and 10").
+		if *in.ProbePushIntervalMin < 1 || *in.ProbePushIntervalMin > 60 {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "probe_push_interval_min must be between 1 and 60").
 				WithField("probe_push_interval_min")
 		}
 		curInterval = *in.ProbePushIntervalMin
@@ -881,14 +936,16 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 	nowStr := db.FormatUTC(s.now())
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE cf_edge_config
-		SET sub_mode = ?, sub_base_url = ?, sub_path = ?,
+		SET probe_enabled = ?, sub_enabled = ?,
+		    sub_mode = ?, sub_base_url = ?, sub_path = ?,
 		    public_kv_account_id = ?, public_kv_namespace_id = ?, public_kv_token_enc = ?,
 		    probe_push_interval_min = ?, probe_admin_uuid = ?,
 		    ssh_kv_account_id = ?, ssh_kv_namespace_id = ?, ssh_kv_token_enc = ?,
 		    ssh_poll_interval_sec = ?, ssh_poll_max_daily = ?,
 		    updated_at = ?
 		WHERE id = 1
-	`, curSubMode, curSubBaseURL, curSubPath,
+	`, curProbeEnabled, curSubEnabled,
+		curSubMode, curSubBaseURL, curSubPath,
 		curPubAcc, curPubNS, curPubTokEnc,
 		curInterval, curAdminUUID,
 		curSSHAcc, curSSHNS, curSSHTokEnc,
@@ -898,12 +955,17 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 		return nil, fmt.Errorf("update cf_edge_config: %w", err)
 	}
 
-	// Best-effort mirror probe:admin_uuid into isolated SSH KV when configured.
+	// Best-effort mirror probe:admin_uuid (and shared admin TOTP secret) into isolated SSH KV when configured.
 	if curSSHAcc != "" && curSSHNS != "" && curSSHTokEnc != "" {
 		if curAdminUUID != "" {
 			_ = s.PutSSHKV(ctx, KVKeyProbeAdminUUID, []byte(curAdminUUID))
 		} else {
 			_ = s.DeleteSSHKV(ctx, KVKeyProbeAdminUUID)
+		}
+		if s.GetAdminTOTPSecret != nil {
+			if _, enabled, gerr := s.GetAdminTOTPSecret(ctx); gerr == nil && enabled {
+				_ = s.PushSSHTOTPToKV(ctx)
+			}
 		}
 	}
 	if s.OnEdgeConfigUpdated != nil {
@@ -967,6 +1029,7 @@ func (s *Service) GenerateSSHTOTP(ctx context.Context, issuer, account string) (
 
 // PushSSHTOTPToKV pushes the decrypted ssh:totp_secret (and probe:admin_uuid if set)
 // exclusively to the isolated ssh_kv_* namespace.
+// When GetAdminTOTPSecret is wired, SSH 2FA shares the exact same TOTP 2FA secret as the administrator account.
 func (s *Service) PushSSHTOTPToKV(ctx context.Context) error {
 	if err := s.ensureEdgeConfigRow(ctx); err != nil {
 		return err
@@ -978,14 +1041,31 @@ func (s *Service) PushSSHTOTPToKV(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if totpEnc == "" {
-		return apierr.BadRequest(apierr.CodeValidationFailed, "SSH 2FA TOTP secret has not been generated yet").
-			WithSuggestion("generate a TOTP secret first via POST /api/v1/cf/edge-config/ssh-totp/generate")
+
+	var secret []byte
+	if s.GetAdminTOTPSecret != nil {
+		adminSec, enabled, gerr := s.GetAdminTOTPSecret(ctx)
+		if gerr != nil {
+			return gerr
+		}
+		if enabled && strings.TrimSpace(adminSec) != "" {
+			secret = []byte(strings.TrimSpace(adminSec))
+		} else {
+			return apierr.BadRequest(apierr.CodeValidationFailed, "请先在「访问与账号安全」中绑定并启用管理员 TOTP 2FA（SSH 2FA 与管理员 2FA 共用同一密钥）").
+				WithSuggestion("enable admin TOTP 2FA in Security settings first")
+		}
+	} else {
+		if totpEnc == "" {
+			return apierr.BadRequest(apierr.CodeValidationFailed, "SSH 2FA TOTP secret has not been generated yet").
+				WithSuggestion("generate a TOTP secret first via POST /api/v1/cf/edge-config/ssh-totp/generate")
+		}
+		dec, derr := s.keys.Decrypt(crypto.PurposeTOTPSecret, totpEnc, edgeSSHTOTPAAD())
+		if derr != nil {
+			return fmt.Errorf("decrypt ssh totp secret: %w", derr)
+		}
+		secret = dec
 	}
-	secret, err := s.keys.Decrypt(crypto.PurposeTOTPSecret, totpEnc, edgeSSHTOTPAAD())
-	if err != nil {
-		return fmt.Errorf("decrypt ssh totp secret: %w", err)
-	}
+
 	if err := s.PutSSHKV(ctx, KVKeySSHTOTPSecret, secret); err != nil {
 		return err
 	}
@@ -994,7 +1074,24 @@ func (s *Service) PushSSHTOTPToKV(ctx context.Context) error {
 			return err
 		}
 	}
+	nowStr := db.FormatUTC(s.now())
+	_, _ = s.db.ExecContext(ctx, `UPDATE cf_edge_config SET ssh_totp_synced_at = ?, updated_at = ? WHERE id = 1`, nowStr, nowStr)
 	return nil
+}
+
+// HandleAdminTOTPChanged keeps the isolated SSH_SECRET_KV in sync whenever the administrator
+// enables or disables TOTP 2FA in Security settings.
+func (s *Service) HandleAdminTOTPChanged(ctx context.Context, enabled bool) {
+	if _, _, _, err := s.loadSSHKVCreds(ctx); err != nil {
+		return
+	}
+	if enabled {
+		_ = s.PushSSHTOTPToKV(ctx)
+		return
+	}
+	_ = s.DeleteSSHKV(ctx, KVKeySSHTOTPSecret)
+	nowStr := db.FormatUTC(s.now())
+	_, _ = s.db.ExecContext(ctx, `UPDATE cf_edge_config SET ssh_totp_synced_at = '', updated_at = ? WHERE id = 1`, nowStr)
 }
 
 func (s *Service) fallbackAccountIDFromCredentials(ctx context.Context) string {

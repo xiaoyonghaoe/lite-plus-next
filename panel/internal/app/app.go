@@ -222,6 +222,8 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	)
 	srv.SetOnAdminActivity(opsSvc.TouchAdminActivity)
 	srv.SetPanelAccessGate(nodemgtSvc.IsPanelRequestAllowed)
+	cfSvc.GetAdminTOTPSecret = authSvc.GetEnabledAdminTOTPSecret
+	srv.SetOnTOTPChanged(cfSvc.HandleAdminTOTPChanged)
 
 	// 4. Composite WSS event.notify handler:
 	// Both ops and nodemgt handle event.notify frames (ops updates DB IP, triggers protection_hit group bans

@@ -48,6 +48,11 @@ func (s *Service) ServeSubscription(w http.ResponseWriter, r *http.Request, rawT
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Vary", "User-Agent")
 
+	if s.cfSvc != nil && !s.cfSvc.IsSubEnabled(r.Context()) {
+		http.NotFound(w, r)
+		return
+	}
+
 	uCtx, err := s.LookupByRawToken(r.Context(), rawToken)
 	if err != nil {
 		apierr.WriteError(w, err)

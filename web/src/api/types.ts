@@ -647,6 +647,8 @@ export interface ProtectionLogSource {
 export interface ProtectionPolicy {
   id: string;
   name?: string;
+  origin?: 'inbound' | 'manual';
+  inbound_id?: string;
   mode: 'observe' | 'enforce';
   protocol: 'tcp' | 'udp';
   port: number;
@@ -753,6 +755,8 @@ export interface CfCredentialItem {
 }
 
 export interface CfEdgeConfig {
+  probe_enabled: boolean;
+  sub_enabled: boolean;
   sub_mode: 'panel' | 'cf_kv';
   sub_base_url: string;
   sub_path: string;
@@ -766,7 +770,9 @@ export interface CfEdgeConfig {
   ssh_kv_namespace_id: string;
   has_ssh_kv_token: boolean;
   ssh_kv_token_masked?: string;
+  admin_totp_enabled?: boolean;
   has_ssh_totp_secret: boolean;
+  ssh_totp_synced_at?: string;
   ssh_poll_interval_sec?: number;
   ssh_poll_max_daily?: number;
   ssh_poll_today_count?: number;

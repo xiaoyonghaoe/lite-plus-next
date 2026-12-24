@@ -89,6 +89,30 @@ func (s *Service) DisableTOTP(ctx context.Context, adminID string) error {
 	return nil
 }
 
+// GetEnabledAdminTOTPSecret returns the decrypted Base32 TOTP secret of the active admin
+// when administrator TOTP 2FA is enabled, allowing SSH 2FA knocking to reuse the exact same secret.
+func (s *Service) GetEnabledAdminTOTPSecret(ctx context.Context) (string, bool, error) {
+	var adminID, secretEnc string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, totp_secret_enc
+		FROM admins
+		WHERE totp_enabled = 1 AND totp_secret_enc != ''
+		ORDER BY created_at ASC
+		LIMIT 1
+	`).Scan(&adminID, &secretEnc)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("query enabled admin totp: %w", err)
+	}
+	plain, err := s.keys.Decrypt(crypto.PurposeTOTPSecret, secretEnc, totpAAD(adminID))
+	if err != nil {
+		return "", false, fmt.Errorf("decrypt admin totp secret: %w", err)
+	}
+	return string(plain), true, nil
+}
+
 func (s *Service) verifyAndConsumeTOTP(ctx context.Context, adminID, rawCode string, activating bool) error {
 	code := strings.TrimSpace(rawCode)
 	if len(code) != 6 {

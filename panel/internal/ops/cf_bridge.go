@@ -1020,16 +1020,20 @@ func (s *Service) fallbackCFAccountID(ctx context.Context) string {
 
 func (s *Service) loadPublicKVCreds(ctx context.Context) (accountID, nsID, apiToken string, intervalMin int, ok bool, err error) {
 	var tokenEnc, sshAcc string
+	var probeEnabled int
 	err = s.db.QueryRowContext(ctx, `
-		SELECT public_kv_account_id, public_kv_namespace_id, public_kv_token_enc, probe_push_interval_min, ssh_kv_account_id
+		SELECT probe_enabled, public_kv_account_id, public_kv_namespace_id, public_kv_token_enc, probe_push_interval_min, ssh_kv_account_id
 		FROM cf_edge_config
 		WHERE id = 1
-	`).Scan(&accountID, &nsID, &tokenEnc, &intervalMin, &sshAcc)
+	`).Scan(&probeEnabled, &accountID, &nsID, &tokenEnc, &intervalMin, &sshAcc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", "", 3, false, nil
 	}
 	if err != nil {
 		return "", "", "", 3, false, err
+	}
+	if probeEnabled == 0 {
+		return "", "", "", intervalMin, false, nil
 	}
 	accountID = strings.TrimSpace(accountID)
 	nsID = strings.TrimSpace(nsID)

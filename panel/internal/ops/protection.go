@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -34,8 +35,10 @@ type ProtectionLogSource struct {
 type ProtectionPolicy struct {
 	ID               string   `json:"id"`
 	Name             string   `json:"name,omitempty"`
-	Mode             string   `json:"mode"`     // observe | enforce
-	Protocol         string   `json:"protocol"` // tcp | udp
+	Origin           string   `json:"origin,omitempty"`     // manual | inbound
+	InboundID        string   `json:"inbound_id,omitempty"` // populated for inbound-managed policies
+	Mode             string   `json:"mode"`                 // observe | enforce
+	Protocol         string   `json:"protocol"`             // tcp | udp
 	Port             int      `json:"port"`
 	SynRate          int      `json:"syn_rate,omitempty"`
 	SynBurst         int      `json:"syn_burst,omitempty"`
@@ -49,6 +52,25 @@ type ProtectionPolicy struct {
 	PathWindowSec    int      `json:"path_window_sec,omitempty"`
 	BanDurationSec   int      `json:"ban_duration_sec,omitempty"` // default 600, <0 = permanent
 	GroupID          string   `json:"group_id,omitempty"`
+}
+
+func isInboundProtectionPolicyID(id string) bool {
+	return strings.HasPrefix(strings.TrimSpace(id), "inb-")
+}
+
+func inboundProtectionPolicyEqual(a, b ProtectionPolicy) bool {
+	return a.ID == b.ID &&
+		a.Mode == b.Mode &&
+		a.Protocol == b.Protocol &&
+		a.Port == b.Port &&
+		a.SynRate == b.SynRate &&
+		a.SynBurst == b.SynBurst &&
+		a.ConnLimit == b.ConnLimit &&
+		a.LogSourceID == b.LogSourceID &&
+		a.RequestThreshold == b.RequestThreshold &&
+		a.RequestWindowSec == b.RequestWindowSec &&
+		a.BanDurationSec == b.BanDurationSec &&
+		a.GroupID == b.GroupID
 }
 
 // ProtectionNodeConfig is the per-node dynamic protection configuration.
@@ -133,6 +155,26 @@ func (s *Service) GetProtectionConfig(ctx context.Context, nodeUUID string) (*Pr
 	}
 	if cfg.LogSources == nil {
 		cfg.LogSources = []ProtectionLogSource{}
+	}
+	for i := range cfg.Policies {
+		p := &cfg.Policies[i]
+		if isInboundProtectionPolicyID(p.ID) {
+			p.Origin = "inbound"
+			inbID := strings.TrimPrefix(p.ID, "inb-")
+			p.InboundID = inbID
+			var inbName, inbProto string
+			var inbPort, inbMaxConns int
+			if qerr := s.db.QueryRowContext(ctx, `SELECT name, protocol, port, max_conns_per_ip FROM inbounds WHERE id = ?`, inbID).
+				Scan(&inbName, &inbProto, &inbPort, &inbMaxConns); qerr == nil && inbName != "" {
+				limit := p.ConnLimit
+				if limit <= 0 {
+					limit = inbMaxConns
+				}
+				p.Name = fmt.Sprintf("入站限流 · %s (%s :%d · 单IP≤%d)", inbName, strings.ToUpper(inbProto), inbPort, limit)
+			}
+		} else if p.Origin == "" {
+			p.Origin = "manual"
+		}
 	}
 	return &cfg, nil
 }
@@ -241,6 +283,47 @@ func (s *Service) UpdateProtectionConfig(ctx context.Context, nodeUUID string, r
 	if err != nil {
 		return nil, err
 	}
+
+	// Enforce read-only protection for inbound-managed (`inb-*`) policies:
+	// users cannot edit, delete, or manually forge inbound-managed protection policies here.
+	existingInbound := make(map[string]ProtectionPolicy)
+	for _, cp := range cur.Policies {
+		if isInboundProtectionPolicyID(cp.ID) {
+			if cp.BanDurationSec == 0 {
+				cp.BanDurationSec = 600
+			}
+			existingInbound[cp.ID] = cp
+		}
+	}
+	seenInbound := make(map[string]bool, len(existingInbound))
+	for i := range req.Policies {
+		pol := &req.Policies[i]
+		if isInboundProtectionPolicyID(pol.ID) {
+			orig, ok := existingInbound[pol.ID]
+			if !ok {
+				return nil, apierr.Forbidden(apierr.CodeValidationFailed,
+					"不能手动创建入站托管前缀 (inb-) 的动态防护策略").WithField("policies")
+			}
+			if !inboundProtectionPolicyEqual(orig, *pol) {
+				return nil, apierr.Forbidden(apierr.CodeValidationFailed,
+					"入站自动创建的动态防护策略不可在此编辑，请前往「入站管理」调整单 IP 并发限制").WithField("policies")
+			}
+			pol.Origin = "inbound"
+			pol.InboundID = orig.InboundID
+			pol.Name = orig.Name
+			seenInbound[pol.ID] = true
+		} else {
+			pol.Origin = "manual"
+			pol.InboundID = ""
+		}
+	}
+	for id := range existingInbound {
+		if !seenInbound[id] {
+			return nil, apierr.Forbidden(apierr.CodeValidationFailed,
+				"入站自动创建的动态防护策略不可在此删除，请在「入站管理」关闭该入站的单 IP 并发限制").WithField("policies")
+		}
+	}
+
 	nowStr := db.FormatUTC(s.now().UTC())
 	out := &ProtectionNodeConfig{
 		NodeUUID:       nodeUUID,

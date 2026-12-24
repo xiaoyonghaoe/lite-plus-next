@@ -277,6 +277,8 @@ interface BackendCfCredential {
 }
 
 interface BackendCfEdgeConfig {
+  probe_enabled?: boolean;
+  sub_enabled?: boolean;
   sub_mode: 'panel' | 'cf_kv';
   sub_base_url: string;
   sub_path: string;
@@ -292,8 +294,10 @@ interface BackendCfEdgeConfig {
   ssh_kv_token_set?: boolean;
   has_ssh_kv_token?: boolean;
   ssh_kv_token_masked?: string;
+  admin_totp_enabled?: boolean;
   ssh_totp_configured?: boolean;
   has_ssh_totp_secret?: boolean;
+  ssh_totp_synced_at?: string;
   ssh_poll_interval_sec?: number;
   ssh_poll_max_daily?: number;
   ssh_poll_today_count?: number;
@@ -347,6 +351,8 @@ function mapCfCredential(c: BackendCfCredential): CfCredentialItem {
 
 function mapCfEdgeConfig(cfg: BackendCfEdgeConfig): CfEdgeConfig {
   return {
+    probe_enabled: cfg.probe_enabled !== false,
+    sub_enabled: cfg.sub_enabled !== false,
     sub_mode: cfg.sub_mode,
     sub_base_url: cfg.sub_base_url,
     sub_path: cfg.sub_path,
@@ -360,7 +366,9 @@ function mapCfEdgeConfig(cfg: BackendCfEdgeConfig): CfEdgeConfig {
     ssh_kv_namespace_id: cfg.ssh_kv_namespace_id,
     has_ssh_kv_token: Boolean(cfg.ssh_kv_token_set ?? cfg.has_ssh_kv_token),
     ssh_kv_token_masked: cfg.ssh_kv_token_masked ?? '',
+    admin_totp_enabled: Boolean(cfg.admin_totp_enabled),
     has_ssh_totp_secret: Boolean(cfg.ssh_totp_configured ?? cfg.has_ssh_totp_secret),
+    ssh_totp_synced_at: cfg.ssh_totp_synced_at ?? '',
     ssh_poll_interval_sec: cfg.ssh_poll_interval_sec ?? 15,
     ssh_poll_max_daily: cfg.ssh_poll_max_daily ?? 0,
     ssh_poll_today_count: cfg.ssh_poll_today_count ?? 0,
@@ -2664,7 +2672,10 @@ export function useTotpConfirmMutation() {
   return useMutation({
     mutationFn: (code: string) =>
       apiRequest<{ ok: boolean }>('/api/v1/auth/totp/confirm', { method: 'POST', body: { code } }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['auth', 'me'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['auth', 'me'] });
+      void qc.invalidateQueries({ queryKey: ['cf', 'edge-config'] });
+    },
   });
 }
 
@@ -2678,7 +2689,10 @@ export function useTotpDisableMutation() {
       });
       return apiRequest<{ ok: boolean }>('/api/v1/auth/totp/disable', { method: 'POST' });
     },
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['auth', 'me'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['auth', 'me'] });
+      void qc.invalidateQueries({ queryKey: ['cf', 'edge-config'] });
+    },
   });
 }
 

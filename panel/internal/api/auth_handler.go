@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
 	"github.com/lite-plus/lite-plus-next/panel/internal/auth"
@@ -181,6 +183,13 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteError(w, err)
 		return
 	}
+	if s.onTOTPChanged != nil {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			s.onTOTPChanged(bgCtx, true)
+		}()
+	}
 	_ = s.auth.MarkStepUpVerified(r.Context(), p.SessionID)
 	_ = s.audit.Record(r.Context(), audit.Entry{
 		ActorType:    audit.ActorAdmin,
@@ -200,6 +209,13 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	if err := s.auth.DisableTOTP(r.Context(), p.AdminID); err != nil {
 		apierr.WriteError(w, err)
 		return
+	}
+	if s.onTOTPChanged != nil {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			s.onTOTPChanged(bgCtx, false)
+		}()
 	}
 	_ = s.audit.Record(r.Context(), audit.Entry{
 		ActorType:    audit.ActorAdmin,

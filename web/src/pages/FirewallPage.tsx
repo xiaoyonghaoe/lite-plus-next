@@ -2,6 +2,7 @@ import {
   Activity,
   ArrowRight,
   Ban,
+  Check,
   FileText,
   Info,
   KeyRound,
@@ -97,6 +98,21 @@ const EMPTY_RULE: ManualRuleDraft = {
   comment: '',
 };
 
+function parserLabel(parser: string): string {
+  switch (parser) {
+    case 'nginx_combined':
+      return 'Nginx 标准日志';
+    case 'nginx_json':
+      return 'Nginx JSON 日志';
+    case 'caddy_json':
+      return 'Caddy JSON 日志';
+    case 'sshd':
+      return 'SSH 登录日志';
+    default:
+      return parser;
+  }
+}
+
 export function FirewallPage() {
   const navigate = useNavigate();
   const serversQuery = useServers();
@@ -127,6 +143,7 @@ export function FirewallPage() {
   // Tab 3 Dynamic Protection state
   const [protSubTab, setProtSubTab] = useState<'policies' | 'bans' | 'access'>('policies');
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
+  const [editingPolicyId, setEditingPolicyId] = useState<string | null>(null);
   const [logSourceModalOpen, setLogSourceModalOpen] = useState(false);
   const [manualBanModalOpen, setManualBanModalOpen] = useState(false);
   const [protWhitelistInput, setProtWhitelistInput] = useState('');
@@ -412,19 +429,72 @@ export function FirewallPage() {
     );
   };
 
-  const handleAddProtectionPolicy = async () => {
+  const isInboundPolicy = (pol: ProtectionPolicy) =>
+    pol.origin === 'inbound' || pol.id.startsWith('inb-');
+
+  const openCreatePolicyModal = () => {
+    setEditingPolicyId(null);
+    setNewPolicyDraft({
+      name: '',
+      mode: 'observe',
+      protocol: 'tcp',
+      port: 443,
+      syn_rate: 40,
+      conn_limit: 60,
+      ban_duration_sec: 600,
+      log_source_id: '',
+      request_threshold: 120,
+      request_window_sec: 60,
+      paths_csv: '',
+      group_id: '',
+    });
+    setPolicyModalOpen(true);
+  };
+
+  const openEditPolicyModal = (pol: ProtectionPolicy) => {
+    if (isInboundPolicy(pol)) return;
+    setEditingPolicyId(pol.id);
+    setNewPolicyDraft({
+      name: pol.name ?? '',
+      mode: pol.mode ?? 'observe',
+      protocol: pol.protocol ?? 'tcp',
+      port: pol.port || 443,
+      syn_rate: pol.syn_rate ?? 0,
+      conn_limit: pol.conn_limit ?? 0,
+      ban_duration_sec: pol.ban_duration_sec ?? 600,
+      log_source_id: pol.log_source_id ?? '',
+      request_threshold: pol.request_threshold ?? 120,
+      request_window_sec: pol.request_window_sec ?? 60,
+      paths_csv: (pol.paths ?? []).join(', '),
+      group_id: pol.group_id ?? '',
+    });
+    setPolicyModalOpen(true);
+  };
+
+  const handleSaveProtectionPolicy = async () => {
     const parsedPaths = newPolicyDraft.paths_csv
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const portNum = Math.max(1, Math.min(65535, Number(newPolicyDraft.port) || 443));
+    const synRate = Math.max(0, Number(newPolicyDraft.syn_rate) || 0);
+    const connLimit = Math.max(0, Number(newPolicyDraft.conn_limit) || 0);
+    const linkedLog = newPolicyDraft.log_source_id
+      ? protectionConfig.log_sources.find((ls) => ls.id === newPolicyDraft.log_source_id)
+      : null;
+    const defaultDetailedName = linkedLog
+      ? `L7 ${parserLabel(linkedLog.parser)} 防护 · ${newPolicyDraft.protocol.toUpperCase()} :${portNum}`
+      : `${newPolicyDraft.protocol.toUpperCase()} :${portNum} ${newPolicyDraft.mode === 'enforce' ? '自动封禁' : '观察限流'}${connLimit > 0 ? ` (单IP≤${connLimit})` : ''}`;
+
     const pol: ProtectionPolicy = {
-      id: generateUuidV4(),
-      name: newPolicyDraft.name.trim() || `${newPolicyDraft.protocol.toUpperCase()}:${newPolicyDraft.port}`,
+      id: editingPolicyId ?? generateUuidV4(),
+      name: newPolicyDraft.name.trim() || defaultDetailedName,
+      origin: 'manual',
       mode: newPolicyDraft.mode,
       protocol: newPolicyDraft.protocol,
-      port: Math.max(1, Math.min(65535, Number(newPolicyDraft.port) || 443)),
-      syn_rate: Math.max(0, Number(newPolicyDraft.syn_rate) || 0),
-      conn_limit: Math.max(0, Number(newPolicyDraft.conn_limit) || 0),
+      port: portNum,
+      syn_rate: synRate,
+      conn_limit: connLimit,
       ban_duration_sec:
         Number.isFinite(Number(newPolicyDraft.ban_duration_sec)) &&
         Number(newPolicyDraft.ban_duration_sec) !== 0
@@ -444,20 +514,27 @@ export function FirewallPage() {
         : {}),
       ...(newPolicyDraft.group_id ? { group_id: newPolicyDraft.group_id } : {}),
     };
+    const nextPolicies = editingPolicyId
+      ? protectionConfig.policies.map((p) => (p.id === editingPolicyId ? pol : p))
+      : [...protectionConfig.policies, pol];
     const ok = await saveProtectionPatch(
-      { policies: [...protectionConfig.policies, pol] },
-      `已新增动态防护策略「${pol.name}」并下发节点`,
+      { policies: nextPolicies },
+      editingPolicyId
+        ? `已更新动态防护策略「${pol.name}」并下发节点`
+        : `已新增动态防护策略「${pol.name}」并下发节点`,
     );
     if (ok) {
+      setEditingPolicyId(null);
       setNewPolicyDraft((prev) => ({ ...prev, name: '', paths_csv: '' }));
       setPolicyModalOpen(false);
     }
   };
 
-  const handleRemoveProtectionPolicy = async (id: string) => {
+  const handleRemoveProtectionPolicy = async (pol: ProtectionPolicy) => {
+    if (isInboundPolicy(pol)) return;
     await saveProtectionPatch(
-      { policies: protectionConfig.policies.filter((p) => p.id !== id) },
-      '已删除动态防护策略并同步节点',
+      { policies: protectionConfig.policies.filter((p) => p.id !== pol.id) },
+      `已删除动态防护策略「${pol.name || pol.id.slice(0, 8)}」并同步节点`,
     );
   };
 
@@ -1457,20 +1534,6 @@ export function FirewallPage() {
           if (v >= 60 && v % 60 === 0) return `${v / 60} 分钟`;
           return `${v} 秒`;
         };
-        const parserLabel = (parser: string) => {
-          switch (parser) {
-            case 'nginx_combined':
-              return 'Nginx 标准日志';
-            case 'nginx_json':
-              return 'Nginx JSON 日志';
-            case 'caddy_json':
-              return 'Caddy JSON 日志';
-            case 'sshd':
-              return 'SSH 登录日志';
-            default:
-              return parser;
-          }
-        };
         const banSourceLabel = (reasonType: string) => {
           switch (reasonType) {
             case 'manual':
@@ -1705,7 +1768,7 @@ export function FirewallPage() {
                             </div>
                           </div>
                         </div>
-                        <Button size="sm" onClick={() => setPolicyModalOpen(true)}>
+                        <Button size="sm" onClick={openCreatePolicyModal}>
                           <Plus className="h-3.5 w-3.5" />
                           <span>新增防护策略</span>
                         </Button>
@@ -1723,7 +1786,7 @@ export function FirewallPage() {
                           <Table>
                             <TableHeader>
                               <TableRow>
-                                <TableHead className="px-4">策略名称</TableHead>
+                                <TableHead className="px-4">策略名称与明细</TableHead>
                                 <TableHead>保护端口</TableHead>
                                 <TableHead>执行模式</TableHead>
                                 <TableHead>L4 限流阈值</TableHead>
@@ -1734,28 +1797,67 @@ export function FirewallPage() {
                             </TableHeader>
                             <TableBody>
                               {protectionConfig.policies.map((pol) => {
+                                const inboundManaged = isInboundPolicy(pol);
                                 const linkedSource = pol.log_source_id
                                   ? protectionConfig.log_sources.find(
                                       (ls) => ls.id === pol.log_source_id,
                                     )
                                   : null;
+                                const detailParts: string[] = [];
+                                if ((pol.syn_rate ?? 0) > 0) {
+                                  detailParts.push(`SYN ≤ ${pol.syn_rate}/s`);
+                                }
+                                if ((pol.conn_limit ?? 0) > 0) {
+                                  detailParts.push(`单IP并发 ≤ ${pol.conn_limit}`);
+                                }
+                                if (linkedSource) {
+                                  detailParts.push(
+                                    `L7 ${parserLabel(linkedSource.parser)}${pol.request_threshold ? ` ${pol.request_threshold}次/${pol.request_window_sec ?? 60}s` : ''}`,
+                                  );
+                                }
+                                if (pol.paths && pol.paths.length > 0) {
+                                  detailParts.push(`路径: ${pol.paths.join(', ')}`);
+                                }
                                 return (
-                                  <TableRow key={pol.id}>
-                                    <TableCell className="px-4 font-semibold text-foreground">
-                                      {pol.name || pol.id.slice(0, 8)}
+                                  <TableRow
+                                    key={pol.id}
+                                    className={inboundManaged ? 'bg-primary/[0.025]' : ''}
+                                  >
+                                    <TableCell className="px-4 max-w-[300px]">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-semibold text-foreground break-words">
+                                          {pol.name ||
+                                            `${pol.protocol.toUpperCase()} :${pol.port} 防护策略`}
+                                        </span>
+                                        {inboundManaged ? (
+                                          <Pill variant="primary" className="gap-1 shrink-0">
+                                            <Link2 className="h-3 w-3" />
+                                            <span>入站托管</span>
+                                          </Pill>
+                                        ) : (
+                                          <Pill variant="muted" className="shrink-0">
+                                            手动策略
+                                          </Pill>
+                                        )}
+                                      </div>
+                                      <div className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                                        {detailParts.length > 0
+                                          ? detailParts.join(' · ')
+                                          : '默认端口观察/防护规则'}
+                                      </div>
                                     </TableCell>
-                                    <TableCell className="font-mono text-foreground">
+                                    <TableCell className="font-mono text-foreground whitespace-nowrap">
                                       {pol.protocol.toUpperCase()} :{pol.port}
                                     </TableCell>
-                                    <TableCell>
+                                    <TableCell className="whitespace-nowrap">
                                       <Pill variant={pol.mode === 'enforce' ? 'error' : 'warning'}>
                                         {pol.mode === 'enforce' ? '自动封禁' : '仅观察'}
                                       </Pill>
                                     </TableCell>
-                                    <TableCell className="font-mono text-[11px] text-muted-foreground">
+                                    <TableCell className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
                                       SYN ≤ {pol.syn_rate ?? 0}/s · 并发 ≤ {pol.conn_limit ?? 0}
                                     </TableCell>
-                                    <TableCell className="text-muted-foreground">
+                                    <TableCell className="text-muted-foreground whitespace-nowrap">
                                       {formatBanDur(pol.ban_duration_sec)}
                                     </TableCell>
                                     <TableCell>
@@ -1778,17 +1880,49 @@ export function FirewallPage() {
                                         )}
                                       </div>
                                     </TableCell>
-                                    <TableCell className="px-4 text-right">
-                                      <Button
-                                        variant="ghost"
-                                        size="xs"
-                                        className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                                        disabled={updateProtectionMutation.isPending}
-                                        onClick={() => void handleRemoveProtectionPolicy(pol.id)}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                        <span>删除</span>
-                                      </Button>
+                                    <TableCell className="px-4 text-right whitespace-nowrap">
+                                      {inboundManaged ? (
+                                        <Button
+                                          variant="outline"
+                                          size="xs"
+                                          onClick={() => navigate('/inbounds')}
+                                          title="由入站单 IP 并发限制自动生成，不可在此编辑或删除"
+                                        >
+                                          <span>去入站编辑</span>
+                                          <ArrowRight className="h-3 w-3" />
+                                        </Button>
+                                      ) : (
+                                        <div className="inline-flex items-center justify-end gap-1">
+                                          <Button
+                                            variant="ghost"
+                                            size="xs"
+                                            disabled={updateProtectionMutation.isPending}
+                                            onClick={() => openEditPolicyModal(pol)}
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" />
+                                            <span>编辑</span>
+                                          </Button>
+                                          <Button
+                                            variant="ghost"
+                                            size="xs"
+                                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                            disabled={updateProtectionMutation.isPending}
+                                            onClick={() => {
+                                              void confirmAction({
+                                                title: '删除动态防护策略',
+                                                description: `确认删除防护策略「${pol.name || pol.id.slice(0, 8)}」？`,
+                                                confirmText: '删除',
+                                              }).then((ok) => {
+                                                if (!ok) return;
+                                                void handleRemoveProtectionPolicy(pol);
+                                              });
+                                            }}
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                            <span>删除</span>
+                                          </Button>
+                                        </div>
+                                      )}
                                     </TableCell>
                                   </TableRow>
                                 );
@@ -2213,24 +2347,43 @@ export function FirewallPage() {
                   </div>
                 )}
 
-                {/* Modal 1: Add Protection Policy */}
+                {/* Modal 1: Add / Edit Protection Policy */}
                 <Modal
                   open={policyModalOpen}
                   size="md"
-                  title="新增动态防护策略"
+                  title={editingPolicyId ? '编辑动态防护策略' : '新增动态防护策略'}
                   subtitle="针对目标端口设置 L4 速率与单 IP 并发上限，并可选关联 L7 日志源或跨节点联防组"
-                  onClose={() => setPolicyModalOpen(false)}
+                  onClose={() => {
+                    setPolicyModalOpen(false);
+                    setEditingPolicyId(null);
+                  }}
                   footer={
                     <>
-                      <Button variant="outline" onClick={() => setPolicyModalOpen(false)}>
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          setPolicyModalOpen(false);
+                          setEditingPolicyId(null);
+                        }}
+                      >
                         取消
                       </Button>
                       <Button
                         disabled={updateProtectionMutation.isPending || proxyEnforceConflict}
-                        onClick={() => void handleAddProtectionPolicy()}
+                        onClick={() => void handleSaveProtectionPolicy()}
                       >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>{updateProtectionMutation.isPending ? '保存中...' : '添加并下发'}</span>
+                        {editingPolicyId ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {updateProtectionMutation.isPending
+                            ? '保存中...'
+                            : editingPolicyId
+                              ? '保存并下发'
+                              : '添加并下发'}
+                        </span>
                       </Button>
                     </>
                   }

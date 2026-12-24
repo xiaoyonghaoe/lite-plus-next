@@ -138,7 +138,7 @@ func (s *Service) MarkDirty(ctx context.Context, userIDs []string, usageOnly boo
 // SyncUserToKV renders and pushes `sub:<token>` to Cloudflare PUBLIC_KV if needed (or forced).
 // Returns (pushed bool, err error).
 func (s *Service) SyncUserToKV(ctx context.Context, userID string, force bool) (bool, error) {
-	if s.cfSvc == nil || !s.cfSvc.PublicKVConfigured(ctx) {
+	if s.cfSvc == nil || !s.cfSvc.PublicKVConfigured(ctx) || !s.cfSvc.IsSubEnabled(ctx) {
 		return false, nil
 	}
 	u, err := s.LoadUserSubContext(ctx, userID, "", "")
@@ -249,6 +249,9 @@ func (s *Service) SweepPendingKVSync(ctx context.Context) (int, error) {
 
 // SyncAllUsersToKV pushes all active users to Cloudflare PUBLIC_KV immediately.
 func (s *Service) SyncAllUsersToKV(ctx context.Context) (int, error) {
+	if s.cfSvc != nil && !s.cfSvc.IsSubEnabled(ctx) {
+		return 0, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM proxy_users`)
 	if err != nil {
 		return 0, err

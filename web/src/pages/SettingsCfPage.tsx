@@ -876,7 +876,7 @@ export function SettingsCfPage() {
                   onChange={(e) =>
                     setEdgeDraft({ ...edge, public_kv_namespace_id: e.target.value })
                   }
-                  placeholder="lite-plus-public-kv 的 Namespace ID"
+                  placeholder="lite-next-public-kv 的 Namespace ID"
                   className="font-mono"
                 />
               </div>
@@ -1126,7 +1126,7 @@ export function SettingsCfPage() {
                   type="text"
                   value={edge.ssh_kv_namespace_id}
                   onChange={(e) => setEdgeDraft({ ...edge, ssh_kv_namespace_id: e.target.value })}
-                  placeholder="lite-plus-ssh-secret-kv 的 Namespace ID"
+                  placeholder="lite-next-ssh-secret-kv 的 Namespace ID"
                   className="font-mono"
                 />
               </div>

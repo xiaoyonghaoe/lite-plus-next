@@ -128,8 +128,8 @@ curl -fsSL https://raw.githubusercontent.com/xiaoyonghaoe/lite-plus-next/main/sc
 
 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/) → **存储和数据库 → Workers KV** → **创建命名空间**，分别创建并记录各自的 **Namespace ID** 与右侧的 **Account ID**：
 
-- `lite-plus-public-kv`（对应 `PUBLIC_KV`，存放公开探针与订阅缓存）
-- `lite-plus-ssh-secret-kv`（对应 `SSH_SECRET_KV`，存放 SSH 2FA 密钥与敲门队列，可选）
+- `lite-next-public-kv`（对应 `PUBLIC_KV`，存放公开探针与订阅缓存）
+- `lite-next-ssh-secret-kv`（对应 `SSH_SECRET_KV`，存放 SSH 2FA 密钥与敲门队列，可选）
 
 > **安全红线**：`PUBLIC_KV` 与 `SSH_SECRET_KV` 严禁指向同一个命名空间。
 
@@ -150,8 +150,8 @@ curl -fsSL https://raw.githubusercontent.com/xiaoyonghaoe/lite-plus-next/main/sc
 
 | 变量名 | 值 | 必填 |
 |---|---|---|
-| `PUBLIC_KV_ID` | `lite-plus-public-kv` 的 Namespace ID | **必填** |
-| `SSH_SECRET_KV_ID` | `lite-plus-ssh-secret-kv` 的 Namespace ID | 启用 SSH 2FA 时必填 |
+| `PUBLIC_KV_ID` | `lite-next-public-kv` 的 Namespace ID | **必填** |
+| `SSH_SECRET_KV_ID` | `lite-next-ssh-secret-kv` 的 Namespace ID | 启用 SSH 2FA 时必填 |
 | `WORKER_NAME` | 自定义 Worker 项目名称（非 `lite-plus-next` 时填写） | 可选 |
 
 点击 **部署**，完成后可在 Worker **设置 → 域和路由** 绑定自定义域名（例如 `status.example.com`）。

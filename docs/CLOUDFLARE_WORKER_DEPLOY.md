@@ -13,8 +13,8 @@ Lite-Plus Next 的 `cf-worker/` 目录基于 **Cloudflare Workers + Static Asset
 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/) → 左侧 **存储和数据库 → Workers KV**：
 
 1. 点击 **创建命名空间**，分别创建两个独立命名空间并记录各自的 **Namespace ID**（以及页面右侧的 **Account ID**）：
-   - `lite-plus-public-kv`（用于公开探针与订阅缓存 → 对应 `PUBLIC_KV`）
-   - `lite-plus-ssh-secret-kv`（用于 SSH 2FA 密钥与命令队列 → 对应 `SSH_SECRET_KV`，可选）
+   - `lite-next-public-kv`（用于公开探针与订阅缓存 → 对应 `PUBLIC_KV`）
+   - `lite-next-ssh-secret-kv`（用于 SSH 2FA 密钥与命令队列 → 对应 `SSH_SECRET_KV`，可选）
 
 > **安全原则**：严禁将 `PUBLIC_KV` 与 `SSH_SECRET_KV` 指向同一个 KV 命名空间。
 
@@ -41,8 +41,8 @@ Lite-Plus Next 的 `cf-worker/` 目录基于 **Cloudflare Workers + Static Asset
 
 | 变量名 | 值 | 必填 |
 |---|---|---|
-| `PUBLIC_KV_ID` | `lite-plus-public-kv` 的 Namespace ID | **必填** |
-| `SSH_SECRET_KV_ID` | `lite-plus-ssh-secret-kv` 的 Namespace ID | 启用 SSH 2FA 时必填 |
+| `PUBLIC_KV_ID` | `lite-next-public-kv` 的 Namespace ID | **必填** |
+| `SSH_SECRET_KV_ID` | `lite-next-ssh-secret-kv` 的 Namespace ID | 启用 SSH 2FA 时必填 |
 | `WORKER_NAME` | 自定义的 Worker 项目名称（若不是 `lite-plus-next`） | 可选 |
 
 5. 点击 **部署**。部署完成后可在 Worker **设置 → 域和路由** 绑定自定义域名（例如 `status.example.com` 或 `sub.example.com`）。
@@ -60,8 +60,8 @@ Lite-Plus Next 的 `cf-worker/` 目录基于 **Cloudflare Workers + Static Asset
    - **订阅分发模式**：选择 **Cloudflare KV 边缘分发**
    - **订阅公开基础地址**：填入 Worker 域名（如 `https://status.example.com`，末尾不带 `/`）
    - **订阅路径前缀（`sub_path`）**：任意自定义前缀（如 `s` 或随机串）。保存后主控会自动将其写入 `PUBLIC_KV` 的 `probe:meta.sub_path`，Worker 自动识别生效，无需再手动配置 `SUB_PATH` 环境变量。
-   - **Public KV**：填入 Account ID（留空时会自动从 Token 或其他 CF 凭证获取）、`lite-plus-public-kv` Namespace ID 与 API Token。
-   - **SSH 隔离 KV（可选）**：填入 `lite-plus-ssh-secret-kv` Namespace ID 与 API Token，生成 `probe_admin_uuid` 与 TOTP 密钥并点击推送至隔离 KV。
+   - **Public KV**：填入 Account ID（留空时会自动从 Token 或其他 CF 凭证获取）、`lite-next-public-kv` Namespace ID 与 API Token。
+   - **SSH 隔离 KV（可选）**：填入 `lite-next-ssh-secret-kv` Namespace ID 与 API Token，生成 `probe_admin_uuid` 与 TOTP 密钥并点击推送至隔离 KV。
 3. 保存后，面板将自动把 `probe:meta`、`probe:live`、`probe:history` 及所有启用用户的 `sub:<token>` 推送到 `PUBLIC_KV`。
 
 ---

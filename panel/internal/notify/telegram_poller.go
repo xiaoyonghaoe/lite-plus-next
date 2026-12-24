@@ -36,8 +36,17 @@ type tgCallbackQuery struct {
 	} `json:"message"`
 }
 
+type tgMessage struct {
+	MessageID int64  `json:"message_id"`
+	Text      string `json:"text"`
+	Chat      struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
+}
+
 type tgUpdate struct {
 	UpdateID      int64            `json:"update_id"`
+	Message       *tgMessage       `json:"message"`
 	CallbackQuery *tgCallbackQuery `json:"callback_query"`
 }
 
@@ -118,6 +127,9 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 			if st.botTokenEnc != lastTokenEnc {
 				offset = 0
 				lastTokenEnc = st.botTokenEnc
+				if tokenBytes, decErr := s.keys.Decrypt(crypto.PurposeTGToken, st.botTokenEnc, []byte(tgTokenAAD)); decErr == nil {
+					s.registerBotCommands(ctx, st.cfg.APIBaseURL, normalizeTelegramBotToken(string(tokenBytes)))
+				}
 			}
 
 			tokenBytes, err := s.keys.Decrypt(crypto.PurposeTGToken, st.botTokenEnc, []byte(tgTokenAAD))
@@ -152,6 +164,9 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 				if upd.UpdateID >= offset {
 					offset = upd.UpdateID + 1
 				}
+				if upd.Message != nil {
+					s.handleIncomingMessage(ctx, st.cfg.APIBaseURL, botToken, st.cfg.ChatID, st.cfg.MessageThreadID, upd.Message)
+				}
 				if upd.CallbackQuery != nil {
 					s.handleCallbackQuery(ctx, st.cfg.APIBaseURL, botToken, st.cfg.ChatID, upd.CallbackQuery)
 				}
@@ -162,7 +177,7 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 
 func (s *Service) fetchCallbackUpdates(ctx context.Context, client *http.Client, apiBase, botToken string, offset int64, timeoutSec int) ([]tgUpdate, int, error) {
 	endpoint := fmt.Sprintf(
-		"%s/bot%s/getUpdates?offset=%d&timeout=%d&allowed_updates=%%5B%%22callback_query%%22%%5D",
+		"%s/bot%s/getUpdates?offset=%d&timeout=%d&allowed_updates=%%5B%%22callback_query%%22,%%22message%%22%%5D",
 		strings.TrimRight(apiBase, "/"), botToken, offset, timeoutSec,
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -199,6 +214,10 @@ func (s *Service) handleCallbackQuery(ctx context.Context, apiBase, botToken, al
 	// Strictly verify that the button click comes from the configured Chat ID.
 	if cb.Message == nil || strconv.FormatInt(cb.Message.Chat.ID, 10) != strings.TrimSpace(allowedChatID) {
 		_ = s.answerCallbackQuery(ctx, apiBase, botToken, cb.ID, "无权限操作此会话", true)
+		return
+	}
+
+	if s.handleBotMenuCallback(ctx, apiBase, botToken, cb) {
 		return
 	}
 

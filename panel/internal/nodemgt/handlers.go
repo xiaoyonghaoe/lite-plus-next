@@ -113,6 +113,13 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("PUT /api/v1/stats/config", operateScoped(s.handleUpdateStatsConfig(deps.Audit)))
 	mux.Handle("GET /api/v1/stats/nodes", readScoped(s.handleNodeUsageStats))
 	mux.Handle("GET /api/v1/stats/domains", readScoped(s.handleDomainStats))
+
+	// Panel Public Access Lockdown & Admin Proxy-User Routing (Session-Only)
+	sessionOnly := func(h http.HandlerFunc) http.Handler {
+		return deps.Auth.Authenticate(deps.Auth.RequireSessionOnly(deps.Audit)(h))
+	}
+	mux.Handle("GET /api/v1/settings/panel-access", readScoped(s.handleGetPanelAccess))
+	mux.Handle("PUT /api/v1/settings/panel-access", sessionOnly(s.handleUpdatePanelAccess(deps.Audit)))
 }
 
 func readBodyLimited(r *http.Request) ([]byte, error) {

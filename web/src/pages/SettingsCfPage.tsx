@@ -1,19 +1,25 @@
 import {
+  AlertTriangle,
   Check,
   Cloud,
   Copy,
   ExternalLink,
   Eye,
+  Globe,
   KeyRound,
+  Lock,
   Pencil,
   Plus,
   RefreshCw,
+  Route,
   Shield,
   Trash2,
+  Users,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { MultiCombobox, type ComboboxOption } from '@/components/ui/combobox';
 import { confirmAction } from '@/components/ui/confirm-dialog';
 import {
   Card,
@@ -25,6 +31,7 @@ import {
   TableRow,
 } from '@/components/ui/card';
 import { Input, Label, SecretInput } from '@/components/ui/input';
+import { NumberInput } from '@/components/ui/NumberInput';
 import { AppSelect } from '@/components/ui/select';
 import { useMe, useSetPasswordEnabledMutation } from '../api/auth';
 import {
@@ -34,7 +41,9 @@ import {
   useDeletePasskeyMutation,
   useGenerateProbeUuidMutation,
   useGenerateSshTotpMutation,
+  usePanelAccessConfig,
   usePasskeys,
+  usePollSshQueueNowMutation,
   useProxyUsers,
   usePushSshTotpMutation,
   useRegisterPasskeyMutation,
@@ -44,6 +53,7 @@ import {
   useTotpConfirmMutation,
   useTotpDisableMutation,
   useTotpSetupMutation,
+  useUpdatePanelAccessConfigMutation,
   useUpsertCfCredentialMutation,
   useVerifyCfCredentialMutation,
   type TOTPSetupResult,
@@ -71,11 +81,45 @@ const DEFAULT_EDGE: CfEdgeConfig = {
   ssh_kv_namespace_id: '',
   has_ssh_kv_token: false,
   has_ssh_totp_secret: false,
+  ssh_poll_interval_sec: 15,
+  ssh_poll_max_daily: 0,
+  ssh_poll_today_count: 0,
+  ssh_poll_last_at: '',
 };
+
+const VALID_TABS: readonly SettingsTab[] = ['dns', 'kv', 'ssh2fa', 'security'];
+
+const SSH_POLL_INTERVAL_OPTIONS = [
+  { value: '0', label: '停用自动轮询（仅手动拉取）' },
+  { value: '12', label: '每 12 秒（极速响应，~7,200 次/天）' },
+  { value: '15', label: '每 15 秒（默认推荐，~5,760 次/天）' },
+  { value: '30', label: '每 30 秒（省配额，~2,880 次/天）' },
+  { value: '60', label: '每 60 秒（低频，~1,440 次/天）' },
+  { value: '120', label: '每 120 秒（~720 次/天）' },
+  { value: '300', label: '每 300 秒（~288 次/天）' },
+];
 
 export function SettingsCfPage() {
   const navigate = useNavigate();
-  const [tab, setTab] = useState<SettingsTab>('dns');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab') as SettingsTab | null;
+  const [tab, setTabState] = useState<SettingsTab>(
+    initialTabParam && VALID_TABS.includes(initialTabParam) ? initialTabParam : 'dns',
+  );
+
+  useEffect(() => {
+    const param = searchParams.get('tab') as SettingsTab | null;
+    if (param && VALID_TABS.includes(param) && param !== tab) {
+      setTabState(param);
+    }
+  }, [searchParams, tab]);
+
+  const setTab = (next: SettingsTab) => {
+    setTabState(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('tab', next);
+    setSearchParams(nextParams, { replace: true });
+  };
   const [credOpen, setCredOpen] = useState(false);
   const [showManualCredIds, setShowManualCredIds] = useState(false);
   const [credDraft, setCredDraft] = useState<{
@@ -108,12 +152,21 @@ export function SettingsCfPage() {
   const [renamingPasskeyId, setRenamingPasskeyId] = useState<string | null>(null);
   const [renamingPasskeyVal, setRenamingPasskeyVal] = useState('');
 
+  // Panel access control draft
+  const [panelAccessDraft, setPanelAccessDraft] = useState<{
+    block_public_panel: boolean;
+    admin_proxy_only: boolean;
+    admin_proxy_user_ids: string[];
+    panel_host_override: string;
+  } | null>(null);
+
   const [notice, setNotice] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<unknown>(null);
 
   const meQuery = useMe(true);
   const credsQuery = useCfCredentials();
   const edgeQuery = useCfEdgeConfig();
+  const panelAccessQuery = usePanelAccessConfig();
   const passkeysQuery = usePasskeys();
   const proxyUsersQuery = useProxyUsers();
 
@@ -125,6 +178,8 @@ export function SettingsCfPage() {
   const syncSubKvMutation = useSyncSubKvMutation();
   const genSshTotpMutation = useGenerateSshTotpMutation();
   const pushSshTotpMutation = usePushSshTotpMutation();
+  const pollSshNowMutation = usePollSshQueueNowMutation();
+  const updatePanelAccessMutation = useUpdatePanelAccessConfigMutation();
   const registerPasskeyMutation = useRegisterPasskeyMutation();
   const renamePasskeyMutation = useRenamePasskeyMutation();
   const deletePasskeyMutation = useDeletePasskeyMutation();
@@ -135,11 +190,71 @@ export function SettingsCfPage() {
 
   const creds = useMemo(() => credsQuery.data ?? [], [credsQuery.data]);
   const edge = edgeDraft ?? edgeQuery.data ?? DEFAULT_EDGE;
+  const panelAccess = panelAccessQuery.data;
+  const effectivePanelAccess = panelAccessDraft ?? {
+    block_public_panel: panelAccess?.block_public_panel ?? false,
+    admin_proxy_only: panelAccess?.admin_proxy_only ?? false,
+    admin_proxy_user_ids: panelAccess?.admin_proxy_user_ids ?? [],
+    panel_host_override: panelAccess?.panel_host_override ?? '',
+  };
   const passkeys = passkeysQuery.data ?? [];
-  const proxyUsers = useMemo(
-    () => (proxyUsersQuery.data ?? []).filter((u) => Boolean(u.subscription_token)),
-    [proxyUsersQuery.data],
+  const allProxyUsers = useMemo(() => proxyUsersQuery.data ?? [], [proxyUsersQuery.data]);
+  const proxyUserOptions = useMemo<ComboboxOption[]>(
+    () =>
+      allProxyUsers.map((u) => ({
+        value: u.id,
+        label: u.username,
+        description: u.status === 'active' ? '正常' : u.status,
+      })),
+    [allProxyUsers],
   );
+  const proxyUsers = useMemo(
+    () => allProxyUsers.filter((u) => Boolean(u.subscription_token)),
+    [allProxyUsers],
+  );
+
+  const sshPollInterval = edge.ssh_poll_interval_sec ?? 15;
+  const sshPollMaxDaily = edge.ssh_poll_max_daily ?? 0;
+  const estimatedDailySshPolls = useMemo(() => {
+    if (sshPollInterval <= 0) return 0;
+    const raw = Math.floor(86400 / sshPollInterval);
+    return sshPollMaxDaily > 0 ? Math.min(raw, sshPollMaxDaily) : raw;
+  }, [sshPollInterval, sshPollMaxDaily]);
+
+  const handleSavePanelAccess = async () => {
+    setErrorState(null);
+    setNotice(null);
+    if (
+      effectivePanelAccess.admin_proxy_only &&
+      effectivePanelAccess.admin_proxy_user_ids.length === 0
+    ) {
+      setErrorState(new Error('开启「仅允许管理员代理用户访问面板」时，请至少选择 1 位代理用户'));
+      return;
+    }
+    const turningOnPublicBlock =
+      effectivePanelAccess.block_public_panel && !(panelAccess?.block_public_panel ?? false);
+    if (turningOnPublicBlock) {
+      const ok = await confirmAction({
+        title: '确认关闭面板公网直连访问？',
+        description:
+          '关闭后，外部公网 IP 直连面板端口将全部返回 403，仅允许通过代理节点出口、本机回环或已纳管节点访问。请确保你已连接代理，或已配置 Telegram 机器人（可通过 /panel 一键永久恢复公网访问）。',
+        confirmText: '确认关闭公网访问',
+      });
+      if (!ok) return;
+    }
+    try {
+      await updatePanelAccessMutation.mutateAsync({
+        block_public_panel: effectivePanelAccess.block_public_panel,
+        admin_proxy_only: effectivePanelAccess.admin_proxy_only,
+        admin_proxy_user_ids: effectivePanelAccess.admin_proxy_user_ids,
+        panel_host_override: effectivePanelAccess.panel_host_override.trim(),
+      });
+      setPanelAccessDraft(null);
+      setNotice('面板访问安全策略已保存并同步下发至全部代理节点 ✓');
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
 
   const selectedPreviewUser = useMemo(() => {
     if (proxyUsers.length === 0) return null;
@@ -289,7 +404,7 @@ export function SettingsCfPage() {
           { key: 'dns', label: 'CF DNS 凭证池 (Zone:DNS)', badge: String(creds.length) },
           { key: 'kv', label: '公开 KV (订阅 & 探针墙)' },
           { key: 'ssh2fa', label: 'SSH 2FA 隔离 KV' },
-          { key: 'security', label: '账号安全 (2FA & Passkey)' },
+          { key: 'security', label: '访问与账号安全' },
         ]}
         active={tab}
         onChange={setTab}
@@ -836,16 +951,75 @@ export function SettingsCfPage() {
                 className="bg-muted/45 font-mono text-muted-foreground"
               />
             </div>
-            <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-0.5">
-              <div className="text-muted-foreground">主控队列轮询策略（固定优化）</div>
-              <div className="font-medium leading-relaxed">
-                每 12 秒轮询一次 ssh:cmd_queue（~7,200 读/天，远低于 10 万免费额度）
-              </div>
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">主控队列轮询间隔（ssh:cmd_queue）</Label>
+              <AppSelect
+                value={String(sshPollInterval)}
+                onValueChange={(val) =>
+                  setEdgeDraft({ ...edge, ssh_poll_interval_sec: Number(val) })
+                }
+                options={SSH_POLL_INTERVAL_OPTIONS}
+              />
             </div>
-            <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-0.5">
-              <div className="text-muted-foreground">临时放行 TTL 与自动关门</div>
-              <div className="font-medium leading-relaxed">
-                默认 30 分钟（敲门时可按次选 15m / 30m / 2h / 6h，内核 nftables 自动过期）
+            <div className="space-y-1.5">
+              <Label className="text-muted-foreground">
+                每日最大轮询次数上限（CST，0 表示不限）
+              </Label>
+              <NumberInput
+                value={sshPollMaxDaily}
+                min={0}
+                max={100000}
+                onChange={(val) =>
+                  setEdgeDraft({ ...edge, ssh_poll_max_daily: Math.max(0, Math.floor(val || 0)) })
+                }
+                className="flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm font-mono tabular-nums"
+              />
+            </div>
+            <div className="p-3 rounded-lg bg-muted/45 border border-border space-y-1 sm:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-muted-foreground text-xs">
+                    今日轮询统计与配额预估（CF KV 免费额度 100,000 读/天）
+                  </div>
+                  <div className="font-medium text-xs leading-relaxed flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      今日已轮询：
+                      <strong className="font-mono tabular-nums">
+                        {edge.ssh_poll_today_count ?? 0}
+                      </strong>
+                      {sshPollMaxDaily > 0 ? ` / ${sshPollMaxDaily} 次` : ' 次（不限）'}
+                    </span>
+                    <span className="text-muted-foreground">
+                      预计每日消耗：~{estimatedDailySshPolls.toLocaleString()} 次读
+                    </span>
+                    {edge.ssh_poll_last_at && (
+                      <span className="text-muted-foreground">
+                        上次轮询：{formatDateTime(edge.ssh_poll_last_at)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={pollSshNowMutation.isPending}
+                  onClick={() => {
+                    setErrorState(null);
+                    setNotice(null);
+                    pollSshNowMutation.mutate(undefined, {
+                      onSuccess: (res) =>
+                        setNotice(
+                          `已手动拉取一次 SSH 敲门队列（今日累计 ${res.today_count} 次）✓`,
+                        ),
+                      onError: (err) => setErrorState(err),
+                    });
+                  }}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${pollSshNowMutation.isPending ? 'animate-spin' : ''}`}
+                  />
+                  <span>{pollSshNowMutation.isPending ? '拉取中...' : '立即拉取一次'}</span>
+                </Button>
               </div>
             </div>
           </div>
@@ -908,9 +1082,165 @@ export function SettingsCfPage() {
         </Card>
       )}
 
-      {/* TAB 4: Account Security (2FA & Passkey Management) */}
+      {/* TAB 4: Panel Access Control + Account Security (2FA & Passkey Management) */}
       {tab === 'security' && (
         <div className="space-y-4">
+          <Card className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
+                  <span>面板公网访问与代理权限控制</span>
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                  支持一键关闭面板公网直连（仅允许连接入站代理后访问），并可通过系统托管路由限制只有指定的管理员代理用户可访问面板。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <Pill variant={effectivePanelAccess.block_public_panel ? 'warning' : 'success'}>
+                  {effectivePanelAccess.block_public_panel ? '公网直连已关闭' : '公网直连已开放'}
+                </Pill>
+                {effectivePanelAccess.admin_proxy_only && (
+                  <Pill variant="primary">
+                    管理员代理路由 ({effectivePanelAccess.admin_proxy_user_ids.length} 人)
+                  </Pill>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              {/* Switch 1: Close public access to panel port */}
+              <div className="p-3.5 rounded-xl border border-border bg-muted/30 flex flex-col justify-between gap-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="font-medium text-sm flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      <span>开关 1：关闭面板外网直连访问</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      开启后，面板端口拒绝一切公网 IP 直接访问（返回 403），仅放行本机回环、已纳管代理节点的出口 IP 以及 Agent 内部心跳接口（<code className="font-mono">/api/agent/*</code>）。
+                    </p>
+                  </div>
+                  <Switch
+                    checked={effectivePanelAccess.block_public_panel}
+                    onChange={(next) =>
+                      setPanelAccessDraft({
+                        ...effectivePanelAccess,
+                        block_public_panel: next,
+                      })
+                    }
+                    ariaLabel="切换关闭面板外网访问"
+                  />
+                </div>
+                <div className="text-[11px] text-muted-foreground flex items-start gap-1.5 pt-2 border-t border-border/70">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+                  <span>
+                    应急恢复：若不慎断开代理，可在 Telegram 机器人中发送{' '}
+                    <code className="font-mono">/panel</code> 点击「永久开启公网访问」立即解除。
+                  </span>
+                </div>
+              </div>
+
+              {/* Switch 2: Admin proxy users only (via read-only system route) */}
+              <div className="p-3.5 rounded-xl border border-border bg-muted/30 flex flex-col justify-between gap-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="font-medium text-sm flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      <span>开关 2：仅允许指定管理员代理用户访问面板</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      开启后，系统将在全部节点自动生成两条高优先级只读系统路由：选中用户的面板流量走{' '}
+                      <code className="font-mono">direct</code> 放行，其余代理用户的面板流量自动{' '}
+                      <code className="font-mono">block</code> 拦截。
+                    </p>
+                  </div>
+                  <Switch
+                    checked={effectivePanelAccess.admin_proxy_only}
+                    onChange={(next) =>
+                      setPanelAccessDraft({
+                        ...effectivePanelAccess,
+                        admin_proxy_only: next,
+                      })
+                    }
+                    ariaLabel="切换仅管理员代理用户访问面板"
+                  />
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-border/70">
+                  <Label className="text-xs text-muted-foreground">
+                    允许经代理访问面板的管理用户（可多选，覆盖其全部物理/虚拟入站凭据）
+                  </Label>
+                  <MultiCombobox
+                    values={effectivePanelAccess.admin_proxy_user_ids}
+                    onChange={(vals) =>
+                      setPanelAccessDraft({
+                        ...effectivePanelAccess,
+                        admin_proxy_user_ids: vals,
+                      })
+                    }
+                    options={proxyUserOptions}
+                    placeholder="选择允许访问面板的代理用户..."
+                    disabled={!effectivePanelAccess.admin_proxy_only}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-end">
+              <div className="space-y-1.5">
+                <Label className="text-xs text-muted-foreground">
+                  自定义面板访问域名 / IP 覆盖（可选，多个用逗号分隔；留空自动识别当前 TLS 域名与本机公网 IP）
+                </Label>
+                <Input
+                  type="text"
+                  value={effectivePanelAccess.panel_host_override}
+                  onChange={(e) =>
+                    setPanelAccessDraft({
+                      ...effectivePanelAccess,
+                      panel_host_override: e.target.value,
+                    })
+                  }
+                  placeholder="例如：panel.example.com, 1.2.3.4"
+                  className="font-mono"
+                />
+              </div>
+              <div className="p-2.5 rounded-lg bg-muted/45 border border-border text-[11px] space-y-1">
+                <div className="text-muted-foreground">当前系统路由生效目标（自动计算）</div>
+                <div className="font-mono text-foreground break-all">
+                  端口: {panelAccess?.effective_port || '—'} · 域名:{' '}
+                  {panelAccess?.effective_domains?.length
+                    ? panelAccess.effective_domains.join(', ')
+                    : '无'}{' '}
+                  · IP:{' '}
+                  {panelAccess?.effective_ips?.length
+                    ? panelAccess.effective_ips.join(', ')
+                    : '无'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate('/routes')}
+              >
+                <Route className="h-3.5 w-3.5" />
+                <span>查看系统托管路由</span>
+              </Button>
+              <Button
+                disabled={updatePanelAccessMutation.isPending}
+                onClick={() => void handleSavePanelAccess()}
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>
+                  {updatePanelAccessMutation.isPending ? '保存并同步中...' : '保存面板访问策略'}
+                </span>
+              </Button>
+            </div>
+          </Card>
+
           <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">

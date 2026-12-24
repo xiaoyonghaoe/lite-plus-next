@@ -969,6 +969,61 @@ func (s *Service) UpdateSSHNode(ctx context.Context, nodeUUID string, req Update
 	}, nil
 }
 
+// SetNodeSSHPublicFromBot permanently opens (open=true -> ssh_whitelist_enabled=0) or
+// closes/tightens (open=false -> ssh_whitelist_enabled=1) SSH access on nodeUUID from the
+// Telegram Bot menu. Closing from Telegram does not require a pre-existing CIDR whitelist
+// because Telegram itself serves as an out-of-band channel to re-open SSH at any time.
+func (s *Service) SetNodeSSHPublicFromBot(ctx context.Context, nodeUUID string, open bool) (*SSHNodeState, error) {
+	srv, err := s.GetServer(ctx, nodeUUID)
+	if err != nil {
+		return nil, err
+	}
+	newLocked := !open
+	nowStr := db.FormatUTC(s.now().UTC())
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE servers SET ssh_whitelist_enabled = ?, updated_at = ? WHERE uuid = ?
+	`, boolToInt(newLocked), nowStr, nodeUUID); err != nil {
+		return nil, err
+	}
+	if newLocked {
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE ssh_temp_grants SET revoked_at = ? WHERE node_uuid = ? AND revoked_at IS NULL
+		`, nowStr, nodeUUID)
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE firewall_node_policies SET revision = revision + 1, updated_at = ? WHERE node_uuid = ?`, nowStr, nodeUUID)
+	_, _ = s.PushFirewallApply(ctx, nodeUUID)
+	if s.audit != nil {
+		act := "firewall.ssh.bot_open"
+		if newLocked {
+			act = "firewall.ssh.bot_close"
+		}
+		_ = s.audit.RecordMap(ctx, audit.Entry{
+			ActorType:    audit.ActorAdmin,
+			ActorID:      "telegram-bot",
+			ClientName:   "telegram-bot",
+			Action:       act,
+			ResourceType: "server",
+			ResourceID:   nodeUUID,
+			Status:       audit.StatusOK,
+		}, map[string]any{
+			"server_name":           srv.Name,
+			"ssh_port":              srv.SSHPort,
+			"ssh_whitelist_enabled": newLocked,
+		})
+	}
+	cidrs, _ := s.effectiveSSHCIDRs(ctx, nodeUUID)
+	grants, _ := s.ListActiveSSHTempGrants(ctx, nodeUUID)
+	return &SSHNodeState{
+		ServerUUID:          srv.UUID,
+		ServerName:          srv.Name,
+		Online:              srv.Online,
+		SSHPort:             srv.SSHPort,
+		SSHWhitelistEnabled: newLocked,
+		EffectiveCIDRCount:  len(cidrs),
+		ActiveTempGrants:    grants,
+	}, nil
+}
+
 // ApplySSHTempAccess opens or closes temporary SSH access, records ssh_temp_grants, and dispatches firewall.ssh_temp.
 func (s *Service) ApplySSHTempAccess(ctx context.Context, nodeUUID string, req SSHTempAccessRequest, source string) (*SSHTempGrant, error) {
 	if _, err := s.GetServer(ctx, nodeUUID); err != nil {

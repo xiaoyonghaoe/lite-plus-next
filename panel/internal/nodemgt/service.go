@@ -81,6 +81,12 @@ type Service struct {
 
 	certRenewMu sync.Mutex
 
+	panelAccessMu    sync.RWMutex
+	panelListenPort  int
+	panelTLSDomain   string
+	panelTLSPublicIP string
+	panelAccessCache *panelAccessCacheEntry
+
 	// Optional hooks registered by sub.Service for debounced CF KV subscription sync.
 	OnSubscriptionDirty   func(ctx context.Context, userIDs []string, usageOnly bool)
 	OnSubscriptionDeleted func(ctx context.Context, rawToken string)

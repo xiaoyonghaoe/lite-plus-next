@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowDown,
@@ -6,8 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  ExternalLink,
   GripVertical,
   Loader2,
+  Lock,
   Pencil,
   Play,
   Plus,
@@ -139,6 +142,7 @@ function parseRuleTokenList(raw: string): string[] {
 }
 
 export function RoutesPage() {
+  const navigate = useNavigate();
   const routesQuery = useRoutes();
   const serversQuery = useServers();
   const inboundsQuery = useInbounds();
@@ -222,7 +226,10 @@ export function RoutesPage() {
     setDragRouteId(null);
     setDragOverRouteId(null);
     if (!sourceId || !targetId || sourceId === targetId) return;
-    const nextIds = sortedRoutes.map((item) => item.id);
+    const srcRoute = sortedRoutes.find((item) => item.id === sourceId);
+    const dstRoute = sortedRoutes.find((item) => item.id === targetId);
+    if (!srcRoute || !dstRoute || srcRoute.system_managed || dstRoute.system_managed) return;
+    const nextIds = sortedRoutes.filter((item) => !item.system_managed).map((item) => item.id);
     const fromIdx = nextIds.indexOf(sourceId);
     const toIdx = nextIds.indexOf(targetId);
     if (fromIdx < 0 || toIdx < 0) return;
@@ -240,7 +247,7 @@ export function RoutesPage() {
   const handleStepReorderRoute = (idx: number, direction: -1 | 1) => {
     const current = filteredRoutes[idx];
     const target = filteredRoutes[idx + direction];
-    if (!current || !target) return;
+    if (!current || !target || current.system_managed || target.system_managed) return;
     handleDropReorderRoute(current.id, target.id);
   };
 
@@ -768,21 +775,27 @@ export function RoutesPage() {
                 </TableHeader>
                 <TableBody>
                   {filteredRoutes.map((r) => {
+                    const isSystem = Boolean(r.system_managed);
                     const isDragging = dragRouteId === r.id;
-                    const isDragOver = dragOverRouteId === r.id && dragRouteId !== r.id;
+                    const isDragOver = !isSystem && dragOverRouteId === r.id && dragRouteId !== r.id;
                     const nodeNames = r.node_uuids
                       .map((uid) => serverNameMap.get(uid) || uid)
                       .filter(Boolean);
                     return (
                     <TableRow
                       key={r.id}
-                      draggable={!reorderRoutesMutation.isPending}
+                      draggable={!isSystem && !reorderRoutesMutation.isPending}
                       onDragStart={(e) => {
+                        if (isSystem) {
+                          e.preventDefault();
+                          return;
+                        }
                         setDragRouteId(r.id);
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/plain', r.id);
                       }}
                       onDragOver={(e) => {
+                        if (isSystem) return;
                         e.preventDefault();
                         e.dataTransfer.dropEffect = 'move';
                         if (dragOverRouteId !== r.id) setDragOverRouteId(r.id);
@@ -791,6 +804,7 @@ export function RoutesPage() {
                         if (dragOverRouteId === r.id) setDragOverRouteId(null);
                       }}
                       onDrop={(e) => {
+                        if (isSystem) return;
                         e.preventDefault();
                         const srcId = dragRouteId || e.dataTransfer.getData('text/plain');
                         handleDropReorderRoute(srcId, r.id);
@@ -800,25 +814,43 @@ export function RoutesPage() {
                         setDragOverRouteId(null);
                       }}
                       className={`group ${r.enabled ? '' : 'opacity-55'} ${
-                        isDragging ? 'opacity-40' : ''
-                      } ${isDragOver ? 'ring-2 ring-inset ring-ring bg-accent/60' : ''}`}
+                        isSystem ? 'bg-amber-500/[0.04]' : ''
+                      } ${isDragging ? 'opacity-40' : ''} ${
+                        isDragOver ? 'ring-2 ring-inset ring-ring bg-accent/60' : ''
+                      }`}
                     >
                       <TableCell className="py-3 px-3 whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
-                          <span
-                            className="inline-flex items-center justify-center cursor-grab active:cursor-grabbing p-1 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition"
-                            title="按住拖拽调整优先级"
-                          >
-                            <GripVertical className="h-3.5 w-3.5" />
-                          </span>
+                          {isSystem ? (
+                            <span
+                              className="inline-flex items-center justify-center p-1 rounded text-amber-600 dark:text-amber-400"
+                              title="系统托管路由，优先级固定置顶，不可拖拽"
+                            >
+                              <Lock className="h-3.5 w-3.5" />
+                            </span>
+                          ) : (
+                            <span
+                              className="inline-flex items-center justify-center cursor-grab active:cursor-grabbing p-1 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition"
+                              title="按住拖拽调整优先级"
+                            >
+                              <GripVertical className="h-3.5 w-3.5" />
+                            </span>
+                          )}
                           <span className="font-mono tabular-nums text-muted-foreground">
                             #{r.priority}
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className="py-3 px-3 max-w-[180px]">
-                        <div className="font-medium text-foreground truncate" title={r.name}>
-                          {r.name}
+                      <TableCell className="py-3 px-3 max-w-[220px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-medium text-foreground truncate" title={r.name}>
+                            {r.name}
+                          </span>
+                          {isSystem && (
+                            <Pill variant="warning" className="shrink-0">
+                              系统托管
+                            </Pill>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="py-3 px-3">
@@ -856,6 +888,11 @@ export function RoutesPage() {
                       </TableCell>
                       <TableCell className="py-3 px-3">
                         <div className="flex flex-wrap gap-1">
+                          {r.user_names && r.user_names.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-mono">
+                              user: {r.user_names.join(', ')}
+                            </span>
+                          )}
                           {r.domains.length > 0 && (
                             <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono">
                               domain: {r.domains.join(', ')}
@@ -885,7 +922,8 @@ export function RoutesPage() {
                             r.ips.length === 0 &&
                             !r.ports &&
                             !r.network &&
-                            r.protocols.length === 0 && (
+                            r.protocols.length === 0 &&
+                            !(r.user_names && r.user_names.length > 0) && (
                               <span className="text-muted-foreground">
                                 全部流量
                               </span>
@@ -915,49 +953,63 @@ export function RoutesPage() {
                       <TableCell className="py-3 px-3 text-center whitespace-nowrap">
                         <Switch
                           checked={r.enabled}
-                          onChange={(next) =>
+                          disabled={isSystem}
+                          onChange={(next) => {
+                            if (isSystem) return;
                             upsertRouteMutation.mutate(
                               { ...r, enabled: next },
                               { onError: (err) => setErrorState(err) },
-                            )
-                          }
+                            );
+                          }}
                           ariaLabel={`切换路由 ${r.name}`}
                         />
                       </TableCell>
                       <TableCell className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1">
+                        {isSystem ? (
                           <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => openEditModal(r)}
-                            title="编辑路由规则"
-                            aria-label={`编辑路由规则 ${r.name}`}
+                            variant="outline"
+                            size="xs"
+                            onClick={() => navigate('/settings-cf?tab=security')}
+                            title="系统托管路由不可在此编辑，前往「系统设置 → 账号与访问安全」修改"
                           >
-                            <Pencil className="h-3.5 w-3.5" />
+                            <ExternalLink className="h-3 w-3" />
+                            <span>去开关设置</span>
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => {
-                              void confirmAction({
-                                title: '删除路由规则',
-                                description: `确认删除路由规则「${r.name}」？`,
-                                confirmText: '删除',
-                              }).then((ok) => {
-                                if (!ok) return;
-                                deleteRouteMutation.mutate(r.id, {
-                                  onSuccess: () => setNotice(`路由规则「${r.name}」已删除`),
-                                  onError: (err) => setErrorState(err),
+                        ) : (
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => openEditModal(r)}
+                              title="编辑路由规则"
+                              aria-label={`编辑路由规则 ${r.name}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => {
+                                void confirmAction({
+                                  title: '删除路由规则',
+                                  description: `确认删除路由规则「${r.name}」？`,
+                                  confirmText: '删除',
+                                }).then((ok) => {
+                                  if (!ok) return;
+                                  deleteRouteMutation.mutate(r.id, {
+                                    onSuccess: () => setNotice(`路由规则「${r.name}」已删除`),
+                                    onError: (err) => setErrorState(err),
+                                  });
                                 });
-                              });
-                            }}
-                            title="删除路由规则"
-                            aria-label={`删除路由规则 ${r.name}`}
-                            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
+                              }}
+                              title="删除路由规则"
+                              aria-label={`删除路由规则 ${r.name}`}
+                              className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        )}
                       </TableCell>
                     </TableRow>
                     );
@@ -969,10 +1021,12 @@ export function RoutesPage() {
             {/* Mobile Route Card List */}
             <div className="md:hidden space-y-2.5">
               {filteredRoutes.map((r, idx) => {
+                const isSystem = Boolean(r.system_managed);
                 const nodeNames = r.node_uuids
                   .map((uid) => serverNameMap.get(uid) || uid)
                   .filter(Boolean);
                 const hasMatchCond =
+                  (r.user_names?.length ?? 0) > 0 ||
                   r.domains.length > 0 ||
                   r.ips.length > 0 ||
                   Boolean(r.ports) ||
@@ -982,18 +1036,26 @@ export function RoutesPage() {
                 return (
                   <Card
                     key={r.id}
-                    className={`p-3.5 space-y-3 ${r.enabled ? '' : 'opacity-60'}`}
+                    className={`p-3.5 space-y-3 ${r.enabled ? '' : 'opacity-60'} ${
+                      isSystem ? 'border-amber-500/35 bg-amber-500/[0.03]' : ''
+                    }`}
                   >
                     {/* Header */}
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-muted border border-border font-mono text-[11px] tabular-nums text-muted-foreground">
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-muted border border-border font-mono text-[11px] tabular-nums text-muted-foreground inline-flex items-center gap-1">
+                            {isSystem && <Lock className="h-3 w-3 text-amber-600 dark:text-amber-400" />}
                             #{r.priority}
                           </span>
                           <span className="font-semibold text-sm text-foreground truncate">
                             {r.name}
                           </span>
+                          {isSystem && (
+                            <Pill variant="warning" className="shrink-0">
+                              系统托管
+                            </Pill>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Pill
@@ -1015,12 +1077,14 @@ export function RoutesPage() {
                       <div className="shrink-0 pt-0.5">
                         <Switch
                           checked={r.enabled}
-                          onChange={(next) =>
+                          disabled={isSystem}
+                          onChange={(next) => {
+                            if (isSystem) return;
                             upsertRouteMutation.mutate(
                               { ...r, enabled: next },
                               { onError: (err) => setErrorState(err) },
-                            )
-                          }
+                            );
+                          }}
                           ariaLabel={`切换路由 ${r.name}`}
                         />
                       </div>
@@ -1068,6 +1132,11 @@ export function RoutesPage() {
                       <div className="space-y-1">
                         <div className="text-muted-foreground">匹配条件（AND）</div>
                         <div className="flex flex-wrap gap-1">
+                          {r.user_names && r.user_names.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-mono break-all">
+                              user: {r.user_names.join(', ')}
+                            </span>
+                          )}
                           {r.domains.length > 0 && (
                             <span className="px-1.5 py-0.5 rounded-md bg-muted/60 border border-border font-mono break-all">
                               domain: {r.domains.join(', ')}
@@ -1102,61 +1171,87 @@ export function RoutesPage() {
 
                     {/* Footer Action Bar */}
                     <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2">
-                      <div className="inline-flex items-center gap-1">
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-8 w-8"
-                          disabled={idx === 0 || reorderRoutesMutation.isPending}
-                          onClick={() => handleStepReorderRoute(idx, -1)}
-                          aria-label={`提高优先级 ${r.name}`}
-                          title="提高优先级"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-8 w-8"
-                          disabled={idx === filteredRoutes.length - 1 || reorderRoutesMutation.isPending}
-                          onClick={() => handleStepReorderRoute(idx, 1)}
-                          aria-label={`降低优先级 ${r.name}`}
-                          title="降低优先级"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => openEditModal(r)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          编辑
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            void confirmAction({
-                              title: '删除路由规则',
-                              description: `确认删除路由规则「${r.name}」？`,
-                              confirmText: '删除',
-                            }).then((ok) => {
-                              if (!ok) return;
-                              deleteRouteMutation.mutate(r.id, {
-                                onSuccess: () => setNotice(`路由规则「${r.name}」已删除`),
-                                onError: (err) => setErrorState(err),
-                              });
-                            });
-                          }}
-                          className="text-destructive border-destructive/30 hover:text-destructive hover:bg-destructive/10"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          删除
-                        </Button>
-                      </div>
+                      {isSystem ? (
+                        <div className="flex items-center justify-between w-full gap-2">
+                          <span className="text-[11px] text-muted-foreground">
+                            系统托管只读规则，请在安全开关处编辑
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => navigate('/settings-cf?tab=security')}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>去开关设置</span>
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              className="h-8 w-8"
+                              disabled={
+                                idx === 0 ||
+                                Boolean(filteredRoutes[idx - 1]?.system_managed) ||
+                                reorderRoutesMutation.isPending
+                              }
+                              onClick={() => handleStepReorderRoute(idx, -1)}
+                              aria-label={`提高优先级 ${r.name}`}
+                              title="提高优先级"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              className="h-8 w-8"
+                              disabled={
+                                idx === filteredRoutes.length - 1 ||
+                                Boolean(filteredRoutes[idx + 1]?.system_managed) ||
+                                reorderRoutesMutation.isPending
+                              }
+                              onClick={() => handleStepReorderRoute(idx, 1)}
+                              aria-label={`降低优先级 ${r.name}`}
+                              title="降低优先级"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openEditModal(r)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              编辑
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                void confirmAction({
+                                  title: '删除路由规则',
+                                  description: `确认删除路由规则「${r.name}」？`,
+                                  confirmText: '删除',
+                                }).then((ok) => {
+                                  if (!ok) return;
+                                  deleteRouteMutation.mutate(r.id, {
+                                    onSuccess: () => setNotice(`路由规则「${r.name}」已删除`),
+                                    onError: (err) => setErrorState(err),
+                                  });
+                                });
+                              }}
+                              className="text-destructive border-destructive/30 hover:text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              删除
+                            </Button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </Card>
                 );

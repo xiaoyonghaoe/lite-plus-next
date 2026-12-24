@@ -34,6 +34,10 @@ type Route struct {
 	Name              string           `json:"name"`
 	Priority          int              `json:"priority"`
 	Enabled           bool             `json:"enabled"`
+	SystemManaged     bool             `json:"system_managed,omitempty"`
+	SystemKind        string           `json:"system_kind,omitempty"`
+	UserIDs           []string         `json:"user_ids,omitempty"`
+	UserNames         []string         `json:"user_names,omitempty"`
 	NodeUUIDs         []string         `json:"node_uuids"`
 	Sources           []RouteSourceRef `json:"route_sources"`
 	Domains           []string         `json:"domains"`
@@ -371,17 +375,19 @@ func (s *Service) ListRoutes(ctx context.Context, nodeUUID string) ([]Route, err
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT r.id, r.name, r.priority, r.enabled, r.domains_json, r.ips_json, r.ports,
 			       r.network, r.protocols_json, r.sources_json, r.target_outbound_tag,
-			       r.failover_policy, r.backup_outbound_tag, r.created_at, r.updated_at
+			       r.failover_policy, r.backup_outbound_tag, r.system_managed, r.system_kind,
+			       r.user_ids_json, r.created_at, r.updated_at
 			FROM routes r
-			JOIN route_nodes rn ON rn.route_id = r.id
-			WHERE rn.node_uuid = ?
+			WHERE r.system_managed = 1
+			   OR EXISTS (SELECT 1 FROM route_nodes rn WHERE rn.route_id = r.id AND rn.node_uuid = ?)
 			ORDER BY r.priority ASC, r.created_at ASC
 		`, strings.TrimSpace(nodeUUID))
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT id, name, priority, enabled, domains_json, ips_json, ports,
 			       network, protocols_json, sources_json, target_outbound_tag,
-			       failover_policy, backup_outbound_tag, created_at, updated_at
+			       failover_policy, backup_outbound_tag, system_managed, system_kind,
+			       user_ids_json, created_at, updated_at
 			FROM routes
 			ORDER BY priority ASC, created_at ASC
 		`)
@@ -405,6 +411,9 @@ func (s *Service) ListRoutes(ctx context.Context, nodeUUID string) ([]Route, err
 	for i := range out {
 		out[i].NodeUUIDs = s.loadRouteNodes(ctx, out[i].ID)
 		out[i].Sources = s.loadRouteSources(ctx, out[i].ID)
+		if len(out[i].UserIDs) > 0 {
+			out[i].UserNames = s.loadRouteUserNames(ctx, out[i].UserIDs)
+		}
 	}
 	return out, nil
 }
@@ -413,7 +422,8 @@ func (s *Service) GetRoute(ctx context.Context, id string) (*Route, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, name, priority, enabled, domains_json, ips_json, ports,
 		       network, protocols_json, sources_json, target_outbound_tag,
-		       failover_policy, backup_outbound_tag, created_at, updated_at
+		       failover_policy, backup_outbound_tag, system_managed, system_kind,
+		       user_ids_json, created_at, updated_at
 		FROM routes WHERE id = ?
 	`, id)
 	rt, err := scanRouteRow(row)
@@ -425,26 +435,34 @@ func (s *Service) GetRoute(ctx context.Context, id string) (*Route, error) {
 	}
 	rt.NodeUUIDs = s.loadRouteNodes(ctx, rt.ID)
 	rt.Sources = s.loadRouteSources(ctx, rt.ID)
+	if len(rt.UserIDs) > 0 {
+		rt.UserNames = s.loadRouteUserNames(ctx, rt.UserIDs)
+	}
 	return &rt, nil
 }
 
 func scanRouteRow(sc rowScanner) (Route, error) {
 	var rt Route
-	var enabled int
-	var domJSON, ipJSON, protoJSON, srcJSON string
+	var enabled, sysManaged int
+	var domJSON, ipJSON, protoJSON, srcJSON, userIDsJSON string
 	err := sc.Scan(
 		&rt.ID, &rt.Name, &rt.Priority, &enabled, &domJSON, &ipJSON, &rt.Ports,
 		&rt.Network, &protoJSON, &srcJSON, &rt.TargetOutboundTag,
-		&rt.FailoverPolicy, &rt.BackupOutboundTag, &rt.CreatedAt, &rt.UpdatedAt,
+		&rt.FailoverPolicy, &rt.BackupOutboundTag, &sysManaged, &rt.SystemKind,
+		&userIDsJSON, &rt.CreatedAt, &rt.UpdatedAt,
 	)
 	if err != nil {
 		return Route{}, err
 	}
 	rt.Enabled = enabled == 1
+	rt.SystemManaged = sysManaged == 1
 	_ = json.Unmarshal([]byte(domJSON), &rt.Domains)
 	_ = json.Unmarshal([]byte(ipJSON), &rt.IPs)
 	_ = json.Unmarshal([]byte(protoJSON), &rt.Protocols)
 	_ = json.Unmarshal([]byte(srcJSON), &rt.SourceCIDRs)
+	if userIDsJSON != "" {
+		_ = json.Unmarshal([]byte(userIDsJSON), &rt.UserIDs)
+	}
 	if rt.Domains == nil {
 		rt.Domains = []string{}
 	}
@@ -460,6 +478,17 @@ func scanRouteRow(sc rowScanner) (Route, error) {
 	rt.NodeUUIDs = []string{}
 	rt.Sources = []RouteSourceRef{}
 	return rt, nil
+}
+
+func (s *Service) loadRouteUserNames(ctx context.Context, userIDs []string) []string {
+	out := make([]string, 0, len(userIDs))
+	for _, uid := range userIDs {
+		var uname string
+		if err := s.db.QueryRowContext(ctx, `SELECT username FROM proxy_users WHERE id = ?`, uid).Scan(&uname); err == nil && uname != "" {
+			out = append(out, uname)
+		}
+	}
+	return out
 }
 
 func (s *Service) loadRouteNodes(ctx context.Context, routeID string) []string {
@@ -586,6 +615,9 @@ func (s *Service) UpdateRoute(ctx context.Context, id string, in RouteInput) (*R
 	if err != nil {
 		return nil, nil, err
 	}
+	if existing.SystemManaged {
+		return nil, nil, apierr.Forbidden(apierr.CodeValidationFailed, "系统托管路由不可直接编辑，请在「设置与安全 → 面板访问控制」开关处修改")
+	}
 	if in.Name == "" {
 		in.Name = existing.Name
 	}
@@ -686,6 +718,9 @@ func (s *Service) DeleteRoute(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if existing.SystemManaged {
+		return apierr.Forbidden(apierr.CodeValidationFailed, "系统托管路由不可直接删除，请在「设置与安全 → 面板访问控制」开关处关闭")
+	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM routes WHERE id = ?`, id); err != nil {
 		return err
 	}
@@ -726,7 +761,7 @@ func (s *Service) ReorderRoutes(ctx context.Context, orderedIDs []string) error 
 
 	for idx, id := range cleanIDs {
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE routes SET priority = ?, updated_at = ? WHERE id = ?
+			UPDATE routes SET priority = ?, updated_at = ? WHERE id = ? AND system_managed = 0
 		`, idx+1, nowStr, id); err != nil {
 			return fmt.Errorf("reorder route %s: %w", id, err)
 		}

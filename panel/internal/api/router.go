@@ -32,6 +32,7 @@ type Server struct {
 	hub             *ws.Hub
 	mux             *http.ServeMux
 	dynamicHandlers []func(w http.ResponseWriter, r *http.Request) bool
+	panelAccessGate func(r *http.Request) bool
 }
 
 // NewServer constructs the HTTP router with all Milestone 1 endpoints and optional Phase 2 registrars.
@@ -131,7 +132,12 @@ func (s *Server) SetOnAdminActivity(fn func()) {
 	}
 }
 
-// Handler returns the root http.Handler wrapped with CORS headers and dynamic non-API dispatchers.
+// SetPanelAccessGate registers an optional outer middleware gate enforcing panel public access lockdown.
+func (s *Server) SetPanelAccessGate(fn func(r *http.Request) bool) {
+	s.panelAccessGate = fn
+}
+
+// Handler returns the root http.Handler wrapped with access gate, CORS headers, and dynamic non-API dispatchers.
 func (s *Server) Handler() http.Handler {
 	var h http.Handler = s.mux
 	if len(s.dynamicHandlers) > 0 {
@@ -148,7 +154,14 @@ func (s *Server) Handler() http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
-	return s.corsMiddleware(h)
+	h = s.corsMiddleware(h)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.panelAccessGate != nil && !s.panelAccessGate(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {

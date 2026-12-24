@@ -153,10 +153,18 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	if cfg.DataDir != "" {
 		nodemgtSvc.SetDataDir(cfg.DataDir)
 	}
+	nodemgtSvc.SetPanelRuntimeEndpoint(cfg.ListenAddr, cfg.TLSDomain, cfg.TLSPublicIP)
 	opsSvc.SetGeoIPLookup(nodemgtSvc.LookupCountryISO)
 	if opts.ACMEIssuer != nil {
 		nodemgtSvc.SetACMEIssuer(opts.ACMEIssuer)
 	}
+
+	cfSvc.OnGetSSHPollStats = opsSvc.GetSSHPollStats
+	notifySvc.SetBotActionHandler(&botActionAdapter{
+		nodemgt: nodemgtSvc,
+		ops:     opsSvc,
+		audit:   auditSvc,
+	})
 
 	subSvc := sub.NewService(store.DB, keyRing, cfSvc)
 	if opts.SubFetcher != nil {
@@ -213,6 +221,7 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 		aiSvc.RegisterRoutes,
 	)
 	srv.SetOnAdminActivity(opsSvc.TouchAdminActivity)
+	srv.SetPanelAccessGate(nodemgtSvc.IsPanelRequestAllowed)
 
 	// 4. Composite WSS event.notify handler:
 	// Both ops and nodemgt handle event.notify frames (ops updates DB IP, triggers protection_hit group bans
@@ -347,4 +356,82 @@ func (a *cfKVAdapter) Put(ctx context.Context, accountID, namespaceID, apiToken,
 
 func (a *cfKVAdapter) Delete(ctx context.Context, accountID, namespaceID, apiToken, key string) error {
 	return a.api.DeleteKV(ctx, accountID, namespaceID, apiToken, key)
+}
+
+// botActionAdapter bridges Telegram Bot menu commands to nodemgt (panel access) and ops (node SSH).
+type botActionAdapter struct {
+	nodemgt *nodemgt.Service
+	ops     *ops.Service
+	audit   *audit.Service
+}
+
+func (a *botActionAdapter) GetPanelAccessState(ctx context.Context) (*notify.BotPanelAccessState, error) {
+	cfg, err := a.nodemgt.GetPanelAccessConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &notify.BotPanelAccessState{
+		BlockPublicPanel: cfg.BlockPublicPanel,
+		AdminProxyOnly:   cfg.AdminProxyOnly,
+		ListenPort:       cfg.EffectivePort,
+	}, nil
+}
+
+func (a *botActionAdapter) SetPanelPublicAccess(ctx context.Context, open bool) (*notify.BotPanelAccessState, error) {
+	cfg, err := a.nodemgt.SetPublicPanelAccess(ctx, open)
+	if err != nil {
+		return nil, err
+	}
+	if a.audit != nil {
+		act := "settings.panel_access.bot_close_public"
+		if open {
+			act = "settings.panel_access.bot_open_public"
+		}
+		_ = a.audit.RecordMap(ctx, audit.Entry{
+			ActorType:    audit.ActorAdmin,
+			ActorID:      "telegram-bot",
+			ClientName:   "telegram-bot",
+			Action:       act,
+			ResourceType: "panel_access_config",
+			ResourceID:   "1",
+			Status:       audit.StatusOK,
+		}, map[string]any{"block_public_panel": cfg.BlockPublicPanel})
+	}
+	return &notify.BotPanelAccessState{
+		BlockPublicPanel: cfg.BlockPublicPanel,
+		AdminProxyOnly:   cfg.AdminProxyOnly,
+		ListenPort:       cfg.EffectivePort,
+	}, nil
+}
+
+func (a *botActionAdapter) ListNodesSSH(ctx context.Context) ([]notify.BotNodeSSHState, error) {
+	nodes, err := a.ops.ListSSHNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]notify.BotNodeSSHState, 0, len(nodes))
+	for _, n := range nodes {
+		out = append(out, notify.BotNodeSSHState{
+			UUID:      n.ServerUUID,
+			Name:      n.ServerName,
+			Online:    n.Online,
+			SSHPort:   n.SSHPort,
+			SSHLocked: n.SSHWhitelistEnabled,
+		})
+	}
+	return out, nil
+}
+
+func (a *botActionAdapter) SetNodeSSHOpen(ctx context.Context, nodeUUID string, open bool) (*notify.BotNodeSSHState, error) {
+	st, err := a.ops.SetNodeSSHPublicFromBot(ctx, nodeUUID, open)
+	if err != nil {
+		return nil, err
+	}
+	return &notify.BotNodeSSHState{
+		UUID:      st.ServerUUID,
+		Name:      st.ServerName,
+		Online:    st.Online,
+		SSHPort:   st.SSHPort,
+		SSHLocked: st.SSHWhitelistEnabled,
+	}, nil
 }

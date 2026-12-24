@@ -20,6 +20,7 @@ import (
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
+	"github.com/lite-plus/lite-plus-next/shared/apierr"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
 )
 
@@ -775,6 +776,13 @@ func (s *Service) PollSSHCommandQueueOnce(ctx context.Context) (processed int, e
 
 	now := s.now().UTC()
 	nowStr := db.FormatUTC(now)
+	pollIntervalSec, _ := s.loadSSHPollPolicy(ctx)
+	effectiveMaxWindow := sshCmdMaxWindow
+	if pollIntervalSec > 60 {
+		if w := time.Duration(pollIntervalSec*2) * time.Second; w > effectiveMaxWindow {
+			effectiveMaxWindow = w
+		}
+	}
 
 	// Prune old dedup entries (> 10m).
 	s.mu.Lock()
@@ -801,9 +809,9 @@ func (s *Service) PollSSHCommandQueueOnce(ctx context.Context) (processed int, e
 			continue
 		}
 
-		// Validate 2-minute expires_at window (reject stale or excessively future-dated commands).
+		// Validate command expires_at window (reject stale or excessively future-dated commands).
 		expTime, parseErr := db.ParseUTC(cmd.ExpiresAt)
-		if parseErr != nil || !expTime.After(now) || expTime.Sub(now) > sshCmdMaxWindow+30*time.Second {
+		if parseErr != nil || !expTime.After(now) || expTime.Sub(now) > effectiveMaxWindow+30*time.Second {
 			s.writeCFEdgeAudit(ctx, cmd, audit.StatusDenied, "command expired or invalid expires_at")
 			s.putSSHStatus(ctx, acct, ns, token, SSHNodeEdgeStatus{
 				NodeUUID:  cmd.NodeUUID,
@@ -865,20 +873,113 @@ func (s *Service) PollSSHCommandQueueOnce(ctx context.Context) (processed int, e
 	return processed, nil
 }
 
-// StartSSHQueuePoller runs the 12-second SSH 2FA command queue poller until ctx is cancelled.
+// GetSSHPollStats returns today's (CST) SSH 2FA KV poll count and last poll timestamp.
+func (s *Service) GetSSHPollStats() (int, string) {
+	now := s.now().UTC()
+	today := now.In(BeijingTZ).Format("2006-01-02")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cnt := 0
+	if s.sshPollDay == today {
+		cnt = s.sshPollCount
+	}
+	last := ""
+	if !s.sshPollLastAt.IsZero() {
+		last = db.FormatUTC(s.sshPollLastAt)
+	}
+	return cnt, last
+}
+
+func (s *Service) loadSSHPollPolicy(ctx context.Context) (intervalSec int, maxDaily int) {
+	intervalSec = int(sshQueuePollEvery / time.Second)
+	maxDaily = 0
+	if s.db == nil {
+		return intervalSec, maxDaily
+	}
+	var dbInterval, dbMax int
+	if err := s.db.QueryRowContext(ctx, `SELECT ssh_poll_interval_sec, ssh_poll_max_daily FROM cf_edge_config WHERE id = 1`).Scan(&dbInterval, &dbMax); err == nil {
+		intervalSec = dbInterval
+		maxDaily = dbMax
+	}
+	return intervalSec, maxDaily
+}
+
+// TryScheduledSSHPoll enforces configured ssh_poll_max_daily (CST natural day) and records poll metrics.
+// Returns (processed, skippedByLimit, err).
+func (s *Service) TryScheduledSSHPoll(ctx context.Context) (int, bool, error) {
+	_, maxDaily := s.loadSSHPollPolicy(ctx)
+	now := s.now().UTC()
+	today := now.In(BeijingTZ).Format("2006-01-02")
+
+	s.mu.Lock()
+	if s.sshPollDay != today {
+		s.sshPollDay = today
+		s.sshPollCount = 0
+	}
+	if maxDaily > 0 && s.sshPollCount >= maxDaily {
+		s.mu.Unlock()
+		return 0, true, nil
+	}
+	s.sshPollCount++
+	s.sshPollLastAt = now
+	s.mu.Unlock()
+
+	n, err := s.PollSSHCommandQueueOnce(ctx)
+	return n, false, err
+}
+
+// StartSSHQueuePoller runs the configurable SSH 2FA command queue poller until ctx is cancelled.
+// Reloads ssh_poll_interval_sec and ssh_poll_max_daily dynamically on every cycle (0 = paused).
 func (s *Service) StartSSHQueuePoller(ctx context.Context) {
 	go func() {
-		ticker := time.NewTicker(sshQueuePollEvery)
-		defer ticker.Stop()
 		for {
+			intervalSec, _ := s.loadSSHPollPolicy(ctx)
+			wait := time.Duration(intervalSec) * time.Second
+			if intervalSec <= 0 {
+				wait = 10 * time.Second
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-ticker.C:
-				_, _ = s.PollSSHCommandQueueOnce(ctx)
+			case <-timer.C:
 			}
+			if intervalSec <= 0 {
+				continue
+			}
+			if _, _, _, ok, _ := s.loadSSHKVCreds(ctx); !ok {
+				continue
+			}
+			_, _, _ = s.TryScheduledSSHPoll(ctx)
 		}
 	}()
+}
+
+func (s *Service) handlePollSSHQueueNow(w http.ResponseWriter, r *http.Request) {
+	processed, err := s.PollSSHCommandQueueOnce(r.Context())
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	now := s.now().UTC()
+	today := now.In(BeijingTZ).Format("2006-01-02")
+	s.mu.Lock()
+	if s.sshPollDay != today {
+		s.sshPollDay = today
+		s.sshPollCount = 0
+	}
+	s.sshPollCount++
+	s.sshPollLastAt = now
+	cnt := s.sshPollCount
+	s.mu.Unlock()
+
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":                   true,
+		"processed":            processed,
+		"ssh_poll_today_count": cnt,
+		"ssh_poll_last_at":     db.FormatUTC(now),
+	})
 }
 
 func (s *Service) writeCFEdgeAudit(ctx context.Context, cmd SSHQueueCommand, status, detail string) {

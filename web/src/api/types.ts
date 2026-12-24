@@ -265,6 +265,10 @@ export interface RouteItem {
   name: string;
   priority: number;
   enabled: boolean;
+  system_managed?: boolean;
+  system_kind?: string;
+  user_ids?: string[];
+  user_names?: string[];
   node_uuids: string[];
   sources: RouteSourceRef[];
   domains: string[];
@@ -763,6 +767,27 @@ export interface CfEdgeConfig {
   has_ssh_kv_token: boolean;
   ssh_kv_token_masked?: string;
   has_ssh_totp_secret: boolean;
+  ssh_poll_interval_sec?: number;
+  ssh_poll_max_daily?: number;
+  ssh_poll_today_count?: number;
+  ssh_poll_last_at?: string;
+  updated_at?: string;
+}
+
+export interface PanelAccessUserRef {
+  id: string;
+  username: string;
+}
+
+export interface PanelAccessConfig {
+  block_public_panel: boolean;
+  admin_proxy_only: boolean;
+  admin_proxy_user_ids: string[];
+  admin_proxy_users: PanelAccessUserRef[];
+  panel_host_override?: string;
+  effective_port: number;
+  effective_domains: string[];
+  effective_ips: string[];
   updated_at?: string;
 }
 

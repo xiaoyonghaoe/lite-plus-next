@@ -61,6 +61,9 @@ type Service struct {
 	lastProbeAt        map[string]time.Time
 	lastPruneAt        map[string]time.Time
 	sshDedup           map[string]time.Time
+	sshPollDay         string
+	sshPollCount       int
+	sshPollLastAt      time.Time
 	pendingGroupLeaves map[string]map[string]int64
 	activity           *ActivityTracker
 	lastProbeLive      time.Time
@@ -313,6 +316,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("POST /api/v1/firewall/ssh/nodes/{uuid}/temp", sessionOnly(s.handleSSHTempAccess))
 	mux.Handle("POST /api/v1/firewall/ssh/nodes/{uuid}/knock-test", sessionOnly(s.handleSSHKnockTest))
 	mux.Handle("GET /api/v1/firewall/ssh/nodes/{uuid}/temp", readScoped(s.handleListSSHTempGrants))
+	mux.Handle("POST /api/v1/cf/ssh-2fa/poll-now", sessionOnly(s.handlePollSSHQueueNow))
 
 	// Dynamic Protection
 	mux.Handle("GET /api/v1/protection/nodes/{uuid}", readScoped(s.handleGetProtectionConfig))

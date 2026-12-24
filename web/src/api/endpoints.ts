@@ -30,6 +30,7 @@ import type {
   OnlineIpEntry,
   OutboundItem,
   OutboundProbeNodeResult,
+  PanelAccessConfig,
   PingProbeResult,
   ProbeThemesListResponse,
   ProtectionBan,
@@ -129,6 +130,10 @@ interface BackendRouteItem {
   name: string;
   priority: number;
   enabled: boolean;
+  system_managed?: boolean;
+  system_kind?: string;
+  user_ids?: string[];
+  user_names?: string[];
   node_uuids: string[];
   route_sources?: RouteSourceRef[];
   domains: string[];
@@ -289,6 +294,10 @@ interface BackendCfEdgeConfig {
   ssh_kv_token_masked?: string;
   ssh_totp_configured?: boolean;
   has_ssh_totp_secret?: boolean;
+  ssh_poll_interval_sec?: number;
+  ssh_poll_max_daily?: number;
+  ssh_poll_today_count?: number;
+  ssh_poll_last_at?: string;
   updated_at?: string;
 }
 
@@ -298,6 +307,10 @@ function mapBackendRoute(r: BackendRouteItem): RouteItem {
     name: r.name,
     priority: r.priority,
     enabled: r.enabled,
+    system_managed: Boolean(r.system_managed),
+    system_kind: r.system_kind ?? '',
+    user_ids: r.user_ids ?? [],
+    user_names: r.user_names ?? [],
     node_uuids: r.node_uuids ?? [],
     sources: r.route_sources ?? [],
     domains: r.domains ?? [],
@@ -348,6 +361,10 @@ function mapCfEdgeConfig(cfg: BackendCfEdgeConfig): CfEdgeConfig {
     has_ssh_kv_token: Boolean(cfg.ssh_kv_token_set ?? cfg.has_ssh_kv_token),
     ssh_kv_token_masked: cfg.ssh_kv_token_masked ?? '',
     has_ssh_totp_secret: Boolean(cfg.ssh_totp_configured ?? cfg.has_ssh_totp_secret),
+    ssh_poll_interval_sec: cfg.ssh_poll_interval_sec ?? 15,
+    ssh_poll_max_daily: cfg.ssh_poll_max_daily ?? 0,
+    ssh_poll_today_count: cfg.ssh_poll_today_count ?? 0,
+    ssh_poll_last_at: cfg.ssh_poll_last_at ?? '',
     updated_at: cfg.updated_at,
   };
 }
@@ -2507,6 +2524,51 @@ export function usePushSshTotpMutation() {
         method: 'POST',
       }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['cf', 'edge-config'] }),
+  });
+}
+
+export function usePollSshQueueNowMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiRequest<{
+        ok: boolean;
+        today_count: number;
+        last_at?: string;
+        max_daily: number;
+        interval_sec: number;
+      }>('/api/v1/cf/ssh-2fa/poll-now', {
+        method: 'POST',
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['cf', 'edge-config'] }),
+  });
+}
+
+export function usePanelAccessConfig() {
+  return useQuery({
+    queryKey: ['settings', 'panel-access'],
+    queryFn: () => apiRequest<PanelAccessConfig>('/api/v1/settings/panel-access'),
+    retry: false,
+  });
+}
+
+export function useUpdatePanelAccessConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      block_public_panel?: boolean;
+      admin_proxy_only?: boolean;
+      admin_proxy_user_ids?: string[];
+      panel_host_override?: string;
+    }) =>
+      apiRequest<PanelAccessConfig>('/api/v1/settings/panel-access', {
+        method: 'PUT',
+        body: payload,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['settings', 'panel-access'] });
+      void qc.invalidateQueries({ queryKey: ['routes'] });
+    },
   });
 }
 

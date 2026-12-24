@@ -70,6 +70,10 @@ type EdgeConfig struct {
 	SSHKVTokenSet        bool   `json:"ssh_kv_token_set"`
 	SSHKVTokenMasked     string `json:"ssh_kv_token_masked,omitempty"`
 	SSHTOTPConfigured    bool   `json:"ssh_totp_configured"`
+	SSHPollIntervalSec   int    `json:"ssh_poll_interval_sec"`
+	SSHPollMaxDaily      int    `json:"ssh_poll_max_daily"`
+	SSHPollTodayCount    int    `json:"ssh_poll_today_count"`
+	SSHPollLastAt        string `json:"ssh_poll_last_at,omitempty"`
 	UpdatedAt            string `json:"updated_at"`
 	PreviewPublicProbe   string `json:"preview_public_probe_url,omitempty"`
 	PreviewAdminProbe    string `json:"preview_admin_probe_url,omitempty"`
@@ -89,6 +93,8 @@ type EdgeConfigInput struct {
 	SSHKVAccountID       *string `json:"ssh_kv_account_id,omitempty"`
 	SSHKVNamespaceID     *string `json:"ssh_kv_namespace_id,omitempty"`
 	SSHKVToken           *string `json:"ssh_kv_token,omitempty"`
+	SSHPollIntervalSec   *int    `json:"ssh_poll_interval_sec,omitempty"`
+	SSHPollMaxDaily      *int    `json:"ssh_poll_max_daily,omitempty"`
 }
 
 // SSHTOTPResult returns a newly generated SSH 2FA TOTP secret and otpauth URI.
@@ -110,6 +116,7 @@ type Service struct {
 	txtPollInterval     time.Duration
 	txtSettleDelay      time.Duration
 	OnEdgeConfigUpdated func(ctx context.Context)
+	OnGetSSHPollStats   func() (todayCount int, lastAt string)
 }
 
 // NewService constructs a cf.Service with default HTTP Cloudflare API client and 1.1.1.1 TXT resolver.
@@ -670,6 +677,7 @@ func (s *Service) GetEdgeConfig(ctx context.Context) (*EdgeConfig, error) {
 		       public_kv_account_id, public_kv_namespace_id, public_kv_token_enc,
 		       probe_push_interval_min, probe_admin_uuid,
 		       ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc, ssh_totp_secret_enc,
+		       ssh_poll_interval_sec, ssh_poll_max_daily,
 		       updated_at
 		FROM cf_edge_config WHERE id = 1
 	`).Scan(
@@ -677,10 +685,14 @@ func (s *Service) GetEdgeConfig(ctx context.Context) (*EdgeConfig, error) {
 		&cfg.PublicKVAccountID, &cfg.PublicKVNamespaceID, &pubTokEnc,
 		&cfg.ProbePushIntervalMin, &cfg.ProbeAdminUUID,
 		&cfg.SSHKVAccountID, &cfg.SSHKVNamespaceID, &sshTokEnc, &totpEnc,
+		&cfg.SSHPollIntervalSec, &cfg.SSHPollMaxDaily,
 		&cfg.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load cf_edge_config: %w", err)
+	}
+	if s.OnGetSSHPollStats != nil {
+		cfg.SSHPollTodayCount, cfg.SSHPollLastAt = s.OnGetSSHPollStats()
 	}
 	cfg.PublicKVTokenSet = pubTokEnc != ""
 	if pubTokEnc != "" {
@@ -722,18 +734,21 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 	var curInterval int
 	var curAdminUUID string
 	var curSSHAcc, curSSHNS, curSSHTokEnc string
+	var curSSHPollInterval, curSSHPollMaxDaily int
 
 	err := s.db.QueryRowContext(ctx, `
 		SELECT sub_mode, sub_base_url, sub_path,
 		       public_kv_account_id, public_kv_namespace_id, public_kv_token_enc,
 		       probe_push_interval_min, probe_admin_uuid,
-		       ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc
+		       ssh_kv_account_id, ssh_kv_namespace_id, ssh_kv_token_enc,
+		       ssh_poll_interval_sec, ssh_poll_max_daily
 		FROM cf_edge_config WHERE id = 1
 	`).Scan(
 		&curSubMode, &curSubBaseURL, &curSubPath,
 		&curPubAcc, &curPubNS, &curPubTokEnc,
 		&curInterval, &curAdminUUID,
 		&curSSHAcc, &curSSHNS, &curSSHTokEnc,
+		&curSSHPollInterval, &curSSHPollMaxDaily,
 	)
 	if err != nil {
 		return nil, err
@@ -847,6 +862,22 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 		}
 	}
 
+	if in.SSHPollIntervalSec != nil {
+		v := *in.SSHPollIntervalSec
+		if v != 0 && (v < 10 || v > 300) {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "ssh_poll_interval_sec must be 0 (disabled) or between 10 and 300 seconds").
+				WithField("ssh_poll_interval_sec")
+		}
+		curSSHPollInterval = v
+	}
+	if in.SSHPollMaxDaily != nil {
+		if *in.SSHPollMaxDaily < 0 || *in.SSHPollMaxDaily > 100000 {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "ssh_poll_max_daily must be between 0 (unlimited) and 100000").
+				WithField("ssh_poll_max_daily")
+		}
+		curSSHPollMaxDaily = *in.SSHPollMaxDaily
+	}
+
 	nowStr := db.FormatUTC(s.now())
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE cf_edge_config
@@ -854,12 +885,14 @@ func (s *Service) UpdateEdgeConfig(ctx context.Context, in EdgeConfigInput) (*Ed
 		    public_kv_account_id = ?, public_kv_namespace_id = ?, public_kv_token_enc = ?,
 		    probe_push_interval_min = ?, probe_admin_uuid = ?,
 		    ssh_kv_account_id = ?, ssh_kv_namespace_id = ?, ssh_kv_token_enc = ?,
+		    ssh_poll_interval_sec = ?, ssh_poll_max_daily = ?,
 		    updated_at = ?
 		WHERE id = 1
 	`, curSubMode, curSubBaseURL, curSubPath,
 		curPubAcc, curPubNS, curPubTokEnc,
 		curInterval, curAdminUUID,
 		curSSHAcc, curSSHNS, curSSHTokEnc,
+		curSSHPollInterval, curSSHPollMaxDaily,
 		nowStr)
 	if err != nil {
 		return nil, fmt.Errorf("update cf_edge_config: %w", err)

@@ -96,6 +96,7 @@ type Service struct {
 	httpClient *http.Client
 	now        func() time.Time
 	sleep      func(time.Duration)
+	botActions BotActionHandler
 }
 
 // Option customizes Service behavior (primarily for deterministic testing).

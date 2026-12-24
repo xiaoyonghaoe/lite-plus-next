@@ -175,6 +175,37 @@ curl -fsSL https://raw.githubusercontent.com/xiaoyonghaoe/lite-plus-next/main/sc
 
 ## 三、Docker / Docker Compose 部署
 
+每次发布 `v*` Tag（或在 GitHub Actions 手动触发 **Build and Push Multi-Arch Docker Images**）会自动构建并推送 `linux/amd64` 与 `linux/arm64` 双架构镜像至 GHCR：
+
+- 主控面板：`ghcr.io/xiaoyonghaoe/lite-plus-next-panel:latest`
+- 节点探针：`ghcr.io/xiaoyonghaoe/lite-plus-next-agent:latest`
+
+### 3.1 直接拉取预构建镜像启动
+
+```bash
+# 拉取并启动主控面板（数据持久化在 ./lite-panel-data，映射宿主机 28888 -> 容器 8080）
+docker run -d \
+  --name lite-panel \
+  --restart unless-stopped \
+  -p 28888:8080 \
+  -v "$(pwd)/lite-panel-data:/data" \
+  ghcr.io/xiaoyonghaoe/lite-plus-next-panel:latest
+
+# 拉取并启动节点探针（请先在面板创建节点获取 LITE_AGENT_ENDPOINT 与 LITE_AGENT_TOKEN）
+docker run -d \
+  --name lite-agent \
+  --restart unless-stopped \
+  --network host \
+  --cap-drop ALL \
+  --cap-add NET_ADMIN --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
+  -e LITE_AGENT_ENDPOINT="wss://<你的面板地址>/api/agent/ws" \
+  -e LITE_AGENT_TOKEN="<节点 Token>" \
+  -v "$(pwd)/lite-agent-data:/opt/lite-plus-agent" \
+  ghcr.io/xiaoyonghaoe/lite-plus-next-agent:latest
+```
+
+### 3.2 本地源码构建与 Docker Compose
+
 仓库内置多阶段构建的 [`Dockerfile`](Dockerfile)、[`Dockerfile.agent`](Dockerfile.agent) 与 [`docker-compose.yml`](docker-compose.yml)：
 
 ```bash

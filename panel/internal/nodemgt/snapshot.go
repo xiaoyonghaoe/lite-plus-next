@@ -46,6 +46,7 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		vid       int64 // 0 for bare physical inbound
 	}
 	authUsersBySource := make(map[sourceKey][]string)
+	authUsersByUserID := make(map[string][]string)
 	inboundTagByID := make(map[string]string)
 	inboundHasVirtuals := make(map[string]bool)
 
@@ -149,6 +150,9 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 			}
 			k := sourceKey{inboundID: inb.ID, vid: vid}
 			authUsersBySource[k] = append(authUsersBySource[k], c.AuthUser)
+			if uid := strings.SplitN(c.AuthUser, "@", 2)[0]; uid != "" {
+				authUsersByUserID[uid] = append(authUsersByUserID[uid], c.AuthUser)
+			}
 		}
 
 		payload.Inbounds = append(payload.Inbounds, wsproto.ProxyInboundSpec{
@@ -272,7 +276,31 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 				continue
 			}
 		}
-		payload.Routes = append(payload.Routes, spec)
+		if len(rt.UserIDs) > 0 {
+			var uidAuthUsers []string
+			for _, uid := range rt.UserIDs {
+				uidAuthUsers = append(uidAuthUsers, authUsersByUserID[uid]...)
+			}
+			spec.AuthUsers = dedupStrings(append(spec.AuthUsers, uidAuthUsers...))
+			// Never widen a user-restricted rule into a global match if none of those users have active credentials on this node.
+			if len(spec.AuthUsers) == 0 {
+				continue
+			}
+		}
+		// System-managed panel access routes carry both Domains and IPs; since sing-box and xray treat
+		// domain + ip inside one rule as logical AND, split them into two same-priority rules (OR semantics)
+		// so both domain access and raw-IP access to the panel port are matched reliably.
+		if rt.SystemManaged && len(spec.Domains) > 0 && len(spec.IPs) > 0 {
+			domSpec := spec
+			domSpec.ID = spec.ID + ":dom"
+			domSpec.IPs = nil
+			ipSpec := spec
+			ipSpec.ID = spec.ID + ":ip"
+			ipSpec.Domains = nil
+			payload.Routes = append(payload.Routes, domSpec, ipSpec)
+		} else {
+			payload.Routes = append(payload.Routes, spec)
+		}
 
 		// Collect referenced geo assets from manifest (both sing-box .srs and xray .dat).
 		for _, d := range rt.Domains {

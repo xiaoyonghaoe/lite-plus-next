@@ -172,6 +172,23 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 	m.interceptor.SetStatsEnabled(payload.StatsOn)
 	m.interceptor.ApplyCredentials(payload.Inbounds)
 
+	// Detect cross-core port handoff (e.g., switching an inbound on :443 from xray -> sing-box
+	// or vice versa). Release ports held by the other core BEFORE reloading the target core so
+	// bind() never fails with "address already in use".
+	newSingPorts, newXrayPorts := collectCorePorts(payload.Inbounds)
+	var oldSingPorts, oldXrayPorts map[int]struct{}
+	if m.lastGood != nil {
+		oldSingPorts, oldXrayPorts = collectCorePorts(m.lastGood.Inbounds)
+	}
+	stopXrayFirst := m.xrayRunner.Running() && (!hasXray || m.lastGood == nil || portsOverlap(oldXrayPorts, newSingPorts))
+	stopSingFirst := m.singRunner.Running() && (!hasSing || m.lastGood == nil || portsOverlap(oldSingPorts, newXrayPorts))
+	if stopXrayFirst {
+		_ = m.xrayRunner.Stop(ctx)
+	}
+	if stopSingFirst {
+		_ = m.singRunner.Stop(ctx)
+	}
+
 	// Apply sing-box core.
 	var applyErr error
 	if hasSing {
@@ -227,26 +244,50 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 	}, nil
 }
 
+func collectCorePorts(inbounds []wsproto.ProxyInboundSpec) (singPorts, xrayPorts map[int]struct{}) {
+	singPorts = make(map[int]struct{})
+	xrayPorts = make(map[int]struct{})
+	for _, inb := range inbounds {
+		if inb.Port <= 0 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(inb.Core), "xray") {
+			xrayPorts[inb.Port] = struct{}{}
+		} else {
+			singPorts[inb.Port] = struct{}{}
+		}
+	}
+	return singPorts, xrayPorts
+}
+
+func portsOverlap(a, b map[int]struct{}) bool {
+	for p := range a {
+		if _, ok := b[p]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) rollbackLocked(ctx context.Context) bool {
 	if m.lastGood == nil {
 		_ = m.singRunner.Stop(ctx)
 		_ = m.xrayRunner.Stop(ctx)
 		return false
 	}
+	// Stop both cores first so cross-core port swaps roll back without bind conflicts.
+	_ = m.singRunner.Stop(ctx)
+	_ = m.xrayRunner.Stop(ctx)
 	ok := true
 	if len(m.lastGoodSing) > 0 {
 		if err := m.singRunner.Reload(ctx, m.lastGoodSing); err != nil {
 			ok = false
 		}
-	} else {
-		_ = m.singRunner.Stop(ctx)
 	}
 	if len(m.lastGoodXray) > 0 {
 		if err := m.xrayRunner.Reload(ctx, m.lastGoodXray); err != nil {
 			ok = false
 		}
-	} else {
-		_ = m.xrayRunner.Stop(ctx)
 	}
 	m.interceptor.SetStatsEnabled(m.lastGood.StatsOn)
 	m.interceptor.ApplyCredentials(m.lastGood.Inbounds)

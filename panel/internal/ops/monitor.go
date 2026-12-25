@@ -709,7 +709,10 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var resp wsproto.NetTracerouteResponse
-	_ = frame.DecodePayload(&resp)
+	if err := frame.DecodePayload(&resp); err != nil {
+		apierr.WriteError(w, apierr.New(http.StatusBadGateway, apierr.CodeInternalError, "invalid traceroute RPC response payload"))
+		return
+	}
 	if resp.Error == "" || len(resp.Hops) > 0 {
 		classifyCtx, ccancel := context.WithTimeout(r.Context(), 8*time.Second)
 		res := ClassifyReturnRouteDetailedContext(classifyCtx, req.ISP, resp.Hops, s.getReturnRouteClassifier())

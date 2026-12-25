@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -647,4 +648,205 @@ func TestHandleRunTracerouteRPCReturnsEnrichedAndNoFalseAlert(t *testing.T) {
 	if err != nil || len(states) != 1 || states[0].State != "observing" || states[0].NotifiedAnomaly {
 		t.Fatalf("expected observing state without anomaly notification, got %+v err=%v", states, err)
 	}
+}
+
+func TestReturnRouteReviewFixes(t *testing.T) {
+	t.Run("normalizeASN strict decimal positive validation", func(t *testing.T) {
+		rejects := []string{"", " ", "NA", "na", "AS0", "0", "-1", "AS-1", "AS12x", "12a", "AS", "AS4294967296"}
+		for _, raw := range rejects {
+			if got := normalizeASN(raw); got != "" {
+				t.Fatalf("expected normalizeASN(%q) == \"\", got %q", raw, got)
+			}
+		}
+		accepts := map[string]string{
+			"4847":      "AS4847",
+			"AS4847":    "AS4847",
+			" as58807 ": "AS58807",
+			"AS004847":  "AS4847",
+		}
+		for raw, want := range accepts {
+			if got := normalizeASN(raw); got != want {
+				t.Fatalf("expected normalizeASN(%q) == %q, got %q", raw, want, got)
+			}
+		}
+	})
+
+	t.Run("ipFlightGroup coalescing leader cancel and panic recovery", func(t *testing.T) {
+		// 1. Concurrent coalescing: only 1 invocation for the same key.
+		fg := newIPFlightGroup()
+		var calls atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+
+		var wg sync.WaitGroup
+		results := make([]string, 3)
+		for i := 0; i < 3; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				results[idx] = fg.do(context.Background(), "198.51.100.1", func() string {
+					if calls.Add(1) == 1 {
+						close(started)
+						<-release
+					}
+					return "AS4809"
+				})
+			}(i)
+		}
+		<-started
+		time.Sleep(20 * time.Millisecond)
+		close(release)
+		wg.Wait()
+		if calls.Load() != 1 {
+			t.Fatalf("expected single coalesced call, got %d", calls.Load())
+		}
+		for i, r := range results {
+			if r != "AS4809" {
+				t.Fatalf("expected result[%d]=AS4809, got %q", i, r)
+			}
+		}
+
+		// 2. Leader ctx cancellation does not disrupt waiting follower.
+		fg2 := newIPFlightGroup()
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		lStarted := make(chan struct{})
+		lFinish := make(chan struct{})
+		var leaderRes, followerRes string
+		var wg2 sync.WaitGroup
+		wg2.Add(2)
+		go func() {
+			defer wg2.Done()
+			leaderRes = fg2.do(leaderCtx, "198.51.100.2", func() string {
+				close(lStarted)
+				<-lFinish
+				return "AS9929"
+			})
+		}()
+		<-lStarted
+		go func() {
+			defer wg2.Done()
+			followerRes = fg2.do(context.Background(), "198.51.100.2", func() string {
+				return "SHOULD_NOT_RUN"
+			})
+		}()
+		time.Sleep(20 * time.Millisecond)
+		cancelLeader()
+		time.Sleep(20 * time.Millisecond)
+		close(lFinish)
+		wg2.Wait()
+		if leaderRes != "" {
+			t.Fatalf("expected canceled leader to return empty, got %q", leaderRes)
+		}
+		if followerRes != "AS9929" {
+			t.Fatalf("expected follower to still receive AS9929, got %q", followerRes)
+		}
+
+		// 3. Panic inside fn() must not wedge key; next call succeeds cleanly.
+		fg3 := newIPFlightGroup()
+		panickedRes := fg3.do(context.Background(), "198.51.100.3", func() string {
+			panic("boom")
+		})
+		if panickedRes != "" {
+			t.Fatalf("expected empty on panic, got %q", panickedRes)
+		}
+		recoveredRes := fg3.do(context.Background(), "198.51.100.3", func() string {
+			return "AS4837"
+		})
+		if recoveredRes != "AS4837" {
+			t.Fatalf("expected subsequent call after panic to succeed with AS4837, got %q", recoveredRes)
+		}
+	})
+
+	t.Run("ClassifyReturnRouteDetailedContext exits early on canceled ctx", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var t3, t4 atomic.Int32
+		cls := &ReturnRouteClassifier{
+			Tier3Lookup: func(string) string { t3.Add(1); return "AS4809" },
+			Tier4RDAPLookup: func(string) string { t4.Add(1); return "UNICOM-HK" },
+		}
+		res := ClassifyReturnRouteDetailedContext(ctx, "telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "192.0.2.50"},
+		}, cls)
+		if t3.Load() != 0 || t4.Load() != 0 {
+			t.Fatalf("expected zero external lookups on canceled ctx, got t3=%d t4=%d", t3.Load(), t4.Load())
+		}
+		if res.Confidence != "none" || res.Route != "UNKNOWN" {
+			t.Fatalf("unexpected result on canceled ctx: %+v", res)
+		}
+	})
+
+	t.Run("rdapCheckRedirect and IPv6 zone filter", func(t *testing.T) {
+		if isPublicRoutableIP(netip.MustParseAddr("2606:4700::1%eth0")) {
+			t.Fatalf("expected zoned IPv6 address to be rejected")
+		}
+		httpsReq := httptest.NewRequest(http.MethodGet, "https://rdap.example/ip/1", nil)
+		httpReq := httptest.NewRequest(http.MethodGet, "http://rdap.example/ip/1", nil)
+		// 1..3 HTTPS redirects allowed
+		if err := rdapCheckRedirect(httpsReq, []*http.Request{httpsReq, httpsReq, httpsReq}); err != nil {
+			t.Fatalf("expected 3rd HTTPS redirect to be allowed, got %v", err)
+		}
+		// 4th HTTPS redirect rejected
+		if err := rdapCheckRedirect(httpsReq, []*http.Request{httpsReq, httpsReq, httpsReq, httpsReq}); err == nil {
+			t.Fatalf("expected 4th redirect to be rejected")
+		}
+		// Non-HTTPS redirect rejected
+		if err := rdapCheckRedirect(httpReq, []*http.Request{httpsReq}); err == nil {
+			t.Fatalf("expected HTTP redirect downgrade to be rejected")
+		}
+	})
+
+	t.Run("handleRunTracerouteRPC returns error on invalid RPC payload", func(t *testing.T) {
+		ctx := context.Background()
+		env := setupOpsTest(t)
+		srv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Bad-Payload-Node", IPv4: "203.0.113.74"})
+		if err != nil {
+			t.Fatalf("CreateServer: %v", err)
+		}
+		wsSrv := httptest.NewServer(env.hub)
+		defer wsSrv.Close()
+		wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+		agentConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + srv.AgentToken}},
+		})
+		if err != nil {
+			t.Fatalf("dial mock agent: %v", err)
+		}
+		defer func() { _ = agentConn.Close(websocket.StatusNormalClosure, "done") }()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && !env.svc.isNodeConnected(srv.Server.UUID) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		go func() {
+			for {
+				_, data, readErr := agentConn.Read(ctx)
+				if readErr != nil {
+					return
+				}
+				f, uErr := wsproto.UnmarshalFrame(data)
+				if uErr != nil || f.Type != wsproto.TypeNetTraceroute {
+					continue
+				}
+				// Send malformed payload (string instead of object)
+				reply := wsproto.Frame{
+					Type:      f.Type,
+					RequestID: f.RequestID,
+					Payload:   json.RawMessage(`"not-an-object"`),
+				}
+				raw, _ := wsproto.MarshalFrame(reply)
+				_ = agentConn.Write(ctx, websocket.MessageText, raw)
+			}
+		}()
+		body, _ := json.Marshal(map[string]any{
+			"node_uuid":  srv.Server.UUID,
+			"target":     "198.51.100.220",
+			"ip_version": 4,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/monitor/traceroute", bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		env.svc.handleRunTracerouteRPC(rec, req)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("expected 502 on invalid payload, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
 }

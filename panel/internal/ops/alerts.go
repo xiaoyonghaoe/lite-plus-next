@@ -1316,13 +1316,23 @@ func (g *ipFlightGroup) do(ctx context.Context, key string, fn func() string) st
 	g.calls[key] = c
 	g.mu.Unlock()
 
-	val := fn()
-	c.val = val
-	g.mu.Lock()
-	delete(g.calls, key)
-	close(c.done)
-	g.mu.Unlock()
-	return val
+	go func() {
+		defer func() {
+			_ = recover()
+			g.mu.Lock()
+			delete(g.calls, key)
+			close(c.done)
+			g.mu.Unlock()
+		}()
+		c.val = fn()
+	}()
+
+	select {
+	case <-c.done:
+		return c.val
+	case <-ctx.Done():
+		return ""
+	}
 }
 
 var specialNonPublicPrefixes = []netip.Prefix{
@@ -1334,7 +1344,7 @@ var specialNonPublicPrefixes = []netip.Prefix{
 }
 
 func isPublicRoutableIP(addr netip.Addr) bool {
-	if !addr.IsValid() {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return false
 	}
 	addr = addr.Unmap()
@@ -1829,12 +1839,20 @@ func normalizeASN(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if !strings.HasPrefix(s, "AS") {
-		if _, err := strconv.Atoi(s); err == nil {
-			return "AS" + s
+	s = strings.TrimPrefix(s, "AS")
+	if s == "" {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return ""
 		}
 	}
-	return s
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == 0 {
+		return ""
+	}
+	return "AS" + strconv.FormatUint(n, 10)
 }
 
 func lookupPrefixASN(rules []BGPPrefixRule, addr netip.Addr) string {
@@ -1878,6 +1896,16 @@ var builtinUnannouncedOrgs = []unannouncedOrgRule{
 	{Prefix: netip.MustParsePrefix("210.78.0.0/19"), Org: "UNICOM-CN"},
 }
 
+func rdapCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 3 {
+		return errors.New("rdap redirect limit exceeded")
+	}
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		return errors.New("rdap redirect must use https")
+	}
+	return nil
+}
+
 // DefaultReturnRouteClassifier returns the production 4-tier return-route classifier:
 // Tier-1 builtin prefixes + Tier-2 extended carrier BGP prefixes +
 // Tier-3 cached Team Cymru DNS TXT ASN lookup (IPv4 + IPv6) +
@@ -1889,16 +1917,8 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 	rdapFlight := newIPFlightGroup()
 
 	rdapClient := &http.Client{
-		Timeout: returnRouteRDAPTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("rdap redirect limit exceeded")
-			}
-			if !strings.EqualFold(req.URL.Scheme, "https") {
-				return errors.New("rdap redirect must use https")
-			}
-			return nil
-		},
+		Timeout:       returnRouteRDAPTimeout,
+		CheckRedirect: rdapCheckRedirect,
 	}
 
 	tier3Ctx := func(ctx context.Context, ipStr string) string {
@@ -1919,7 +1939,7 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 			if v, ok := asnCache.get(key, time.Now()); ok {
 				return v
 			}
-			lookupCtx, cancel := context.WithTimeout(ctx, returnRouteCymruTimeout)
+			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), returnRouteCymruTimeout)
 			defer cancel()
 			txts, err := net.DefaultResolver.LookupTXT(lookupCtx, query)
 			asn := ""
@@ -1934,7 +1954,7 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 			}
 			if asn != "" {
 				asnCache.set(key, asn, returnRouteCymruPosTTL, time.Now())
-			} else if ctx.Err() == nil {
+			} else if lookupCtx.Err() != context.Canceled {
 				asnCache.set(key, "", returnRouteCymruNegTTL, time.Now())
 			}
 			return asn
@@ -1955,7 +1975,7 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 			if v, ok := rdapCache.get(key, time.Now()); ok {
 				return v
 			}
-			reqCtx, cancel := context.WithTimeout(ctx, returnRouteRDAPTimeout)
+			reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), returnRouteRDAPTimeout)
 			defer cancel()
 			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://rdap.org/ip/"+key, nil)
 			if err != nil {
@@ -1974,7 +1994,7 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 			}
 			if org != "" {
 				rdapCache.set(key, org, returnRouteRDAPPosTTL, time.Now())
-			} else if ctx.Err() == nil {
+			} else if reqCtx.Err() != context.Canceled {
 				rdapCache.set(key, "", returnRouteRDAPNegTTL, time.Now())
 			}
 			return org

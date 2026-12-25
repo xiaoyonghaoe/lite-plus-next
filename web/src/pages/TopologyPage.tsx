@@ -171,6 +171,11 @@ function TopologyCanvasInner() {
     if (toastMsg) toast.info(toastMsg);
   }, []);
 
+  const saveLayoutMutateRef = useRef(saveLayoutMut.mutate);
+  saveLayoutMutateRef.current = saveLayoutMut.mutate;
+  const getViewportRef = useRef(getViewport);
+  getViewportRef.current = getViewport;
+
   const persistLayoutDebounced = useCallback(
     (
       nextPos: Record<string, { x: number; y: number }>,
@@ -178,8 +183,8 @@ function TopologyCanvasInner() {
     ) => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        const vp = getViewport();
-        saveLayoutMut.mutate({
+        const vp = getViewportRef.current();
+        saveLayoutMutateRef.current({
           view_key: 'default',
           viewport: { x: vp.x, y: vp.y, zoom: vp.zoom },
           positions: nextPos,
@@ -187,7 +192,7 @@ function TopologyCanvasInner() {
         });
       }, 650);
     },
-    [getViewport, saveLayoutMut],
+    [],
   );
 
   const handleChangeEdgeBend = useCallback(
@@ -435,6 +440,41 @@ function TopologyCanvasInner() {
     [effectiveSnapshot],
   );
 
+  const graphCallbacksRef = useRef({
+    onDeleteEdge: handleDeleteEdgeById,
+    onChangeEdgeBend: handleChangeEdgeBend,
+    onRemoveGeoIngress: handleRemoveGeoIngress,
+    onMoveRule: handleMoveRule,
+    onDeleteRule: handleDeleteRule,
+    onDeleteGroup: handleDeleteGroup,
+    onEditGroup: handleEditGroup,
+  });
+  graphCallbacksRef.current = {
+    onDeleteEdge: handleDeleteEdgeById,
+    onChangeEdgeBend: handleChangeEdgeBend,
+    onRemoveGeoIngress: handleRemoveGeoIngress,
+    onMoveRule: handleMoveRule,
+    onDeleteRule: handleDeleteRule,
+    onDeleteGroup: handleDeleteGroup,
+    onEditGroup: handleEditGroup,
+  };
+
+  const stableGraphCallbacks = useMemo(
+    () => ({
+      onDeleteEdge: (edgeId: string) => graphCallbacksRef.current.onDeleteEdge(edgeId),
+      onChangeEdgeBend: (edgeId: string, next: { dx: number; dy: number } | null) =>
+        graphCallbacksRef.current.onChangeEdgeBend(edgeId, next),
+      onRemoveGeoIngress: (id: string) => graphCallbacksRef.current.onRemoveGeoIngress(id),
+      onMoveRule: (groupId: string, idx: number, dir: -1 | 1) =>
+        graphCallbacksRef.current.onMoveRule(groupId, idx, dir),
+      onDeleteRule: (groupId: string, ruleId: string) =>
+        graphCallbacksRef.current.onDeleteRule(groupId, ruleId),
+      onDeleteGroup: (groupId: string) => graphCallbacksRef.current.onDeleteGroup(groupId),
+      onEditGroup: (group: RouteGroup) => graphCallbacksRef.current.onEditGroup(group),
+    }),
+    [],
+  );
+
   const computedGraph = useMemo(() => {
     if (!effectiveSnapshot) return { nodes: [] as Node[], edges: [] as Edge[] };
     return buildTopologyFlowGraph({
@@ -444,15 +484,7 @@ function TopologyCanvasInner() {
       trace,
       savedPositions: positions,
       edgeOffsets,
-      callbacks: {
-        onDeleteEdge: handleDeleteEdgeById,
-        onChangeEdgeBend: handleChangeEdgeBend,
-        onRemoveGeoIngress: handleRemoveGeoIngress,
-        onMoveRule: handleMoveRule,
-        onDeleteRule: handleDeleteRule,
-        onDeleteGroup: handleDeleteGroup,
-        onEditGroup: handleEditGroup,
-      },
+      callbacks: stableGraphCallbacks,
     });
   }, [
     effectiveSnapshot,
@@ -461,13 +493,7 @@ function TopologyCanvasInner() {
     trace,
     positions,
     edgeOffsets,
-    handleDeleteEdgeById,
-    handleChangeEdgeBend,
-    handleRemoveGeoIngress,
-    handleMoveRule,
-    handleDeleteRule,
-    handleDeleteGroup,
-    handleEditGroup,
+    stableGraphCallbacks,
   ]);
 
   // Auto-run Dagre layout the very first time if backend had no saved positions

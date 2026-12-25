@@ -188,13 +188,25 @@ func (s *Service) UpdateGeoDataConfig(ctx context.Context, in GeoDataConfig) (Ge
 
 // BuildGeoAssetURL expands {repo}, {branch}, and {path} placeholders in MirrorBaseURL.
 func (cfg GeoDataConfig) BuildGeoAssetURL(relPath string) string {
+	return cfg.BuildGeoAssetURLForRef("", relPath)
+}
+
+// BuildGeoAssetURLForRef expands MirrorBaseURL, pinning {branch} to the immutable manifest ref
+// (e.g. r-2026.12.24-2358) on jsDelivr / GitHub raw mirrors so cached asset SHA256s never drift
+// when the mutable branch receives a newer daily build.
+func (cfg GeoDataConfig) BuildGeoAssetURLForRef(ref, relPath string) string {
 	fullPath := strings.TrimLeft(relPath, "/")
 	if cfg.PathPrefix != "" {
 		fullPath = strings.Trim(cfg.PathPrefix, "/") + "/" + fullPath
 	}
+	branchOrRef := cfg.Branch
+	ref = strings.TrimSpace(ref)
+	if ref != "" && (strings.Contains(cfg.MirrorBaseURL, "cdn.jsdelivr.net") || strings.Contains(cfg.MirrorBaseURL, "raw.githubusercontent.com")) {
+		branchOrRef = ref
+	}
 	u := cfg.MirrorBaseURL
 	u = strings.ReplaceAll(u, "{repo}", cfg.OwnerRepo)
-	u = strings.ReplaceAll(u, "{branch}", cfg.Branch)
+	u = strings.ReplaceAll(u, "{branch}", branchOrRef)
 	u = strings.ReplaceAll(u, "{path}", fullPath)
 	return u
 }
@@ -266,7 +278,7 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 			manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
 				Kind:   "geosite_dat",
 				Code:   "geosite",
-				URL:    cfg.BuildGeoAssetURL(rawManifest.Dat.Geosite.Path),
+				URL:    cfg.BuildGeoAssetURLForRef(manifest.Ref, rawManifest.Dat.Geosite.Path),
 				SHA256: rawManifest.Dat.Geosite.SHA256,
 			})
 		}
@@ -274,7 +286,7 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 			manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
 				Kind:   "geoip_dat",
 				Code:   "geoip",
-				URL:    cfg.BuildGeoAssetURL(rawManifest.Dat.GeoIP.Path),
+				URL:    cfg.BuildGeoAssetURLForRef(manifest.Ref, rawManifest.Dat.GeoIP.Path),
 				SHA256: rawManifest.Dat.GeoIP.SHA256,
 			})
 		}
@@ -282,7 +294,7 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 			manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
 				Kind:   "country_mmdb",
 				Code:   "country",
-				URL:    cfg.BuildGeoAssetURL(rawManifest.MMDB.Country.Path),
+				URL:    cfg.BuildGeoAssetURLForRef(manifest.Ref, rawManifest.MMDB.Country.Path),
 				SHA256: rawManifest.MMDB.Country.SHA256,
 			})
 		}
@@ -300,7 +312,7 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 				manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
 					Kind:   "geosite_srs",
 					Code:   r.Code,
-					URL:    cfg.BuildGeoAssetURL(r.SRS.Path),
+					URL:    cfg.BuildGeoAssetURLForRef(manifest.Ref, r.SRS.Path),
 					SHA256: r.SRS.SHA256,
 				})
 			}
@@ -319,7 +331,7 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 				manifest.Assets = append(manifest.Assets, wsproto.GeoAssetRef{
 					Kind:   "geoip_srs",
 					Code:   r.Code,
-					URL:    cfg.BuildGeoAssetURL(r.SRS.Path),
+					URL:    cfg.BuildGeoAssetURLForRef(manifest.Ref, r.SRS.Path),
 					SHA256: r.SRS.SHA256,
 				})
 			}
@@ -329,7 +341,7 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 	// Resolve any remaining relative URLs in manifest assets against MirrorBaseURL.
 	for i := range manifest.Assets {
 		if !strings.HasPrefix(manifest.Assets[i].URL, "http://") && !strings.HasPrefix(manifest.Assets[i].URL, "https://") {
-			manifest.Assets[i].URL = cfg.BuildGeoAssetURL(manifest.Assets[i].URL)
+			manifest.Assets[i].URL = cfg.BuildGeoAssetURLForRef(manifest.Ref, manifest.Assets[i].URL)
 		}
 	}
 
@@ -354,25 +366,31 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 				break
 			}
 		}
-		// Push updated snapshots to nodes that have active geo routes.
-		rows, rerr := s.db.QueryContext(ctx, `
+		// Push updated snapshots to nodes that have active geo routes (legacy routes OR RouteGroups).
+		nodeSet := make(map[string]struct{})
+		if rows, rerr := s.db.QueryContext(ctx, `
 			SELECT DISTINCT rn.node_uuid
 			FROM route_nodes rn
 			JOIN routes r ON r.id = rn.route_id
 			WHERE r.enabled = 1 AND (r.domains_json LIKE '%geosite:%' OR r.ips_json LIKE '%geoip:%')
-		`)
-		if rerr == nil {
-			var nodeIDs []string
+			UNION
+			SELECT DISTINCT i.node_uuid
+			FROM route_group_bindings b
+			JOIN inbounds i ON i.id = b.inbound_id
+			JOIN routes r ON r.group_id = b.group_id
+			WHERE r.enabled = 1 AND i.node_uuid IS NOT NULL AND i.node_uuid != ''
+			  AND (r.domains_json LIKE '%geosite:%' OR r.ips_json LIKE '%geoip:%')
+		`); rerr == nil {
 			for rows.Next() {
 				var nid string
-				if rows.Scan(&nid) == nil {
-					nodeIDs = append(nodeIDs, nid)
+				if rows.Scan(&nid) == nil && nid != "" {
+					nodeSet[nid] = struct{}{}
 				}
 			}
 			_ = rows.Close()
-			for _, nid := range nodeIDs {
-				_ = s.PushNodeSnapshot(ctx, nid)
-			}
+		}
+		for nid := range nodeSet {
+			_ = s.PushNodeSnapshot(ctx, nid)
 		}
 		// Push updated firewall rulesets to nodes using dynamic GeoIP firewall sets.
 		if fwRows, fwErr := s.db.QueryContext(ctx, `
@@ -408,9 +426,18 @@ func (s *Service) IsGeoRepoConfigured(ctx context.Context) bool {
 	return strings.TrimSpace(cfg.OwnerRepo) != "" && strings.Contains(cfg.OwnerRepo, "/")
 }
 
-// StartGeoManifestScheduler periodically syncs geo-rules manifest.json every 30 minutes when a repo is configured.
+// StartGeoManifestScheduler periodically syncs geo-rules manifest.json (including the default repo)
+// shortly after boot and every 30 minutes thereafter.
 func (s *Service) StartGeoManifestScheduler(ctx context.Context) {
 	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+			if cfg, err := s.GetGeoDataConfig(ctx); err == nil && strings.TrimSpace(cfg.OwnerRepo) != "" {
+				_, _, _ = s.SyncGeoManifest(ctx)
+			}
+		}
 		ticker := time.NewTicker(30 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -418,7 +445,7 @@ func (s *Service) StartGeoManifestScheduler(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if s.IsGeoRepoConfigured(ctx) {
+				if cfg, err := s.GetGeoDataConfig(ctx); err == nil && strings.TrimSpace(cfg.OwnerRepo) != "" {
 					_, _, _ = s.SyncGeoManifest(ctx)
 				}
 			}
@@ -597,8 +624,12 @@ func (s *Service) findManifestAsset(ctx context.Context, kind, code string) (wsp
 	if err != nil || m == nil {
 		return wsproto.GeoAssetRef{}, false
 	}
+	cfg, _ := s.GetGeoDataConfig(ctx)
 	for _, a := range m.Assets {
 		if a.Kind == kind && strings.EqualFold(a.Code, code) {
+			if m.Ref != "" && cfg.Branch != "" && strings.Contains(a.URL, "cdn.jsdelivr.net") {
+				a.URL = strings.Replace(a.URL, "@"+cfg.Branch+"/", "@"+m.Ref+"/", 1)
+			}
 			return a, true
 		}
 	}

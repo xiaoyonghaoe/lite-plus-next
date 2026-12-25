@@ -213,38 +213,56 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 	if err != nil {
 		return payload, err
 	}
+	hasXrayInbound := false
+	hasSingBoxInbound := false
+	for _, inb := range payload.Inbounds {
+		switch strings.ToLower(inb.Core) {
+		case "xray":
+			hasXrayInbound = true
+		case "sing-box":
+			hasSingBoxInbound = true
+		}
+	}
 	geoRefsSeen := make(map[string]struct{})
 	collectRouteGeoAssets := func(domains, ips []string) {
 		for _, d := range domains {
 			if dr, err := georule.ParseDomainRule(d); err == nil && dr.Kind == georule.DomainKindGeosite {
-				if _, seenDat := geoRefsSeen["geosite_dat"]; !seenDat {
-					geoRefsSeen["geosite_dat"] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geosite_dat", "geosite"); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
+				if hasXrayInbound || !hasSingBoxInbound {
+					if _, seenDat := geoRefsSeen["geosite_dat"]; !seenDat {
+						geoRefsSeen["geosite_dat"] = struct{}{}
+						if a, ok := s.findManifestAsset(ctx, "geosite_dat", "geosite"); ok {
+							payload.GeoAssets = append(payload.GeoAssets, a)
+						}
 					}
 				}
-				key := "geosite_srs:" + dr.Value
-				if _, seen := geoRefsSeen[key]; !seen {
-					geoRefsSeen[key] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geosite_srs", dr.Value); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
+				if hasSingBoxInbound || !hasXrayInbound {
+					key := "geosite_srs:" + dr.Value
+					if _, seen := geoRefsSeen[key]; !seen {
+						geoRefsSeen[key] = struct{}{}
+						if a, ok := s.findManifestAsset(ctx, "geosite_srs", dr.Value); ok {
+							payload.GeoAssets = append(payload.GeoAssets, a)
+						}
 					}
 				}
 			}
 		}
 		for _, ip := range ips {
 			if ir, err := georule.ParseIPRule(ip); err == nil && (ir.Kind == georule.IPKindGeoIP || ir.Kind == georule.IPKindGeoIPPrivate) {
-				if _, seenDat := geoRefsSeen["geoip_dat"]; !seenDat {
-					geoRefsSeen["geoip_dat"] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geoip_dat", "geoip"); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
+				if hasXrayInbound || !hasSingBoxInbound {
+					if _, seenDat := geoRefsSeen["geoip_dat"]; !seenDat {
+						geoRefsSeen["geoip_dat"] = struct{}{}
+						if a, ok := s.findManifestAsset(ctx, "geoip_dat", "geoip"); ok {
+							payload.GeoAssets = append(payload.GeoAssets, a)
+						}
 					}
 				}
-				key := "geoip_srs:" + ir.Value
-				if _, seen := geoRefsSeen[key]; !seen {
-					geoRefsSeen[key] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geoip_srs", ir.Value); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
+				if hasSingBoxInbound || !hasXrayInbound {
+					key := "geoip_srs:" + ir.Value
+					if _, seen := geoRefsSeen[key]; !seen {
+						geoRefsSeen[key] = struct{}{}
+						if a, ok := s.findManifestAsset(ctx, "geoip_srs", ir.Value); ok {
+							payload.GeoAssets = append(payload.GeoAssets, a)
+						}
 					}
 				}
 			}
@@ -326,8 +344,21 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		}
 	}
 
+	isValidOutboundOnNode := func(tag string) bool {
+		t := strings.ToLower(strings.TrimSpace(tag))
+		if t == "" || t == "direct" || t == "block" {
+			return true
+		}
+		_, ok := includedOutboundTags[t]
+		return ok
+	}
+
 	for _, rt := range routes {
 		if !rt.Enabled {
+			continue
+		}
+		// Never emit a legacy route referencing a deleted/unbound outbound tag that would fail sing-box/xray validation.
+		if !isValidOutboundOnNode(rt.TargetOutboundTag) {
 			continue
 		}
 		prio := rt.Priority
@@ -712,6 +743,31 @@ func (s *Service) PushNodeSnapshot(ctx context.Context, nodeUUID string) error {
 			return
 		}
 		if !ack.OK {
+			// Self-heal once when a node rejects a stale geodata asset SHA256: refresh manifest & retry apply.
+			if strings.Contains(strings.ToLower(ack.Detail), "sha256 mismatch") {
+				if _, _, mErr := s.SyncGeoManifest(rpcCtx); mErr == nil {
+					if retryPayload, cErr := s.CompileNodeSnapshot(context.Background(), nodeUUID); cErr == nil {
+						if retryFrame, rErr := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeProxyConfigApply, retryPayload); rErr == nil {
+							var retryAck wsproto.GenericAckResponse
+							if retryFrame.DecodePayload(&retryAck) == nil && retryAck.OK {
+								nowStr := db.FormatUTC(s.now())
+								detail := strings.TrimSpace(retryAck.Detail)
+								if detail == "" {
+									detail = fmt.Sprintf("rev=%d 已生效", retryPayload.Revision)
+								}
+								s.setNodeSyncState(context.Background(), nodeUUID, NodeSyncState{
+									Status:   "synced",
+									Detail:   detail,
+									Revision: retryPayload.Revision,
+									SyncedAt: nowStr,
+								})
+								done <- nil
+								return
+							}
+						}
+					}
+				}
+			}
 			detail := strings.TrimSpace(ack.Detail)
 			if detail == "" {
 				detail = "节点应用配置失败"

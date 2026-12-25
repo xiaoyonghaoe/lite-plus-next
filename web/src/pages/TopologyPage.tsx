@@ -16,6 +16,7 @@ import '@xyflow/react/dist/style.css';
 import {
   ExternalLink,
   GitBranch,
+  Globe,
   Layers,
   LayoutGrid,
   Maximize2,
@@ -51,6 +52,8 @@ import {
   buildTopologyFlowGraph,
   buildTraceHighlight,
   type ActiveTraceHighlight,
+  type IngressNodeData,
+  type ServerNodeData,
   type SpawnedGeoIngress,
   type TopologyEdgeData,
   type TopologyViewMode,
@@ -66,7 +69,10 @@ import {
 } from '@/components/topology/TopologyModals';
 import { TOPOLOGY_NODE_TYPES } from '@/components/topology/TopologyNodes';
 import { Button } from '@/components/ui/button';
+import { SearchableSelect, type ComboboxOption } from '@/components/ui/combobox';
 import { LoadingBar } from '@/components/ui/Feedback';
+import { Pill } from '@/components/ui/Pill';
+import { AppSelect, type SelectOption } from '@/components/ui/select';
 import { formatApiError } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -99,15 +105,20 @@ function TopologyCanvasInner() {
 
   const [viewMode, setViewMode] = useState<TopologyViewMode>('all');
   const [paletteOpen, setPaletteOpen] = useState(true);
-  const [geoSearch, setGeoSearch] = useState('');
+  const [ipRuleMode, setIpRuleMode] = useState<'exclude' | 'include'>('exclude');
   const [selectedGeoCode, setSelectedGeoCode] = useState('cn');
   const [spawnedGeoIngresses, setSpawnedGeoIngresses] = useState<SpawnedGeoIngress[]>([]);
 
   // Staged batch operations (applied safely via Dry-Run -> Commit)
   const [stagedOps, setStagedOps] = useState<TopologyOperation[]>([]);
 
-  // Positions persisted in layout API
+  // Positions & per-edge fine-tuning offsets persisted in layout API
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [edgeOffsets, setEdgeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const positionsRef = useRef(positions);
+  positionsRef.current = positions;
+  const edgeOffsetsRef = useRef(edgeOffsets);
+  edgeOffsetsRef.current = edgeOffsets;
   const layoutHydratedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
@@ -124,13 +135,17 @@ function TopologyCanvasInner() {
   }>({ open: false, group: null });
   const [trace, setTrace] = useState<ActiveTraceHighlight | null>(null);
 
-  // Hydrate saved positions once snapshot arrives
+  // Hydrate saved positions & custom edge bend offsets once snapshot arrives
   useEffect(() => {
     if (!baseSnapshot || layoutHydratedRef.current) return;
     layoutHydratedRef.current = true;
     const saved = baseSnapshot.layout?.positions ?? {};
     if (Object.keys(saved).length > 0) {
       setPositions(saved);
+    }
+    const rawOffsets = baseSnapshot.layout?.ui_prefs?.edge_offsets;
+    if (rawOffsets && typeof rawOffsets === 'object') {
+      setEdgeOffsets(rawOffsets as Record<string, { dx: number; dy: number }>);
     }
     const firstGeo = baseSnapshot.geo_catalog?.geoips?.find((g) => g.code.toLowerCase() === 'cn')
       ?.code ?? baseSnapshot.geo_catalog?.geoips?.[0]?.code;
@@ -147,8 +162,11 @@ function TopologyCanvasInner() {
     if (toastMsg) toast.info(toastMsg);
   }, []);
 
-  const persistPositionsDebounced = useCallback(
-    (nextPos: Record<string, { x: number; y: number }>) => {
+  const persistLayoutDebounced = useCallback(
+    (
+      nextPos: Record<string, { x: number; y: number }>,
+      nextEdgeOffsets: Record<string, { dx: number; dy: number }>,
+    ) => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         const vp = getViewport();
@@ -156,11 +174,27 @@ function TopologyCanvasInner() {
           view_key: 'default',
           viewport: { x: vp.x, y: vp.y, zoom: vp.zoom },
           positions: nextPos,
-          ui_prefs: {},
+          ui_prefs: { edge_offsets: nextEdgeOffsets },
         });
       }, 650);
     },
     [getViewport, saveLayoutMut],
+  );
+
+  const handleChangeEdgeBend = useCallback(
+    (edgeId: string, next: { dx: number; dy: number } | null) => {
+      setEdgeOffsets((prev) => {
+        const updated = { ...prev };
+        if (next === null) {
+          delete updated[edgeId];
+        } else {
+          updated[edgeId] = next;
+        }
+        persistLayoutDebounced(positionsRef.current, updated);
+        return updated;
+      });
+    },
+    [persistLayoutDebounced],
   );
 
   // Edge deletion mapped cleanly to staged TopologyOperations
@@ -400,8 +434,10 @@ function TopologyCanvasInner() {
       viewMode,
       trace,
       savedPositions: positions,
+      edgeOffsets,
       callbacks: {
         onDeleteEdge: handleDeleteEdgeById,
+        onChangeEdgeBend: handleChangeEdgeBend,
         onRemoveGeoIngress: handleRemoveGeoIngress,
         onMoveRule: handleMoveRule,
         onDeleteRule: handleDeleteRule,
@@ -415,7 +451,9 @@ function TopologyCanvasInner() {
     viewMode,
     trace,
     positions,
+    edgeOffsets,
     handleDeleteEdgeById,
+    handleChangeEdgeBend,
     handleRemoveGeoIngress,
     handleMoveRule,
     handleDeleteRule,
@@ -453,11 +491,11 @@ function TopologyCanvasInner() {
           ...prev,
           [node.id]: { x: Math.round(node.position.x), y: Math.round(node.position.y) },
         };
-        persistPositionsDebounced(next);
+        persistLayoutDebounced(next, edgeOffsetsRef.current);
         return next;
       });
     },
-    [persistPositionsDebounced],
+    [persistLayoutDebounced],
   );
 
   // Smart Drag-to-Connect Handler
@@ -712,7 +750,8 @@ function TopologyCanvasInner() {
   const handleAutoLayout = () => {
     const laidOut = autoLayoutWithDagre(rfNodes, computedGraph.edges);
     setPositions(laidOut);
-    persistPositionsDebounced(laidOut);
+    setEdgeOffsets({});
+    persistLayoutDebounced(laidOut, {});
     window.setTimeout(() => void fitView({ padding: 0.16, duration: 280 }), 40);
     toast.success('已按拓扑层级自动重新排版');
   };
@@ -814,14 +853,47 @@ function TopologyCanvasInner() {
     [computedGraph.edges, selectedEdgeId],
   );
 
-  const filteredGeoIps = useMemo(() => {
+  const ipRuleOptions = useMemo<ComboboxOption[]>(() => {
     const list = effectiveSnapshot?.geo_catalog?.geoips ?? [];
-    const q = geoSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (g) => g.code.toLowerCase().includes(q) || (g.description ?? '').toLowerCase().includes(q),
-    );
-  }, [effectiveSnapshot?.geo_catalog?.geoips, geoSearch]);
+    if (list.length === 0) {
+      return [
+        { value: 'cn', label: '中国大陆 (cn)', badge: 'IP 规则' },
+        { value: 'us', label: '美国 (us)', badge: 'IP 规则' },
+        { value: 'jp', label: '日本 (jp)', badge: 'IP 规则' },
+        { value: 'hk', label: '中国香港 (hk)', badge: 'IP 规则' },
+      ];
+    }
+    return list.map((g) => ({
+      value: g.code.toLowerCase(),
+      label: g.description ? `${g.description} (${g.code})` : g.code.toUpperCase(),
+      badge: g.code.toLowerCase(),
+      keywords: `${g.code} ${g.description ?? ''} ${g.category ?? ''}`,
+    }));
+  }, [effectiveSnapshot?.geo_catalog?.geoips]);
+
+  const ipRuleModeOptions: readonly SelectOption[] = useMemo(
+    () => [
+      { value: 'exclude', label: '排除此 IP 规则 (!)' },
+      { value: 'include', label: '仅放行此 IP 规则' },
+    ],
+    [],
+  );
+
+  const miniMapNodeColor = useCallback((node: Node): string => {
+    if (node.type === 'ingress') {
+      const d = node.data as IngressNodeData | undefined;
+      if (d?.kind === 'all') return '#10b981';
+      if (d?.kind === 'geo') return '#06b6d4';
+      return '#f59e0b';
+    }
+    if (node.type === 'server') {
+      const d = node.data as ServerNodeData | undefined;
+      return d?.server?.online ? '#3b82f6' : '#ef4444';
+    }
+    if (node.type === 'router') return '#8b5cf6';
+    if (node.type === 'externalOutbound') return '#ec4899';
+    return '#64748b';
+  }, []);
 
   const outboundTags = useMemo(
     () => (effectiveSnapshot?.outbounds ?? []).filter((o) => o.protocol !== 'freedom').map((o) => o.tag),
@@ -980,61 +1052,60 @@ function TopologyCanvasInner() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 space-y-3.5 text-xs scrollbar-thin">
-            {/* Dynamic GeoData Firewall Ingresses */}
+            {/* Two Clean Firewall Ingress Modes: Allow All vs By IP Rule */}
             <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold flex items-center gap-1">
-                  <Shield className="h-3.5 w-3.5 text-cyan-500" />
-                  动态 GeoData 入口
-                </span>
-                {effectiveSnapshot.geo_catalog?.manifest?.version && (
-                  <span className="rounded border border-[var(--topo-border)] bg-[var(--topo-muted)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--topo-fg-muted)]">
-                    {effectiveSnapshot.geo_catalog.manifest.version}
-                  </span>
-                )}
+              <div className="text-[11px] font-semibold flex items-center gap-1.5">
+                <Shield className="h-3.5 w-3.5 text-emerald-500" />
+                <span>防火墙放行入口</span>
               </div>
-              <input
-                value={geoSearch}
-                onChange={(e) => setGeoSearch(e.target.value)}
-                placeholder="搜规则码（cn / us / cloudflare）"
-                className="h-7 w-full rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2 text-[11px] text-[var(--topo-fg)] placeholder:text-[var(--topo-fg-muted)]"
-              />
-              <select
-                value={selectedGeoCode}
-                onChange={(e) => setSelectedGeoCode(e.target.value)}
-                className="h-7.5 w-full rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2 font-mono text-[11px] text-[var(--topo-fg)]"
-              >
-                {filteredGeoIps.length === 0 ? (
-                  <option value="">无匹配 GeoIP 条目</option>
-                ) : (
-                  filteredGeoIps.map((g) => (
-                    <option key={g.code} value={g.code.toLowerCase()}>
-                      geoip:{g.code} {g.description ? `· ${g.description}` : ''}
-                    </option>
-                  ))
-                )}
-              </select>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleSpawnGeoIngress('exclude')}
-                  disabled={!selectedGeoCode}
-                  className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/12 text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20 disabled:opacity-45 transition"
-                >
-                  <Plus className="h-3 w-3" /> 排除 (!)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSpawnGeoIngress('include')}
-                  disabled={!selectedGeoCode}
-                  className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] text-[11px] font-medium text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)] disabled:opacity-45 transition"
-                >
-                  <Plus className="h-3 w-3" /> 仅放行
-                </button>
+
+              {/* 1. Allow All Internet */}
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-2.5 py-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold truncate">放行全部（所有互联网）</div>
+                    <div className="font-mono text-[9.5px] text-[var(--topo-fg-muted)]">
+                      0.0.0.0/0 · ::/0
+                    </div>
+                  </div>
+                </div>
+                <Pill variant="success" className="text-[9.5px] px-1.5 py-0">
+                  已在画布
+                </Pill>
               </div>
-              <p className="text-[10px] text-[var(--topo-fg-muted)] leading-relaxed">
-                选 <code className="font-mono text-cyan-600 dark:text-cyan-400">cn</code> 点「排除 (!)」生成非国内互联网入口，拖线到服务器端口即放行。
-              </p>
+
+              {/* 2. Allow By IP Rule */}
+              <div className="rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] p-2.5 space-y-2">
+                <div className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
+                  按 IP 规则放行
+                </div>
+                <AppSelect
+                  value={ipRuleMode}
+                  onValueChange={(v) => setIpRuleMode(v as 'exclude' | 'include')}
+                  options={ipRuleModeOptions}
+                  className="h-7.5 text-[11px]"
+                  ariaLabel="IP 规则放行模式"
+                />
+                <SearchableSelect
+                  value={selectedGeoCode}
+                  onChange={setSelectedGeoCode}
+                  options={ipRuleOptions}
+                  placeholder="选择 IP 规则..."
+                  searchPlaceholder="搜索地区或规则码..."
+                  className="h-7.5 text-[11px]"
+                  ariaLabel="选择 IP 规则"
+                />
+                <Button
+                  size="xs"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => handleSpawnGeoIngress(ipRuleMode)}
+                  disabled={!selectedGeoCode}
+                >
+                  <Plus className="h-3 w-3 text-cyan-500" /> 添加此 IP 规则入口到画布
+                </Button>
+              </div>
             </section>
 
             {/* External Inbounds */}
@@ -1146,13 +1217,17 @@ function TopologyCanvasInner() {
             position="bottom-right"
             pannable
             zoomable
+            nodeColor={miniMapNodeColor}
+            nodeStrokeColor={miniMapNodeColor}
             nodeStrokeWidth={2}
+            nodeBorderRadius={4}
+            maskColor="rgba(100, 116, 139, 0.16)"
             style={{
               marginBottom: 42,
               marginRight: inspectorOpen ? 356 : 0,
               transition: 'margin-right 0.2s ease',
             }}
-            className="!h-24 !w-40"
+            className="!h-28 !w-44"
           />
         </ReactFlow>
       </div>
@@ -1264,6 +1339,7 @@ function TopologyCanvasInner() {
         initialGroup={editingGroup.group}
         isGlobalBaseDefault={editingGroup.isGlobalBaseDefault}
         outboundTags={outboundTags}
+        geoCatalog={effectiveSnapshot.geo_catalog}
         onSave={handleSaveRouteGroup}
       />
     </div>

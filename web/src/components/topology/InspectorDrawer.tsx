@@ -20,6 +20,8 @@ import { toast } from 'sonner';
 import { useProbeOutboundMutation } from '@/api/endpoints';
 import type { RouteGroup, TopologyOperation } from '@/api/types';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { AppSelect, type SelectOption } from '@/components/ui/select';
 import { Switch } from '@/components/ui/Switch';
 import { formatApiError } from '@/lib/format';
 import type {
@@ -221,27 +223,33 @@ export function InspectorDrawer({
               {/* Quick Add Unmanaged Host Port */}
               <div className="rounded-lg border border-border bg-card p-3 space-y-2">
                 <div className="text-[11px] font-semibold">添加非托管宿主机端口（如 Nginx / 80）</div>
-                <div className="flex gap-1.5">
-                  <input
+                <div className="grid grid-cols-12 gap-1.5">
+                  <Input
                     value={manualPort}
                     onChange={(e) => setManualPort(e.target.value)}
                     placeholder="端口如 80 或 8000-8010"
-                    className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-[11px]"
+                    className="col-span-8 h-7.5 font-mono text-[11px]"
                   />
-                  <select
-                    value={manualProto}
-                    onChange={(e) => setManualProto(e.target.value as 'tcp' | 'udp')}
-                    className="h-7 rounded border border-input bg-background px-2 text-[11px]"
-                  >
-                    <option value="tcp">TCP</option>
-                    <option value="udp">UDP</option>
-                  </select>
+                  <div className="col-span-4">
+                    <AppSelect
+                      value={manualProto}
+                      onValueChange={(v) => setManualProto(v as 'tcp' | 'udp')}
+                      options={
+                        [
+                          { value: 'tcp', label: 'TCP' },
+                          { value: 'udp', label: 'UDP' },
+                        ] satisfies readonly SelectOption[]
+                      }
+                      className="h-7.5 text-[11px]"
+                      ariaLabel="端口协议"
+                    />
+                  </div>
                 </div>
-                <input
+                <Input
                   value={manualComment}
                   onChange={(e) => setManualComment(e.target.value)}
                   placeholder="备注（如 Caddy HTTPS）"
-                  className="h-7 w-full rounded border border-input bg-background px-2 text-[11px]"
+                  className="h-7.5 text-[11px]"
                 />
                 <Button
                   size="xs"

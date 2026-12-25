@@ -29,7 +29,15 @@ import type {
   TopologyOperation,
 } from '@/api/types';
 import { Button } from '@/components/ui/button';
+import {
+  MultiCombobox,
+  SearchableSelect,
+  type ComboboxOption,
+} from '@/components/ui/combobox';
+import { Input, Label } from '@/components/ui/input';
 import { Modal } from '@/components/ui/Modal';
+import { Pill } from '@/components/ui/Pill';
+import { AppSelect, type SelectOption } from '@/components/ui/select';
 import { Switch } from '@/components/ui/Switch';
 import { formatApiError } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -43,6 +51,11 @@ const QUICK_TARGETS = [
   { label: 'baidu.com', target: 'baidu.com', port: 443 },
   { label: 'youtube.com', target: 'youtube.com', port: 443 },
   { label: '1.1.1.1:443', target: '1.1.1.1', port: 443 },
+];
+
+const NETWORK_OPTIONS: readonly SelectOption[] = [
+  { value: 'tcp', label: 'TCP' },
+  { value: 'udp', label: 'UDP' },
 ];
 
 export function PathSimulatorModal({
@@ -77,7 +90,22 @@ export function PathSimulatorModal({
     return m;
   }, [snapshot.inbounds]);
 
-  // Available inbound/virtual inbound options filtered by chosen user (or all inbounds when userId === '')
+  const userOptions = useMemo<ComboboxOption[]>(() => {
+    return [
+      {
+        value: '',
+        label: '全部用户（按入站直接推演）',
+        description: '不限定单个用户权限，测试全部托管入站与虚拟入站',
+      },
+      ...snapshot.users.map((u) => ({
+        value: u.id,
+        label: u.username,
+        badge: `${u.grants.length} 入站`,
+        description: u.status !== 'active' ? `状态：${u.status}` : '活跃用户',
+      })),
+    ];
+  }, [snapshot.users]);
+
   const availableSlots = useMemo(() => {
     const opts: Array<{
       key: string;
@@ -85,6 +113,7 @@ export function PathSimulatorModal({
       inbound_id: string;
       virtual_inbound_id?: number | null;
       label: string;
+      badge: string;
     }> = [];
 
     const selectedUser = snapshot.users.find((u) => u.id === userId);
@@ -111,12 +140,12 @@ export function PathSimulatorModal({
           label: vName
             ? `${srvName} · ${inb.name} (:${inb.port}) / [${vName}]`
             : `${srvName} · ${inb.name} (:${inb.port})`,
+          badge: vName ? '虚拟入站' : '实体入站',
         });
       }
       return opts;
     }
 
-    // All inbounds + virtual inbounds when no user selected or user has no explicit grants
     for (const inb of snapshot.inbounds) {
       const srvName = serverNameByUuid.get(inb.node_uuid) ?? inb.node_uuid.slice(0, 8);
       opts.push({
@@ -125,6 +154,7 @@ export function PathSimulatorModal({
         inbound_id: inb.id,
         virtual_inbound_id: null,
         label: `${srvName} · ${inb.name} (:${inb.port})`,
+        badge: '实体入站',
       });
       for (const v of inb.virtual_inbounds ?? []) {
         opts.push({
@@ -133,11 +163,22 @@ export function PathSimulatorModal({
           inbound_id: inb.id,
           virtual_inbound_id: v.id,
           label: `${srvName} · ${inb.name} (:${inb.port}) / [${v.name}]`,
+          badge: '虚拟入站',
         });
       }
     }
     return opts;
   }, [snapshot.users, snapshot.inbounds, userId, inboundById, serverNameByUuid]);
+
+  const slotOptions = useMemo<ComboboxOption[]>(
+    () =>
+      availableSlots.map((s) => ({
+        value: s.key,
+        label: s.label,
+        badge: s.badge,
+      })),
+    [availableSlots],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -158,7 +199,7 @@ export function PathSimulatorModal({
         };
       }
     } catch {
-      // Fallback to host[:port] parsing
+      // Fallback
     }
     const stripped = trimmed.split('/')[0] ?? trimmed;
     const colonIdx = stripped.lastIndexOf(':');
@@ -225,128 +266,112 @@ export function PathSimulatorModal({
         </>
       }
     >
-      <div className="space-y-3">
+      <div className="space-y-3.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">1. 选择代理用户</label>
-            <select
+          <div className="space-y-1.5">
+            <Label className="text-[11px] text-muted-foreground">1. 选择代理用户</Label>
+            <SearchableSelect
               value={userId}
-              onChange={(e) => {
-                setUserId(e.target.value);
+              onChange={(next) => {
+                setUserId(next);
                 setResult(null);
               }}
-              className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs"
-            >
-              <option value="">全部用户（按入站直接推演）</option>
-              {snapshot.users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.username} ({u.grants.length} 个已授权入站
-                  {u.status !== 'active' ? ` · ${u.status}` : ''})
-                </option>
-              ))}
-            </select>
+              options={userOptions}
+              placeholder="选择代理用户..."
+              searchPlaceholder="搜索用户名..."
+              ariaLabel="选择代理用户"
+            />
           </div>
-          <div className="space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">
+          <div className="space-y-1.5">
+            <Label className="text-[11px] text-muted-foreground">
               2. 选择入口（入站 / 虚拟入站）
-            </label>
-            <select
+            </Label>
+            <SearchableSelect
               value={slotKey}
-              onChange={(e) => {
-                setSlotKey(e.target.value);
+              onChange={(next) => {
+                setSlotKey(next);
                 setResult(null);
               }}
-              className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs"
-            >
-              {availableSlots.length === 0 ? (
-                <option value="">当前无可用入站</option>
-              ) : (
-                availableSlots.map((s) => (
-                  <option key={s.key} value={s.key}>
-                    {s.label}
-                  </option>
-                ))
-              )}
-            </select>
+              options={slotOptions}
+              placeholder="选择入站或虚拟入站..."
+              searchPlaceholder="搜索节点、入站或虚拟组名..."
+              emptyText="当前无可用入站"
+              ariaLabel="选择入站或虚拟入站"
+            />
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <div className="sm:col-span-7 space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">
-              3. 目标网址 / 域名 / IP
-            </label>
+          <div className="sm:col-span-7 space-y-1.5">
+            <Label className="text-[11px] text-muted-foreground">3. 目标网址 / 域名 / IP</Label>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-              <input
+              <Input
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleRun();
                 }}
                 placeholder="例如 https://chatgpt.com 或 8.8.8.8"
-                className="w-full h-8 rounded-md border border-input bg-background pl-8 pr-2.5 text-xs font-mono"
+                className="pl-8 font-mono"
               />
             </div>
           </div>
-          <div className="sm:col-span-2 space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">端口</label>
-            <input
+          <div className="sm:col-span-2 space-y-1.5">
+            <Label className="text-[11px] text-muted-foreground">端口</Label>
+            <Input
               type="number"
               min={1}
               max={65535}
               value={port}
               onChange={(e) => setPort(e.target.value)}
-              className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs font-mono"
+              className="font-mono"
             />
           </div>
-          <div className="sm:col-span-3 space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">传输协议</label>
-            <select
+          <div className="sm:col-span-3 space-y-1.5">
+            <Label className="text-[11px] text-muted-foreground">传输协议</Label>
+            <AppSelect
               value={network}
-              onChange={(e) => setNetwork(e.target.value as 'tcp' | 'udp')}
-              className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs"
-            >
-              <option value="tcp">TCP</option>
-              <option value="udp">UDP</option>
-            </select>
+              onValueChange={(v) => setNetwork(v as 'tcp' | 'udp')}
+              options={NETWORK_OPTIONS}
+              ariaLabel="传输协议"
+            />
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[10px] text-muted-foreground">快捷测试：</span>
           {QUICK_TARGETS.map((q) => (
-            <button
+            <Button
               key={q.label}
-              type="button"
+              size="xs"
+              variant="outline"
+              className="rounded-full font-mono h-6"
               onClick={() => {
                 setTarget(q.target);
                 setPort(String(q.port));
               }}
-              className="rounded-full border border-border bg-muted/50 px-2 py-0.5 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground transition"
             >
               {q.label}
-            </button>
+            </Button>
           ))}
         </div>
 
         {result && (
           <div className="rounded-lg border border-border bg-muted/25 p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {result.user_authorized === false ? (
-                  <span className="pill-error rounded-full px-2 py-0.5 text-[10px] font-medium gap-1">
+                  <Pill variant="error" className="gap-1">
                     <XCircle className="h-3 w-3" /> 用户未授权此入站
-                  </span>
+                  </Pill>
                 ) : (
-                  <span className="pill-success rounded-full px-2 py-0.5 text-[10px] font-medium gap-1">
+                  <Pill variant="success" className="gap-1">
                     <CheckCircle2 className="h-3 w-3" /> 命中出站：{result.final_outbound || 'direct'}
-                  </span>
+                  </Pill>
                 )}
                 {result.matched_rule_name && (
-                  <span className="pill-primary rounded-full px-2 py-0.5 text-[10px]">
-                    规则：{result.matched_rule_name}
-                  </span>
+                  <Pill variant="primary">规则：{result.matched_rule_name}</Pill>
                 )}
               </div>
               {result.dns_ips.length > 0 && (
@@ -406,7 +431,6 @@ export interface PendingLinkageState {
   landingServerName: string;
   source?: RouteSourceRef;
   sourceLabel: string;
-  // Optional: when dragging from a RouteGroup rule handle
   routeGroupId?: string;
   routeRuleId?: string;
 }
@@ -458,7 +482,7 @@ export function LinkageConfirmModal({
         </>
       }
     >
-      <div className="space-y-3">
+      <div className="space-y-3.5">
         <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-1.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">上游来源</span>
@@ -477,14 +501,12 @@ export function LinkageConfirmModal({
           </div>
         </div>
 
-        <div className="space-y-1">
-          <label className="text-[11px] font-medium text-muted-foreground">
-            自动创建/复用的出站 Tag
-          </label>
-          <input
+        <div className="space-y-1.5">
+          <Label className="text-[11px] text-muted-foreground">自动创建/复用的出站 Tag</Label>
+          <Input
             value={outboundTag}
             onChange={(e) => setOutboundTag(e.target.value)}
-            className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs font-mono"
+            className="font-mono"
             placeholder="例如 jp-landing-out"
           />
         </div>
@@ -548,7 +570,9 @@ export function DryRunApplyModal({
   const handleCommit = async () => {
     try {
       const res = await applyMut.mutateAsync({ dry_run: false, operations });
-      toast.success(`已成功下发 ${res.applied_count} 项拓扑变更，影响 ${res.affected_nodes.length} 台节点`);
+      toast.success(
+        `已成功下发 ${res.applied_count} 项拓扑变更，影响 ${res.affected_nodes.length} 台节点`,
+      );
       onApplied(res);
       onClose();
     } catch (err) {
@@ -619,7 +643,10 @@ export function DryRunApplyModal({
             <div className="text-[11px] font-medium text-muted-foreground">待生效变更清单</div>
             <div className="divide-y divide-border rounded-lg border border-border overflow-hidden">
               {preview.changes.map((c) => (
-                <div key={c.index} className="bg-card px-3 py-2 flex items-start justify-between gap-2">
+                <div
+                  key={c.index}
+                  className="bg-card px-3 py-2 flex items-start justify-between gap-2"
+                >
                   <div className="min-w-0">
                     <div className="text-xs font-medium text-foreground">{c.summary}</div>
                     {c.detail && (
@@ -628,9 +655,9 @@ export function DryRunApplyModal({
                       </div>
                     )}
                   </div>
-                  <span className="pill-muted rounded px-1.5 py-0.5 font-mono text-[10px]">
+                  <Pill variant="muted" className="font-mono text-[10px]">
                     {c.kind}
-                  </span>
+                  </Pill>
                 </div>
               ))}
             </div>
@@ -646,13 +673,41 @@ export function DryRunApplyModal({
 }
 
 // ============================================================================
-// 4. Virtual Route Group (Switchboard) Editor Modal
+// 4. Virtual Route Group (Switchboard) Editor Modal — Full UI Library Dropdowns
 // ============================================================================
+const FALLBACK_GEOSITE_PRESETS: readonly ComboboxOption[] = [
+  { value: 'geosite:openai', label: 'geosite:openai', description: 'OpenAI / ChatGPT', badge: 'GeoSite' },
+  { value: 'geosite:anthropic', label: 'geosite:anthropic', description: 'Anthropic / Claude', badge: 'GeoSite' },
+  { value: 'geosite:google', label: 'geosite:google', description: 'Google 服务', badge: 'GeoSite' },
+  { value: 'geosite:youtube', label: 'geosite:youtube', description: 'YouTube 流媒体', badge: 'GeoSite' },
+  { value: 'geosite:netflix', label: 'geosite:netflix', description: 'Netflix 流媒体', badge: 'GeoSite' },
+  { value: 'geosite:disney', label: 'geosite:disney', description: 'Disney+ 流媒体', badge: 'GeoSite' },
+  { value: 'geosite:tiktok', label: 'geosite:tiktok', description: 'TikTok', badge: 'GeoSite' },
+  { value: 'geosite:telegram', label: 'geosite:telegram', description: 'Telegram', badge: 'GeoSite' },
+  { value: 'geosite:github', label: 'geosite:github', description: 'GitHub', badge: 'GeoSite' },
+  { value: 'geosite:apple', label: 'geosite:apple', description: 'Apple 服务', badge: 'GeoSite' },
+  { value: 'geosite:cn', label: 'geosite:cn', description: '中国大陆常见域名', badge: 'GeoSite' },
+  { value: 'geosite:category-ads-all', label: 'geosite:category-ads-all', description: '广告与追踪拦截', badge: 'GeoSite' },
+];
+
+const COMMON_IP_PRESETS: readonly ComboboxOption[] = [
+  { value: 'geoip:cn', label: 'geoip:cn', description: '中国大陆 IP 段', badge: 'GeoIP' },
+  { value: 'geoip:private', label: 'geoip:private', description: '内网 / 保留 IP 段', badge: 'GeoIP' },
+  { value: 'geoip:telegram', label: 'geoip:telegram', description: 'Telegram 服务器 IP', badge: 'GeoIP' },
+  { value: '10.0.0.0/8', label: '10.0.0.0/8', description: 'RFC1918 私网 A 类', badge: 'CIDR' },
+  { value: '192.168.0.0/16', label: '192.168.0.0/16', description: 'RFC1918 私网 C 类', badge: 'CIDR' },
+];
+
+const FAILOVER_OPTIONS: readonly SelectOption[] = [
+  { value: 'none', label: '不启用备线' },
+  { value: 'failover', label: '故障自动切换备线' },
+];
+
 interface DraftRuleRow {
   id?: string;
   name: string;
-  domainsText: string;
-  ipsText: string;
+  domains: string[];
+  ips: string[];
   ports: string;
   target_outbound_tag: string;
   failover_policy: 'none' | 'failover';
@@ -666,6 +721,7 @@ export function RouteGroupEditorModal({
   initialGroup,
   isGlobalBaseDefault,
   outboundTags,
+  geoCatalog,
   onSave,
 }: {
   open: boolean;
@@ -673,6 +729,7 @@ export function RouteGroupEditorModal({
   initialGroup: RouteGroup | null;
   isGlobalBaseDefault?: boolean;
   outboundTags: string[];
+  geoCatalog?: TopologyGraphSnapshot['geo_catalog'];
   onSave: (groupId: string | undefined, input: RouteGroupInput) => void;
 }) {
   const [name, setName] = useState('');
@@ -681,6 +738,67 @@ export function RouteGroupEditorModal({
   const [inheritGlobalBase, setInheritGlobalBase] = useState(true);
   const [finalTag, setFinalTag] = useState('direct');
   const [rules, setRules] = useState<DraftRuleRow[]>([]);
+
+  const geositeOptions = useMemo<ComboboxOption[]>(() => {
+    const items = geoCatalog?.geosites ?? [];
+    if (items.length === 0) return [...FALLBACK_GEOSITE_PRESETS];
+    return items.map((g) => ({
+      value: `geosite:${g.code}`,
+      label: `geosite:${g.code}`,
+      description: g.description || g.category || undefined,
+      badge: 'GeoSite',
+      keywords: `${g.code} ${g.description ?? ''} ${g.category ?? ''}`,
+    }));
+  }, [geoCatalog?.geosites]);
+
+  const geoipOptions = useMemo<ComboboxOption[]>(() => {
+    const items = geoCatalog?.geoips ?? [];
+    const seen = new Set<string>();
+    const list: ComboboxOption[] = [];
+    for (const g of items) {
+      const val = `geoip:${g.code}`;
+      if (seen.has(val)) continue;
+      seen.add(val);
+      list.push({
+        value: val,
+        label: val,
+        description: g.description || g.category || undefined,
+        badge: 'GeoIP',
+        keywords: `${g.code} ${g.description ?? ''} ${g.category ?? ''}`,
+      });
+    }
+    for (const p of COMMON_IP_PRESETS) {
+      if (!seen.has(p.value)) {
+        seen.add(p.value);
+        list.push(p);
+      }
+    }
+    return list;
+  }, [geoCatalog?.geoips]);
+
+  const targetSelectOptions = useMemo<SelectOption[]>(() => {
+    const opts: SelectOption[] = [
+      { value: 'direct', label: 'direct（本机直连）' },
+      { value: 'block', label: 'block（拒绝拦截）' },
+    ];
+    for (const t of outboundTags) {
+      if (t !== 'direct' && t !== 'block') {
+        opts.push({ value: t, label: `出站：${t}` });
+      }
+    }
+    return opts;
+  }, [outboundTags]);
+
+  const backupSelectOptions = useMemo<SelectOption[]>(() => {
+    const opts: SelectOption[] = [{ value: '', label: '请选择备用出站' }];
+    for (const t of outboundTags) {
+      if (t !== 'direct' && t !== 'block') {
+        opts.push({ value: t, label: `备线：${t}` });
+      }
+    }
+    opts.push({ value: 'direct', label: 'direct（降级直连）' });
+    return opts;
+  }, [outboundTags]);
 
   useEffect(() => {
     if (!open) return;
@@ -694,8 +812,8 @@ export function RouteGroupEditorModal({
         initialGroup.rules.map((r) => ({
           id: r.id,
           name: r.name,
-          domainsText: (r.domains ?? []).join(', '),
-          ipsText: (r.ips ?? []).join(', '),
+          domains: [...(r.domains ?? [])],
+          ips: [...(r.ips ?? [])],
           ports: r.ports ?? '',
           target_outbound_tag: r.target_outbound_tag || 'direct',
           failover_policy: r.failover_policy ?? 'none',
@@ -706,7 +824,9 @@ export function RouteGroupEditorModal({
     } else {
       const globalMode = Boolean(isGlobalBaseDefault);
       setName(globalMode ? '全局公共前置规则' : '新建分流开关板');
-      setDescription(globalMode ? '所有启用「继承全局前置」的开关板自动在最前面执行这些规则' : '');
+      setDescription(
+        globalMode ? '所有启用「继承全局前置」的开关板自动在最前面执行这些规则' : '',
+      );
       setIsGlobalBase(globalMode);
       setInheritGlobalBase(!globalMode);
       setFinalTag('direct');
@@ -714,9 +834,9 @@ export function RouteGroupEditorModal({
         globalMode
           ? [
               {
-                name: '拦截广告与 BT',
-                domainsText: 'geosite:category-ads-all',
-                ipsText: '',
+                name: '拦截广告与追踪',
+                domains: ['geosite:category-ads-all'],
+                ips: [],
                 ports: '',
                 target_outbound_tag: 'block',
                 failover_policy: 'none',
@@ -727,8 +847,8 @@ export function RouteGroupEditorModal({
           : [
               {
                 name: 'AI 分流',
-                domainsText: 'geosite:openai',
-                ipsText: '',
+                domains: ['geosite:openai'],
+                ips: [],
                 ports: '',
                 target_outbound_tag: outboundTags[0] || 'direct',
                 failover_policy: 'none',
@@ -740,12 +860,6 @@ export function RouteGroupEditorModal({
     }
   }, [open, initialGroup, isGlobalBaseDefault, outboundTags]);
 
-  const splitList = (raw: string) =>
-    raw
-      .split(/[,\n\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
   const handleSave = () => {
     if (!name.trim()) {
       toast.error('请填写分流开关板名称');
@@ -756,13 +870,15 @@ export function RouteGroupEditorModal({
       name: r.name.trim() || `规则 #${idx + 1}`,
       priority: (idx + 1) * 10,
       enabled: r.enabled,
-      domains: splitList(r.domainsText),
-      ips: splitList(r.ipsText),
+      domains: r.domains,
+      ips: r.ips,
       ports: r.ports.trim() || undefined,
       target_outbound_tag: r.target_outbound_tag || 'direct',
       failover_policy: r.failover_policy,
       backup_outbound_tag:
-        r.failover_policy === 'failover' && r.backup_outbound_tag ? r.backup_outbound_tag : undefined,
+        r.failover_policy === 'failover' && r.backup_outbound_tag
+          ? r.backup_outbound_tag
+          : undefined,
     }));
 
     onSave(initialGroup?.id, {
@@ -776,20 +892,18 @@ export function RouteGroupEditorModal({
     onClose();
   };
 
-  const allTargetOptions = useMemo(() => {
-    const base = ['direct', 'block'];
-    for (const t of outboundTags) {
-      if (!base.includes(t)) base.push(t);
-    }
-    return base;
-  }, [outboundTags]);
-
   return (
     <Modal
       open={open}
       onClose={onClose}
       size="lg"
-      title={initialGroup ? `编辑分流开关板：${initialGroup.name}` : isGlobalBase ? '配置全局公共前置规则' : '新建虚拟分流开关板'}
+      title={
+        initialGroup
+          ? `编辑分流开关板：${initialGroup.name}`
+          : isGlobalBase
+            ? '配置全局公共前置规则'
+            : '新建虚拟分流开关板'
+      }
       subtitle="一个入站或虚拟入站至多绑定 1 个开关板（1:1 唯一路由），组内规则按从上到下严格优先级匹配"
       footer={
         <>
@@ -803,42 +917,34 @@ export function RouteGroupEditorModal({
         </>
       }
     >
-      <div className="space-y-3.5">
+      <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">开关板名称</label>
-            <input
+          <div className="space-y-1.5">
+            <Label className="text-[11px] text-muted-foreground">开关板名称</Label>
+            <Input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs"
               placeholder="例如 AI + 流媒体分流"
             />
           </div>
-          <div className="space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">
-              未命中兜底出口 (Final)
-            </label>
-            <select
+          <div className="space-y-1.5">
+            <Label className="text-[11px] text-muted-foreground">未命中兜底出口 (Final)</Label>
+            <AppSelect
               value={finalTag}
-              onChange={(e) => setFinalTag(e.target.value)}
-              className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs font-mono"
-            >
-              {allTargetOptions.map((t) => (
-                <option key={t} value={t}>
-                  {t === 'direct' ? 'direct (本机直连)' : t === 'block' ? 'block (拒绝)' : t}
-                </option>
-              ))}
-            </select>
+              onValueChange={setFinalTag}
+              options={targetSelectOptions}
+              ariaLabel="未命中兜底出口"
+            />
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/25 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/25 px-3 py-2.5">
           {!isGlobalBase ? (
             <div className="flex items-center gap-2.5">
               <Switch checked={inheritGlobalBase} onChange={setInheritGlobalBase} />
               <div>
                 <div className="text-xs font-medium">自动继承全局公共前置规则</div>
-                <div className="text-[10px] text-muted-foreground">
+                <div className="text-[10.5px] text-muted-foreground">
                   在评估下方规则之前，自动优先执行「全局公共前置规则」（如广告拦截、国内直连）。
                 </div>
               </div>
@@ -850,10 +956,10 @@ export function RouteGroupEditorModal({
           )}
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              有序分流规则（从上到下依次匹配）
+            <span className="text-[11px] font-semibold text-muted-foreground">
+              有序分流规则（从上到下依次匹配 · 下拉直接选择 GeoSite / GeoIP 与目标出站）
             </span>
             <Button
               size="xs"
@@ -863,8 +969,8 @@ export function RouteGroupEditorModal({
                   ...prev,
                   {
                     name: `规则 #${prev.length + 1}`,
-                    domainsText: '',
-                    ipsText: '',
+                    domains: [],
+                    ips: [],
                     ports: '',
                     target_outbound_tag: outboundTags[0] || 'direct',
                     failover_policy: 'none',
@@ -883,28 +989,28 @@ export function RouteGroupEditorModal({
               暂无规则，所有流量将直接走兜底出口 ({finalTag})。
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {rules.map((r, idx) => (
                 <div
                   key={idx}
                   className={cn(
-                    'rounded-lg border border-border bg-card p-2.5 space-y-2',
+                    'rounded-xl border border-border bg-card p-3 space-y-2.5 shadow-sm',
                     !r.enabled && 'opacity-60',
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 flex-1 min-w-0">
-                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      <Pill variant="muted" className="font-mono text-[10px]">
                         #{(idx + 1) * 10}
-                      </span>
-                      <input
+                      </Pill>
+                      <Input
                         value={r.name}
                         onChange={(e) =>
                           setRules((prev) =>
                             prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
                           )
                         }
-                        className="h-7 flex-1 min-w-0 rounded border border-input bg-background px-2 text-xs"
+                        className="h-7 flex-1 min-w-0"
                         placeholder="规则名称"
                       />
                     </div>
@@ -917,55 +1023,113 @@ export function RouteGroupEditorModal({
                           )
                         }
                       />
-                      <button
-                        type="button"
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10"
                         onClick={() => setRules((prev) => prev.filter((_, i) => i !== idx))}
-                        className="rounded p-1 text-muted-foreground hover:bg-rose-500/15 hover:text-rose-500"
                         title="删除规则"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      value={r.domainsText}
-                      onChange={(e) =>
+                  {/* GeoSite / Domain MultiCombobox */}
+                  <div className="space-y-1">
+                    <Label className="text-[10.5px] text-muted-foreground">
+                      域名条件（下拉选择 GeoSite 规则集，也支持输入自定义域名回车添加）
+                    </Label>
+                    <MultiCombobox
+                      values={r.domains}
+                      onChange={(next) =>
                         setRules((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, domainsText: e.target.value } : x)),
+                          prev.map((x, i) => (i === idx ? { ...x, domains: next } : x)),
                         )
                       }
-                      className="h-7 rounded border border-input bg-background px-2 text-[11px] font-mono"
-                      placeholder="域名 / geosite:openai"
+                      options={geositeOptions}
+                      creatable
+                      mono
+                      tagTone="primary"
+                      placeholder="点击下拉选择 geosite:* 规则（如 openai / netflix / cn）..."
+                      emptyText="未命中预设，按回车作为自定义域名添加"
+                      footerHint="支持搜索多选 GeoSite 预设，或输入 domain:example.com 按回车添加"
                     />
-                    <input
-                      value={r.ipsText}
-                      onChange={(e) =>
+                  </div>
+
+                  {/* GeoIP / IP MultiCombobox */}
+                  <div className="space-y-1">
+                    <Label className="text-[10.5px] text-muted-foreground">
+                      IP 条件（下拉选择 GeoIP 规则集或私网段，留空表示不限 IP）
+                    </Label>
+                    <MultiCombobox
+                      values={r.ips}
+                      onChange={(next) =>
                         setRules((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, ipsText: e.target.value } : x)),
+                          prev.map((x, i) => (i === idx ? { ...x, ips: next } : x)),
                         )
                       }
-                      className="h-7 rounded border border-input bg-background px-2 text-[11px] font-mono"
-                      placeholder="IP / geoip:cn"
+                      options={geoipOptions}
+                      creatable
+                      mono
+                      tagTone="warning"
+                      placeholder="点击下拉选择 geoip:* 规则或 CIDR..."
+                      emptyText="未命中预设，按回车作为自定义 CIDR 添加"
+                      footerHint="支持搜索多选 GeoIP 规则，或输入 CIDR 网段按回车添加"
                     />
-                    <select
-                      value={r.target_outbound_tag}
-                      onChange={(e) =>
-                        setRules((prev) =>
-                          prev.map((x, i) =>
-                            i === idx ? { ...x, target_outbound_tag: e.target.value } : x,
-                          ),
-                        )
-                      }
-                      className="h-7 rounded border border-input bg-background px-2 text-[11px] font-mono"
-                    >
-                      {allTargetOptions.map((t) => (
-                        <option key={t} value={t}>
-                          → {t}
-                        </option>
-                      ))}
-                    </select>
+                  </div>
+
+                  {/* Target Outbound & Failover Dropdowns */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                    <div className="space-y-1">
+                      <Label className="text-[10.5px] text-muted-foreground">目标出站</Label>
+                      <AppSelect
+                        value={r.target_outbound_tag}
+                        onValueChange={(next) =>
+                          setRules((prev) =>
+                            prev.map((x, i) =>
+                              i === idx ? { ...x, target_outbound_tag: next } : x,
+                            ),
+                          )
+                        }
+                        options={targetSelectOptions}
+                        ariaLabel="目标出站"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10.5px] text-muted-foreground">故障切换</Label>
+                      <AppSelect
+                        value={r.failover_policy}
+                        onValueChange={(next) =>
+                          setRules((prev) =>
+                            prev.map((x, i) =>
+                              i === idx
+                                ? { ...x, failover_policy: next as 'none' | 'failover' }
+                                : x,
+                            ),
+                          )
+                        }
+                        options={FAILOVER_OPTIONS}
+                        ariaLabel="故障切换策略"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10.5px] text-muted-foreground">备用出站</Label>
+                      <AppSelect
+                        value={r.backup_outbound_tag}
+                        onValueChange={(next) =>
+                          setRules((prev) =>
+                            prev.map((x, i) =>
+                              i === idx ? { ...x, backup_outbound_tag: next } : x,
+                            ),
+                          )
+                        }
+                        options={backupSelectOptions}
+                        disabled={r.failover_policy !== 'failover'}
+                        placeholder="启用故障切换后选择"
+                        ariaLabel="备用出站"
+                      />
+                    </div>
                   </div>
                 </div>
               ))}

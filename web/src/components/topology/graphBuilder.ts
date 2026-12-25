@@ -79,8 +79,10 @@ export interface TopologyEdgeData extends Record<string, unknown> {
   dashed?: boolean;
   dimmed?: boolean;
   traceHit?: boolean;
+  bendOffset?: { dx: number; dy: number };
   meta?: Record<string, unknown>;
   onDelete?: (edgeId: string) => void;
+  onChangeBend?: (edgeId: string, next: { dx: number; dy: number } | null) => void;
 }
 
 /**
@@ -410,8 +412,10 @@ export interface BuildGraphOptions {
   viewMode: TopologyViewMode;
   trace: ActiveTraceHighlight | null;
   savedPositions: Record<string, { x: number; y: number }>;
+  edgeOffsets?: Record<string, { dx: number; dy: number }>;
   callbacks: {
     onDeleteEdge: (edgeId: string) => void;
+    onChangeEdgeBend?: (edgeId: string, next: { dx: number; dy: number } | null) => void;
     onRemoveGeoIngress: (id: string) => void;
     onMoveRule: (groupId: string, idx: number, dir: -1 | 1) => void;
     onDeleteRule: (groupId: string, ruleId: string) => void;
@@ -424,7 +428,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
   nodes: Node[];
   edges: Edge[];
 } {
-  const { snapshot, spawnedGeoIngresses, viewMode, trace, savedPositions, callbacks } = opts;
+  const { snapshot, spawnedGeoIngresses, viewMode, trace, savedPositions, edgeOffsets, callbacks } = opts;
   const nodes: Node[] = [];
   const edges: Edge[] = [];
 
@@ -490,7 +494,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
       data: {
         kind: 'geo',
         title: gc.label,
-        subtitle: `动态读取 GeoData · geoip/${gc.code}.srs`,
+        subtitle: `按 IP 规则放行 · nftables 过滤`,
         badge: gc.mode === 'exclude' ? `!geoip:${gc.code}` : `geoip:${gc.code}`,
         geoCode: gc.code,
         geoMode: gc.mode,
@@ -650,7 +654,9 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
         ...data,
         dimmed: trace ? !isTraceHit : dimmedByView,
         traceHit: isTraceHit,
+        bendOffset: edgeOffsets?.[id],
         onDelete: callbacks.onDeleteEdge,
+        onChangeBend: callbacks.onChangeEdgeBend,
       },
     });
   };

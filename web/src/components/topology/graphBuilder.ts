@@ -30,13 +30,20 @@ export interface SpawnedGeoIngress {
   label: string;
 }
 
+export interface SpawnedCidrIngress {
+  id: string;
+  cidr: string;
+  label: string;
+}
+
 export interface IngressNodeData extends Record<string, unknown> {
-  kind: 'all' | 'geo' | 'external';
+  kind: 'all' | 'geo' | 'cidr' | 'external';
   title: string;
   subtitle: string;
   badge: string;
   geoCode?: string;
   geoMode?: 'include' | 'exclude';
+  cidr?: string;
   externalInbound?: InboundItem;
   dimmed?: boolean;
   traceHit?: boolean;
@@ -410,6 +417,7 @@ function bindSourceOverlay(
 export interface BuildGraphOptions {
   snapshot: TopologyGraphSnapshot;
   spawnedGeoIngresses: SpawnedGeoIngress[];
+  spawnedCidrIngresses?: SpawnedCidrIngress[];
   viewMode: TopologyViewMode;
   trace: ActiveTraceHighlight | null;
   savedPositions: Record<string, { x: number; y: number }>;
@@ -434,6 +442,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
   const {
     snapshot,
     spawnedGeoIngresses,
+    spawnedCidrIngresses = [],
     viewMode,
     trace,
     savedPositions,
@@ -479,6 +488,29 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     if (mr.source_kind === 'geoip_not' && mr.source_ref) ensureGeoCard('exclude', mr.source_ref);
   }
 
+  // Track custom CIDR IP rule ingress cards (both spawned & persisted manual CIDR rules)
+  const cidrCards = new Map<string, SpawnedCidrIngress>();
+  const ensureCidrCard = (cidr: string, label?: string) => {
+    const clean = cidr.trim();
+    const id = `ingress:cidr:${clean}`;
+    if (!cidrCards.has(id)) {
+      cidrCards.set(id, {
+        id,
+        cidr: clean,
+        label: (label || '').trim() || `IP 规则 · ${clean}`,
+      });
+    }
+    return id;
+  };
+  for (const sc of spawnedCidrIngresses) {
+    cidrCards.set(sc.id, sc);
+  }
+  for (const mr of snapshot.manual_firewall_rules) {
+    if (mr.source && (mr.source_kind === 'cidr' || (!mr.source_kind && mr.source !== ''))) {
+      ensureCidrCard(mr.source, mr.comment);
+    }
+  }
+
   // 1. Fixed "All Internet" Ingress Node
   const dimIngress = viewMode === 'routing';
   const allId = 'ingress:all';
@@ -496,13 +528,33 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     } satisfies IngressNodeData,
   });
 
-  // 2. Dynamic GeoData Ingress Nodes
-  let geoY = 165;
+  // 2a. Custom IP / CIDR Rule Ingress Nodes
+  let ingressY = 165;
+  for (const cc of cidrCards.values()) {
+    nodes.push({
+      id: cc.id,
+      type: 'ingress',
+      position: savedPositions[cc.id] ?? { x: 40, y: ingressY },
+      data: {
+        kind: 'cidr',
+        title: cc.label,
+        subtitle: '按 IP / CIDR 白名单放行',
+        badge: cc.cidr,
+        cidr: cc.cidr,
+        dimmed: trace ? !trace.nodeIds.has(cc.id) : dimIngress,
+        traceHit: trace?.nodeIds.has(cc.id) ?? false,
+        onRemoveCustom: callbacks.onRemoveGeoIngress,
+      } satisfies IngressNodeData,
+    });
+    ingressY += 120;
+  }
+
+  // 2b. Legacy GeoData Ingress Nodes (only rendered if existing rules reference them)
   for (const gc of geoCards.values()) {
     nodes.push({
       id: gc.id,
       type: 'ingress',
-      position: savedPositions[gc.id] ?? { x: 40, y: geoY },
+      position: savedPositions[gc.id] ?? { x: 40, y: ingressY },
       data: {
         kind: 'geo',
         title: gc.label,
@@ -515,11 +567,11 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
         onRemoveCustom: callbacks.onRemoveGeoIngress,
       } satisfies IngressNodeData,
     });
-    geoY += 120;
+    ingressY += 120;
   }
 
   // 3. External Inbounds (source_type === 'external') as Left Ingress Cards
-  let extInbY = Math.max(geoY + 20, 290);
+  let extInbY = Math.max(ingressY + 20, 290);
   for (const ext of snapshot.external_inbounds) {
     const id = `ingress:ext:${ext.id}`;
     const ipCount = ext.settings?.egress_ips?.length ?? 0;
@@ -550,7 +602,18 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     inboundsByNode.set(inb.node_uuid, list);
   }
   const manualByNode = new Map<string, TopologyManualFirewallRule[]>();
+  const cidrRuleInboundMap = new Map<string, TopologyInboundItem>();
   for (const mr of snapshot.manual_firewall_rules) {
+    // If a manual CIDR allow rule targets an existing managed inbound's port, attach its wire to that inbound slot
+    if (mr.source && (mr.source_kind === 'cidr' || !mr.source_kind)) {
+      const matchedInb = (inboundsByNode.get(mr.node_uuid) ?? []).find(
+        (i) => String(i.port) === mr.port.trim(),
+      );
+      if (matchedInb) {
+        cidrRuleInboundMap.set(mr.id, matchedInb);
+        continue;
+      }
+    }
     const list = manualByNode.get(mr.node_uuid) ?? [];
     list.push(mr);
     manualByNode.set(mr.node_uuid, list);
@@ -711,11 +774,20 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     }
   }
 
-  // B. Firewall Ingress -> Manual Host Ports
+  // B. Firewall Ingress -> Manual Host Ports & Custom CIDR Rules
   for (const mr of snapshot.manual_firewall_rules) {
     const targetNode = `srv:${mr.node_uuid}`;
-    const targetHandle = `in:manual:${mr.id}`;
-    if (mr.source_kind === 'geoip' && mr.source_ref) {
+    const matchedInbound = cidrRuleInboundMap.get(mr.id);
+    const targetHandle = matchedInbound ? `in:${matchedInbound.id}` : `in:manual:${mr.id}`;
+    if (mr.source && (mr.source_kind === 'cidr' || !mr.source_kind)) {
+      const cid = ensureCidrCard(mr.source, mr.comment);
+      pushEdge(`fw:cidr:${mr.id}`, cid, 'out', targetNode, targetHandle, {
+        category: 'firewall',
+        tone: 'cyan',
+        label: `:${mr.port}/${mr.protocol} ${mr.source}`,
+        meta: { kind: 'manual', ruleId: mr.id, cidr: mr.source, port: mr.port, protocol: mr.protocol },
+      });
+    } else if (mr.source_kind === 'geoip' && mr.source_ref) {
       const gid = ensureGeoCard('include', mr.source_ref);
       pushEdge(`fw:manual:${mr.id}`, gid, 'out', targetNode, targetHandle, {
         category: 'firewall',

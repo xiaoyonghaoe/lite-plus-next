@@ -102,11 +102,13 @@ export function InspectorDrawer({
                 </div>
                 <pre className="whitespace-pre-wrap break-all font-mono text-[10.5px] text-foreground/90">
                   {d?.category === 'firewall'
-                    ? meta.kind === 'geo'
-                      ? `nftables:\n  set geoip_${String(meta.code ?? '')}_4 { flags interval; }\n  ${meta.mode === 'exclude' ? `ip saddr @geoip_${String(meta.code ?? '')}_4 drop\n  meta nfproto ipv4 accept` : `ip saddr @geoip_${String(meta.code ?? '')}_4 accept`}`
-                      : meta.kind === 'external_inbound'
-                        ? `nftables:\n  # 自动同步外部入站 egress_ips 白名单\n  ip saddr <external_egress_ips> accept`
-                        : `nftables:\n  # 公开端口放行\n  meta nfproto { ipv4, ipv6 } accept`
+                    ? meta.kind === 'manual' && meta.cidr
+                      ? `nftables:\n  ip saddr ${String(meta.cidr)} ${String(meta.protocol ?? 'tcp')} dport ${String(meta.port ?? '')} accept`
+                      : meta.kind === 'geo'
+                        ? `nftables:\n  set geoip_${String(meta.code ?? '')}_4 { flags interval; }\n  ${meta.mode === 'exclude' ? `ip saddr @geoip_${String(meta.code ?? '')}_4 drop\n  meta nfproto ipv4 accept` : `ip saddr @geoip_${String(meta.code ?? '')}_4 accept`}`
+                        : meta.kind === 'external_inbound'
+                          ? `nftables:\n  # 自动同步外部入站 egress_ips 白名单\n  ip saddr <external_egress_ips> accept`
+                          : `nftables:\n  # 公开端口放行\n  meta nfproto { ipv4, ipv6 } accept`
                     : d?.category === 'chain'
                       ? `outbound.via_outbound_id = "${String(meta.viaOutboundId ?? '')}"\n# 流量先经前置出站封装，再拨号目标落地`
                       : `outbound / route:\n  source: ${selectedEdge.source} -> ${selectedEdge.target}\n  edge_id: ${selectedEdge.id}`}
@@ -318,6 +320,14 @@ export function InspectorDrawer({
                 <div className="text-[11px] text-muted-foreground">{d.subtitle}</div>
                 <div className="font-mono text-[11px] text-primary">{d.badge}</div>
               </div>
+
+              {d.kind === 'cidr' && (
+                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5 text-[11px] text-muted-foreground">
+                  <div>
+                    按自定义 IP / CIDR 白名单放行（<code className="font-mono">{d.cidr}</code>），直接编译为宿主机防火墙放行规则，无需依赖 GeoData 规则库。
+                  </div>
+                </div>
+              )}
 
               {d.kind === 'geo' && (
                 <div className="rounded-lg border border-border bg-card p-3 space-y-1.5 text-[11px] text-muted-foreground">

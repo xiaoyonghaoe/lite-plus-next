@@ -65,6 +65,7 @@ import {
   type ActiveTraceHighlight,
   type IngressNodeData,
   type ServerNodeData,
+  type SpawnedCidrIngress,
   type SpawnedGeoIngress,
   type TopologyEdgeData,
   type TopologyViewMode,
@@ -82,8 +83,8 @@ import { TOPOLOGY_NODE_TYPES } from '@/components/topology/TopologyNodes';
 import { Button } from '@/components/ui/button';
 import { SearchableSelect, type ComboboxOption } from '@/components/ui/combobox';
 import { LoadingBar } from '@/components/ui/Feedback';
+import { Input } from '@/components/ui/input';
 import { Pill } from '@/components/ui/Pill';
-import { AppSelect, type SelectOption } from '@/components/ui/select';
 import { formatApiError } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -116,9 +117,10 @@ function TopologyCanvasInner() {
 
   const [viewMode, setViewMode] = useState<TopologyViewMode>('all');
   const [paletteOpen, setPaletteOpen] = useState(true);
-  const [ipRuleMode, setIpRuleMode] = useState<'exclude' | 'include'>('exclude');
-  const [selectedGeoCode, setSelectedGeoCode] = useState('cn');
+  const [customIpInput, setCustomIpInput] = useState('');
+  const [customIpLabel, setCustomIpLabel] = useState('');
   const [spawnedGeoIngresses, setSpawnedGeoIngresses] = useState<SpawnedGeoIngress[]>([]);
+  const [spawnedCidrIngresses, setSpawnedCidrIngresses] = useState<SpawnedCidrIngress[]>([]);
 
   // Staged batch operations (applied safely via Dry-Run -> Commit)
   const [stagedOps, setStagedOps] = useState<TopologyOperation[]>([]);
@@ -169,9 +171,6 @@ function TopologyCanvasInner() {
       setSavedHiddenServers(cleaned);
       setHiddenServerUuids(cleaned);
     }
-    const firstGeo = baseSnapshot.geo_catalog?.geoips?.find((g) => g.code.toLowerCase() === 'cn')
-      ?.code ?? baseSnapshot.geo_catalog?.geoips?.[0]?.code;
-    if (firstGeo) setSelectedGeoCode(firstGeo.toLowerCase());
   }, [baseSnapshot]);
 
   const effectiveSnapshot = useMemo(() => {
@@ -498,7 +497,20 @@ function TopologyCanvasInner() {
 
   const handleRemoveGeoIngress = useCallback(
     (id: string) => {
-      // Remove spawned card and unlink any draft geo rules pointing from it
+      if (id.startsWith('ingress:cidr:')) {
+        const cidr = id.slice('ingress:cidr:'.length);
+        setSpawnedCidrIngresses((prev) => prev.filter((x) => x.id !== id));
+        if (!effectiveSnapshot) return;
+        const ops: TopologyOperation[] = effectiveSnapshot.manual_firewall_rules
+          .filter((r) => r.source === cidr)
+          .map((r) => ({ kind: 'delete_manual_fw_rule', rule_id: r.id }));
+        if (ops.length > 0) {
+          setStagedOps((prev) => [...prev, ...ops]);
+          toast.info(`已暂存移除 IP 规则 ${cidr} 的全部关联放行`);
+        }
+        return;
+      }
+      // Remove legacy spawned GeoIP card and unlink any draft geo rules pointing from it
       setSpawnedGeoIngresses((prev) => prev.filter((x) => x.id !== id));
       if (!effectiveSnapshot || !id.startsWith('ingress:geo:')) return;
       const parts = id.split(':');
@@ -569,6 +581,7 @@ function TopologyCanvasInner() {
     return buildTopologyFlowGraph({
       snapshot: effectiveSnapshot,
       spawnedGeoIngresses,
+      spawnedCidrIngresses,
       viewMode,
       trace,
       savedPositions: positions,
@@ -579,6 +592,7 @@ function TopologyCanvasInner() {
   }, [
     effectiveSnapshot,
     spawnedGeoIngresses,
+    spawnedCidrIngresses,
     viewMode,
     trace,
     positions,
@@ -645,6 +659,29 @@ function TopologyCanvasInner() {
           stageOperation(
             { kind: 'set_inbound_firewall', inbound_id: inb.id, firewall_public: true },
             `已暂存 ${srv.name} :${inb.port} 全网公网放行`,
+          );
+          return;
+        }
+        if (source.startsWith('ingress:cidr:')) {
+          const cidr = source.slice('ingress:cidr:'.length);
+          if (!cidr) return;
+          const isV6 = cidr.includes(':');
+          const proto: 'tcp' | 'udp' =
+            inb.protocol === 'hysteria2' || inb.protocol === 'tuic' ? 'udp' : 'tcp';
+          const cidrCard = spawnedCidrIngresses.find((c) => c.id === source);
+          stageOperation(
+            {
+              kind: 'create_manual_fw_rule',
+              node_uuid: srv.uuid,
+              action: 'allow',
+              protocol: proto,
+              port: String(inb.port),
+              source_cidr: cidr,
+              source_kind: 'cidr',
+              stack: isV6 ? 'v6' : 'v4',
+              comment: cidrCard?.label || `IP 规则 ${cidr}`,
+            },
+            `已暂存 ${srv.name} :${inb.port} 仅放行 ${cidr}`,
           );
           return;
         }
@@ -855,7 +892,7 @@ function TopologyCanvasInner() {
 
       toast.error('当前不支持该方向的连线组合');
     },
-    [effectiveSnapshot, stageOperation],
+    [effectiveSnapshot, spawnedCidrIngresses, stageOperation],
   );
 
   // Keyboard Delete / Backspace shortcut for selected edge
@@ -882,32 +919,34 @@ function TopologyCanvasInner() {
     toast.success('已按拓扑层级自动重新排版');
   };
 
-  const handleSpawnGeoIngress = (mode: 'include' | 'exclude') => {
-    if (!effectiveSnapshot) return;
-    const code = selectedGeoCode.trim().toLowerCase();
-    if (!code) {
-      toast.error('请先选择一个 GeoIP 规则码');
+  const handleSpawnCidrIngress = () => {
+    const raw = customIpInput.trim();
+    if (!raw) {
+      toast.error('请输入 IP 或 CIDR 网段（如 1.2.3.4 或 203.0.113.0/24）');
       return;
     }
-    const id = `ingress:geo:${mode}:${code}`;
+    // Auto-append /32 for bare IPv4 or /128 for bare IPv6
+    let cidr = raw;
+    if (!raw.includes('/')) {
+      if (/^(\d{1,3}\.){3}\d{1,3}$/.test(raw)) {
+        cidr = `${raw}/32`;
+      } else if (raw.includes(':')) {
+        cidr = `${raw}/128`;
+      } else {
+        toast.error('IP / CIDR 格式无效，请输入如 1.2.3.4/32 或 203.0.113.0/24');
+        return;
+      }
+    }
+    const id = `ingress:cidr:${cidr}`;
     if (rfNodes.some((n) => n.id === id)) {
-      toast.info(`画布上已存在 ${mode === 'exclude' ? '!' : ''}geoip:${code} 入口`);
+      toast.info(`画布上已存在 IP 规则入口 ${cidr}`);
       return;
     }
-    const geoItem = effectiveSnapshot.geo_catalog?.geoips?.find(
-      (g) => g.code.toLowerCase() === code,
-    );
-    const desc = geoItem?.description || code.toUpperCase();
-    setSpawnedGeoIngresses((prev) => [
-      ...prev,
-      {
-        id,
-        mode,
-        code,
-        label: mode === 'exclude' ? `排除 ${desc}` : `仅放行 ${desc}`,
-      },
-    ]);
-    toast.success(`已添加左侧入口：${mode === 'exclude' ? '排除' : '仅放行'} ${desc}（拖线至右侧入站端口生效）`);
+    const label = customIpLabel.trim() || `IP 白名单 · ${cidr}`;
+    setSpawnedCidrIngresses((prev) => [...prev, { id, cidr, label }]);
+    setCustomIpInput('');
+    setCustomIpLabel('');
+    toast.success(`已添加 IP 规则入口「${label}」（拖线至右侧服务器端口即可放行）`);
   };
 
   const handleSaveRouteGroup = (groupId: string | undefined, input: RouteGroupInput) => {
@@ -979,37 +1018,11 @@ function TopologyCanvasInner() {
     [computedGraph.edges, selectedEdgeId],
   );
 
-  const ipRuleOptions = useMemo<ComboboxOption[]>(() => {
-    const list = effectiveSnapshot?.geo_catalog?.geoips ?? [];
-    if (list.length === 0) {
-      return [
-        { value: 'cn', label: '中国大陆 (cn)', badge: 'IP 规则' },
-        { value: 'us', label: '美国 (us)', badge: 'IP 规则' },
-        { value: 'jp', label: '日本 (jp)', badge: 'IP 规则' },
-        { value: 'hk', label: '中国香港 (hk)', badge: 'IP 规则' },
-      ];
-    }
-    return list.map((g) => ({
-      value: g.code.toLowerCase(),
-      label: g.description ? `${g.description} (${g.code})` : g.code.toUpperCase(),
-      badge: g.code.toLowerCase(),
-      keywords: `${g.code} ${g.description ?? ''} ${g.category ?? ''}`,
-    }));
-  }, [effectiveSnapshot?.geo_catalog?.geoips]);
-
-  const ipRuleModeOptions: readonly SelectOption[] = useMemo(
-    () => [
-      { value: 'exclude', label: '排除此 IP 规则 (!)' },
-      { value: 'include', label: '仅放行此 IP 规则' },
-    ],
-    [],
-  );
-
   const miniMapNodeColor = useCallback((node: Node): string => {
     if (node.type === 'ingress') {
       const d = node.data as IngressNodeData | undefined;
       if (d?.kind === 'all') return '#10b981';
-      if (d?.kind === 'geo') return '#06b6d4';
+      if (d?.kind === 'geo' || d?.kind === 'cidr') return '#06b6d4';
       return '#f59e0b';
     }
     if (node.type === 'server') {
@@ -1233,35 +1246,37 @@ function TopologyCanvasInner() {
                 </Pill>
               </div>
 
-              {/* 2. Allow By IP Rule */}
+              {/* 2. Allow By Custom IP / CIDR Rule */}
               <div className="rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] p-2.5 space-y-2">
                 <div className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
-                  按 IP 规则放行
+                  按 IP / CIDR 规则放行
                 </div>
-                <AppSelect
-                  value={ipRuleMode}
-                  onValueChange={(v) => setIpRuleMode(v as 'exclude' | 'include')}
-                  options={ipRuleModeOptions}
-                  className="h-7.5 text-[11px]"
-                  ariaLabel="IP 规则放行模式"
+                <Input
+                  value={customIpInput}
+                  onChange={(e) => setCustomIpInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSpawnCidrIngress();
+                  }}
+                  placeholder="IP 或网段，如 203.0.113.0/24"
+                  className="h-7.5 font-mono text-[11px]"
                 />
-                <SearchableSelect
-                  value={selectedGeoCode}
-                  onChange={setSelectedGeoCode}
-                  options={ipRuleOptions}
-                  placeholder="选择 IP 规则..."
-                  searchPlaceholder="搜索地区或规则码..."
+                <Input
+                  value={customIpLabel}
+                  onChange={(e) => setCustomIpLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSpawnCidrIngress();
+                  }}
+                  placeholder="备注名称（可选，如公司 IP）"
                   className="h-7.5 text-[11px]"
-                  ariaLabel="选择 IP 规则"
                 />
                 <Button
                   size="xs"
                   variant="outline"
                   className="w-full"
-                  onClick={() => handleSpawnGeoIngress(ipRuleMode)}
-                  disabled={!selectedGeoCode}
+                  onClick={handleSpawnCidrIngress}
+                  disabled={!customIpInput.trim()}
                 >
-                  <Plus className="h-3 w-3 text-cyan-500" /> 添加此 IP 规则入口到画布
+                  <Plus className="h-3 w-3 text-cyan-500" /> 添加 IP 规则入口到画布
                 </Button>
               </div>
             </section>
@@ -1490,7 +1505,7 @@ function TopologyCanvasInner() {
           <span className="h-2 w-2 rounded-full bg-emerald-500" /> 公网放行
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-cyan-500" /> GeoIP
+          <span className="h-2 w-2 rounded-full bg-cyan-500" /> IP 规则
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="h-2 w-2 rounded-full bg-amber-500" /> 外部/备线

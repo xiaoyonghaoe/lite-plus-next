@@ -130,19 +130,19 @@ export const IngressNode = memo(function IngressNode({ id, data, selected }: Nod
   const accentBorder =
     d.kind === 'all'
       ? 'border-l-emerald-500'
-      : d.kind === 'geo'
+      : d.kind === 'geo' || d.kind === 'cidr'
         ? 'border-l-cyan-500'
         : 'border-l-amber-500';
   const iconBoxStyle =
     d.kind === 'all'
       ? 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400 border-emerald-500/35'
-      : d.kind === 'geo'
+      : d.kind === 'geo' || d.kind === 'cidr'
         ? 'bg-cyan-500/14 text-cyan-600 dark:text-cyan-400 border-cyan-500/35'
         : 'bg-amber-500/14 text-amber-600 dark:text-amber-400 border-amber-500/35';
   const handleBorder =
     d.kind === 'all'
       ? '!border-emerald-500'
-      : d.kind === 'geo'
+      : d.kind === 'geo' || d.kind === 'cidr'
         ? '!border-cyan-500'
         : '!border-amber-500';
 
@@ -156,14 +156,14 @@ export const IngressNode = memo(function IngressNode({ id, data, selected }: Nod
         d.dimmed && 'opacity-25',
       )}
     >
-      {d.kind === 'geo' && d.onRemoveCustom && (
+      {(d.kind === 'geo' || d.kind === 'cidr') && d.onRemoveCustom && (
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             d.onRemoveCustom?.(id);
           }}
-          title="从画布移除此 GeoIP 入口"
+          title="从画布移除此 IP 规则入口"
           className="nodrag absolute -top-2 -right-2 z-20 h-5 w-5 rounded-full border border-rose-500/40 bg-[var(--topo-surface)] text-rose-500 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center hover:bg-rose-500 hover:text-white shadow"
         >
           <X className="h-3 w-3" />
@@ -178,6 +178,8 @@ export const IngressNode = memo(function IngressNode({ id, data, selected }: Nod
         >
           {d.kind === 'all' ? (
             <Globe className="h-4.5 w-4.5" />
+          ) : d.kind === 'cidr' ? (
+            <Shield className="h-4 w-4" />
           ) : d.kind === 'geo' ? (
             <span className="leading-none">{geoCodeIcon(d.geoCode)}</span>
           ) : (

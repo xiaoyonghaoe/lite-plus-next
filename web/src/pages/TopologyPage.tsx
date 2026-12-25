@@ -46,11 +46,15 @@ import {
 } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
+import { apiRequest } from '@/api/client';
 import {
   useSaveTopologyLayoutMutation,
   useTopologyGraph,
 } from '@/api/endpoints';
 import type {
+  OutboundItem,
+  OutboundProbeNodeResult,
+  PingProbeResult,
   RouteGroup,
   RouteGroupInput,
   RouteHitTestResult,
@@ -63,6 +67,7 @@ import {
   buildTopologyFlowGraph,
   buildTraceHighlight,
   type ActiveTraceHighlight,
+  type EdgeLatencyInfo,
   type IngressNodeData,
   type ServerNodeData,
   type SpawnedCidrIngress,
@@ -131,9 +136,12 @@ function TopologyCanvasInner() {
   // Staged batch operations (applied safely via Dry-Run -> Commit)
   const [stagedOps, setStagedOps] = useState<TopologyOperation[]>([]);
 
-  // Positions, per-edge fine-tuning offsets & hidden servers (saved vs local draft)
+  // Positions, per-edge fine-tuning offsets, live edge latencies & hidden servers
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [edgeOffsets, setEdgeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [edgeLatencies, setEdgeLatencies] = useState<Record<string, EdgeLatencyInfo>>({});
+  const autoProbedRef = useRef<Set<string>>(new Set());
+  const probingRef = useRef<Set<string>>(new Set());
   const [savedHiddenServers, setSavedHiddenServers] = useState<string[]>([]);
   const [hiddenServerUuids, setHiddenServerUuids] = useState<string[]>([]);
   const [selectedHiddenServer, setSelectedHiddenServer] = useState<string>('');
@@ -556,9 +564,266 @@ function TopologyCanvasInner() {
     [effectiveSnapshot],
   );
 
+  const handleProbeEdgeLatency = useCallback(
+    async (edgeId: string, silent = false) => {
+      const snap = effectiveSnapshot;
+      const edge = edgesRef.current.find((e) => e.id === edgeId);
+      if (!snap || !edge) return;
+      if (probingRef.current.has(edgeId)) return;
+      probingRef.current.add(edgeId);
+
+      setEdgeLatencies((prev) => ({
+        ...prev,
+        [edgeId]: {
+          status: 'loading',
+          rttMs: prev[edgeId]?.rttMs ?? null,
+          detail: prev[edgeId]?.detail,
+        },
+      }));
+
+      const meta = ((edge.data as TopologyEdgeData | undefined)?.meta ?? {}) as Record<
+        string,
+        unknown
+      >;
+      const kind = String(meta.kind ?? '');
+
+      const formatHostPort = (host: string, port: number | string) => {
+        const clean = host.trim();
+        if (!clean) return '';
+        return clean.includes(':') && !clean.startsWith('[')
+          ? `[${clean}]:${port}`
+          : `${clean}:${port}`;
+      };
+
+      const runTcpPing = async (nodeUuid: string, target: string) => {
+        const res = await apiRequest<PingProbeResult>('/api/v1/monitor/ping', {
+          method: 'POST',
+          body: {
+            node_uuid: nodeUuid,
+            target,
+            mode: 'tcping',
+            count: 2,
+            timeout_sec: 3,
+          },
+        });
+        if (!res.ok) {
+          return {
+            status: 'error' as const,
+            rttMs: null,
+            detail: res.error || `TCP 探测失败 (${target})`,
+          };
+        }
+        return {
+          status: 'ok' as const,
+          rttMs: res.avg_rtt_ms,
+          detail: `TCP ${Math.round(res.avg_rtt_ms)} ms (${target})`,
+        };
+      };
+
+      const runInboundProbe = async (inboundId: string, nodeUuid: string) => {
+        const draft = await apiRequest<Partial<OutboundItem>>('/api/v1/outbounds/from-inbound', {
+          method: 'POST',
+          body: { inbound_id: inboundId },
+        });
+        const probe = await apiRequest<{ results: OutboundProbeNodeResult[] }>(
+          '/api/v1/outbounds/probe',
+          {
+            method: 'POST',
+            body: { draft, node_uuids: [nodeUuid] },
+          },
+        );
+        const first = probe.results[0];
+        if (!first || !first.ok) {
+          return {
+            status: 'error' as const,
+            rttMs: null,
+            detail: first?.error_detail || first?.error_category || '入站探测不可达',
+          };
+        }
+        const rtt =
+          typeof first.tcp_rtt_ms === 'number'
+            ? first.tcp_rtt_ms
+            : typeof first.http_rtt_ms === 'number'
+              ? first.http_rtt_ms
+              : null;
+        return {
+          status: 'ok' as const,
+          rttMs: rtt,
+          detail:
+            typeof first.http_rtt_ms === 'number' && typeof first.tcp_rtt_ms === 'number'
+              ? `TCP ${Math.round(first.tcp_rtt_ms)} ms · HTTP ${Math.round(first.http_rtt_ms)} ms`
+              : `探测正常 (${rtt !== null ? `${Math.round(rtt)} ms` : 'ok'})`,
+        };
+      };
+
+      try {
+        let nextInfo: EdgeLatencyInfo;
+
+        // 1. Outbound / Routing / Linkage / Failover / Chain edges
+        if (
+          kind === 'direct_binding' ||
+          kind === 'group_rule' ||
+          kind === 'group_final' ||
+          kind === 'failover' ||
+          kind === 'outbound_link' ||
+          kind === 'outbound_chain'
+        ) {
+          const outboundId = typeof meta.outboundId === 'string' ? meta.outboundId : '';
+          const ob = snap.outbounds.find((o) => o.id === outboundId);
+          let relayNodeUuid =
+            typeof meta.relayNodeUuid === 'string' ? meta.relayNodeUuid : '';
+          if (!relayNodeUuid && typeof meta.groupId === 'string') {
+            const grp = snap.route_groups.find((g) => g.id === meta.groupId);
+            const bInb = snap.inbounds.find((i) => i.id === grp?.bindings[0]?.inbound_id);
+            if (bInb?.node_uuid) relayNodeUuid = bInb.node_uuid;
+          }
+          if (!relayNodeUuid && ob?.node_uuids?.[0]) {
+            relayNodeUuid = ob.node_uuids[0];
+          }
+          if (!relayNodeUuid) {
+            const landingNode = ob?.source_inbound_id
+              ? snap.inbounds.find((i) => i.id === ob.source_inbound_id)?.node_uuid
+              : undefined;
+            relayNodeUuid =
+              snap.servers.find((s) => s.online && s.uuid !== landingNode)?.uuid ??
+              snap.servers.find((s) => s.online)?.uuid ??
+              '';
+          }
+
+          if (!ob) {
+            nextInfo = { status: 'error', rttMs: null, detail: '未找到关联出站' };
+          } else if (!relayNodeUuid) {
+            nextInfo = { status: 'error', rttMs: null, detail: '无在线节点可执行延迟探测' };
+          } else if (!ob.id.startsWith('draft-')) {
+            const probe = await apiRequest<{ results: OutboundProbeNodeResult[] }>(
+              '/api/v1/outbounds/probe',
+              {
+                method: 'POST',
+                body: { outbound_id: ob.id, node_uuids: [relayNodeUuid] },
+              },
+            );
+            const first = probe.results[0];
+            if (!first || !first.ok) {
+              nextInfo = {
+                status: 'error',
+                rttMs: null,
+                detail: first?.error_detail || first?.error_category || `出站 ${ob.tag} 不可达`,
+              };
+            } else {
+              const rtt =
+                typeof first.tcp_rtt_ms === 'number'
+                  ? first.tcp_rtt_ms
+                  : typeof first.http_rtt_ms === 'number'
+                    ? first.http_rtt_ms
+                    : null;
+              const detailParts: string[] = [];
+              if (typeof first.tcp_rtt_ms === 'number') {
+                detailParts.push(`TCP ${Math.round(first.tcp_rtt_ms)} ms`);
+              }
+              if (typeof first.http_rtt_ms === 'number') {
+                detailParts.push(`HTTP ${Math.round(first.http_rtt_ms)} ms`);
+              }
+              nextInfo = {
+                status: 'ok',
+                rttMs: rtt,
+                detail: `${ob.tag} · ${detailParts.join(' · ') || '已连通'}`,
+              };
+            }
+          } else {
+            // Unsaved draft outbound: TCP ping target address:port from relay node
+            const target = formatHostPort(ob.address, ob.port);
+            if (!target) {
+              nextInfo = { status: 'error', rttMs: null, detail: '目标地址为空，请先保存下发后再测' };
+            } else {
+              nextInfo = await runTcpPing(relayNodeUuid, target);
+            }
+          }
+        }
+        // 2. Inbound -> RouteGroup local binding edge
+        else if (kind === 'route_group_binding') {
+          const src = meta.source as RouteSourceRef | undefined;
+          const inb = src ? snap.inbounds.find((i) => i.id === src.inbound_id) : undefined;
+          const srv = inb ? snap.servers.find((s) => s.uuid === inb.node_uuid) : undefined;
+          if (!inb || !srv || !srv.online) {
+            nextInfo = { status: 'error', rttMs: null, detail: '所属节点离线' };
+          } else if (inb.protocol === 'hysteria2' || inb.protocol === 'tuic') {
+            nextInfo = { status: 'ok', rttMs: 0.5, detail: '节点内部路由分发 (<1 ms)' };
+          } else {
+            nextInfo = await runTcpPing(srv.uuid, `127.0.0.1:${inb.port}`);
+          }
+        }
+        // 3. Firewall Ingress edges (All / CIDR / Geo / External / Manual)
+        else {
+          const inboundId = typeof meta.inboundId === 'string' ? meta.inboundId : '';
+          const inb = inboundId ? snap.inbounds.find((i) => i.id === inboundId) : undefined;
+          const manualRule =
+            typeof meta.ruleId === 'string'
+              ? snap.manual_firewall_rules.find((r) => r.id === meta.ruleId)
+              : undefined;
+          const targetNodeUuid = inb?.node_uuid || manualRule?.node_uuid || '';
+          const targetSrv = snap.servers.find((s) => s.uuid === targetNodeUuid);
+          const port = inb?.port ?? (manualRule ? Number(manualRule.port) : 0);
+          const proto = (inb?.protocol || manualRule?.protocol || 'tcp').toLowerCase();
+
+          if (!targetSrv || !port) {
+            nextInfo = { status: 'error', rttMs: null, detail: '未找到目标端口' };
+          } else {
+            const peerNode =
+              kind === 'public'
+                ? snap.servers.find((s) => s.online && s.uuid !== targetSrv.uuid)
+                : undefined;
+            const probeNode =
+              peerNode ??
+              (targetSrv.online ? targetSrv : snap.servers.find((s) => s.online));
+            if (!probeNode) {
+              nextInfo = { status: 'error', rttMs: null, detail: '目标节点离线' };
+            } else if ((proto === 'hysteria2' || proto === 'tuic' || proto === 'udp') && inb) {
+              nextInfo = await runInboundProbe(inb.id, probeNode.uuid);
+            } else {
+              const host =
+                probeNode.uuid === targetSrv.uuid
+                  ? targetSrv.ipv4 || targetSrv.ipv6 || '127.0.0.1'
+                  : targetSrv.ipv4 || targetSrv.ipv6 || '';
+              const target = formatHostPort(host, port);
+              if (!target) {
+                nextInfo = { status: 'error', rttMs: null, detail: '节点尚未上报公网 IP' };
+              } else {
+                nextInfo = await runTcpPing(probeNode.uuid, target);
+              }
+            }
+          }
+        }
+
+        setEdgeLatencies((prev) => ({ ...prev, [edgeId]: nextInfo }));
+        if (!silent) {
+          if (nextInfo.status === 'ok' && nextInfo.rttMs !== null) {
+            toast.success(
+              `延迟测试完成：${nextInfo.rttMs < 1 ? '<1 ms' : `${Math.round(nextInfo.rttMs)} ms`}`,
+            );
+          } else {
+            toast.error(nextInfo.detail || '延迟测试失败');
+          }
+        }
+      } catch (err) {
+        const msg = formatApiError(err);
+        setEdgeLatencies((prev) => ({
+          ...prev,
+          [edgeId]: { status: 'error', rttMs: null, detail: msg },
+        }));
+        if (!silent) {
+          toast.error(`延迟测试失败：${msg}`);
+        }
+      } finally {
+        probingRef.current.delete(edgeId);
+      }
+    },
+    [effectiveSnapshot],
+  );
+
   const graphCallbacksRef = useRef({
     onDeleteEdge: handleDeleteEdgeById,
     onChangeEdgeBend: handleChangeEdgeBend,
+    onProbeEdgeLatency: (edgeId: string) => void handleProbeEdgeLatency(edgeId, false),
     onRemoveGeoIngress: handleRemoveGeoIngress,
     onHideServer: handleHideServer,
     onMoveRule: handleMoveRule,
@@ -569,6 +834,7 @@ function TopologyCanvasInner() {
   graphCallbacksRef.current = {
     onDeleteEdge: handleDeleteEdgeById,
     onChangeEdgeBend: handleChangeEdgeBend,
+    onProbeEdgeLatency: (edgeId: string) => void handleProbeEdgeLatency(edgeId, false),
     onRemoveGeoIngress: handleRemoveGeoIngress,
     onHideServer: handleHideServer,
     onMoveRule: handleMoveRule,
@@ -582,6 +848,8 @@ function TopologyCanvasInner() {
       onDeleteEdge: (edgeId: string) => graphCallbacksRef.current.onDeleteEdge(edgeId),
       onChangeEdgeBend: (edgeId: string, next: { dx: number; dy: number } | null) =>
         graphCallbacksRef.current.onChangeEdgeBend(edgeId, next),
+      onProbeEdgeLatency: (edgeId: string) =>
+        graphCallbacksRef.current.onProbeEdgeLatency(edgeId),
       onRemoveGeoIngress: (id: string) => graphCallbacksRef.current.onRemoveGeoIngress(id),
       onHideServer: (uuid: string) => graphCallbacksRef.current.onHideServer(uuid),
       onMoveRule: (groupId: string, idx: number, dir: -1 | 1) =>
@@ -606,6 +874,7 @@ function TopologyCanvasInner() {
       trace,
       savedPositions: positions,
       edgeOffsets,
+      edgeLatencies,
       hiddenServerUuids: hiddenServerSet,
       callbacks: stableGraphCallbacks,
     });
@@ -617,9 +886,46 @@ function TopologyCanvasInner() {
     trace,
     positions,
     edgeOffsets,
+    edgeLatencies,
     hiddenServerSet,
     stableGraphCallbacks,
   ]);
+
+  edgesRef.current = computedGraph.edges;
+  const edgeIdListKey = useMemo(
+    () => computedGraph.edges.map((e) => e.id).join('|'),
+    [computedGraph.edges],
+  );
+
+  // Auto-probe latency once for newly displayed edges (bounded concurrency = 4)
+  const probeEdgeLatencyRef = useRef(handleProbeEdgeLatency);
+  probeEdgeLatencyRef.current = handleProbeEdgeLatency;
+  useEffect(() => {
+    if (!edgeIdListKey) return;
+    const pendingIds = edgeIdListKey
+      .split('|')
+      .filter((id) => id && !autoProbedRef.current.has(id));
+    if (pendingIds.length === 0) return;
+
+    let cancelled = false;
+    const queue = [...pendingIds];
+    const worker = async () => {
+      while (!cancelled && queue.length > 0) {
+        const nextId = queue.shift();
+        if (nextId && !autoProbedRef.current.has(nextId)) {
+          autoProbedRef.current.add(nextId);
+          await probeEdgeLatencyRef.current(nextId, true);
+        }
+      }
+    };
+    const concurrency = Math.min(4, queue.length);
+    for (let i = 0; i < concurrency; i++) {
+      void worker();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [edgeIdListKey]);
 
   // Auto-run Dagre layout the very first time if backend had no saved positions
   const didAutoLayoutRef = useRef(false);

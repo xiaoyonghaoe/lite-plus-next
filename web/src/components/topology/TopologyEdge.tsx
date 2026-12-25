@@ -5,7 +5,7 @@ import {
   useReactFlow,
   type EdgeProps,
 } from '@xyflow/react';
-import { GripVertical, RotateCcw, X } from 'lucide-react';
+import { GripVertical, Loader2, RotateCcw, X } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { cn } from '@/lib/utils';
 import type { TopologyEdgeData } from './graphBuilder';
@@ -94,7 +94,35 @@ export function TopologyEdge({
   const stroke = TONE_COLOR[d.tone] ?? TONE_COLOR.blue;
   const isActive = hovered || selected || Boolean(draggingOffset) || Boolean(d.traceHit);
   const strokeWidth = d.traceHit ? 4.5 : isActive ? 3.8 : 3;
-  const showLabel = Boolean(d.label) && !d.dimmed && isActive;
+  const latency = d.latency;
+  const hasLatency = Boolean(latency);
+  const showPill = !d.dimmed && (hasLatency || isActive);
+
+  const latencyDotColor = (() => {
+    if (d.traceHit) return '#ffffff';
+    if (!latency) return stroke;
+    if (latency.status === 'loading') return '#3b82f6';
+    if (latency.status === 'error' || latency.rttMs === null) return '#ef4444';
+    if (latency.rttMs < 100) return '#22c55e';
+    if (latency.rttMs < 250) return '#f59e0b';
+    return '#ef4444';
+  })();
+
+  const latencyText = (() => {
+    if (!latency) return '点击测延迟';
+    if (latency.status === 'loading') {
+      return latency.rttMs !== null ? `${Math.round(latency.rttMs)} ms` : '测速中...';
+    }
+    if (latency.status === 'error' || latency.rttMs === null) return '不可达';
+    if (latency.rttMs < 1) return '<1 ms';
+    return `${Math.round(latency.rttMs)} ms`;
+  })();
+
+  const pillTooltip = (() => {
+    if (latency?.status === 'loading') return '正在探测实时延迟...';
+    if (latency?.detail) return `${latency.detail} · 点击重新测试延迟，拖动可微调连线`;
+    return '点击重新测试延迟，拖动可微调连线，双击还原默认弧度';
+  })();
 
   const handleDragStart = (e: ReactPointerEvent<HTMLElement | SVGPathElement>) => {
     if ((e.target as HTMLElement).closest?.('button')) return;
@@ -125,6 +153,8 @@ export function TopologyEdge({
       window.removeEventListener('pointerup', onUp);
       if (moved) {
         d.onChangeBend?.(id, latest);
+      } else {
+        d.onProbeLatency?.(id);
       }
       setDraggingOffset(null);
     };
@@ -153,18 +183,18 @@ export function TopologyEdge({
             : 'animate-[dashflow_1.15s_linear_infinite]',
         )}
       />
-      {/* Wide transparent hover & drag hit area along the entire curve */}
+      {/* Wide transparent hover, click-to-retest & drag hit area along the entire curve */}
       <path
         d={edgePath}
         fill="none"
         stroke="transparent"
         strokeWidth={18}
-        className="react-flow__edge-interaction cursor-grab active:cursor-grabbing"
+        className="react-flow__edge-interaction cursor-pointer active:cursor-grabbing"
         onMouseEnter={enterHover}
         onMouseLeave={leaveHover}
         onPointerDown={handleDragStart}
       />
-      {showLabel && (
+      {showPill && (
         <EdgeLabelRenderer>
           <div
             onMouseEnter={enterHover}
@@ -174,26 +204,36 @@ export function TopologyEdge({
               e.stopPropagation();
               if (hasOffset) d.onChangeBend?.(id, null);
             }}
-            title="拖动可微调连线位置，双击还原默认弧度"
+            title={pillTooltip}
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: 'all',
-              zIndex: 40,
+              zIndex: isActive ? 45 : 30,
             }}
             className={cn(
-              'nodrag nopan inline-flex items-center gap-1 rounded-full border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--topo-fg)] shadow-lg transition-all hover:border-blue-500 cursor-grab active:cursor-grabbing select-none',
+              'nodrag nopan inline-flex items-center gap-1 rounded-full border border-[var(--topo-border)] bg-[var(--topo-surface)]/95 px-2 py-0.5 text-[10.5px] font-mono font-medium text-[var(--topo-fg)] shadow-md backdrop-blur-sm transition-all hover:border-blue-500 cursor-pointer active:cursor-grabbing select-none',
               (selected || draggingOffset) && 'border-blue-500 ring-2 ring-blue-500/25',
-              d.traceHit && 'bg-blue-600 text-white border-blue-500 shadow-[0_0_14px_rgba(59,130,246,0.65)]',
+              latency?.status === 'error' &&
+                !d.traceHit &&
+                'border-rose-500/45 text-rose-500',
+              d.traceHit &&
+                'bg-blue-600 text-white border-blue-500 shadow-[0_0_14px_rgba(59,130,246,0.65)]',
             )}
           >
-            <GripVertical className="h-2.5 w-2.5 text-[var(--topo-fg-muted)] shrink-0 -ml-0.5" />
-            <span
-              className="h-1.5 w-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: d.traceHit ? '#ffffff' : stroke }}
-            />
-            <span className="whitespace-nowrap">{d.label}</span>
-            {hasOffset && d.onChangeBend && (
+            {isActive && (
+              <GripVertical className="h-2.5 w-2.5 text-[var(--topo-fg-muted)] shrink-0 -ml-0.5" />
+            )}
+            {latency?.status === 'loading' ? (
+              <Loader2 className="h-2.5 w-2.5 animate-spin text-blue-500 shrink-0" />
+            ) : (
+              <span
+                className="h-1.5 w-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: latencyDotColor }}
+              />
+            )}
+            <span className="whitespace-nowrap tabular-nums">{latencyText}</span>
+            {isActive && hasOffset && d.onChangeBend && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -206,7 +246,7 @@ export function TopologyEdge({
                 <RotateCcw className="h-2.5 w-2.5" />
               </button>
             )}
-            {d.onDelete && (
+            {isActive && d.onDelete && (
               <button
                 type="button"
                 onClick={(e) => {

@@ -79,6 +79,12 @@ export interface ExternalOutboundNodeData extends Record<string, unknown> {
   traceHit?: boolean;
 }
 
+export interface EdgeLatencyInfo {
+  status: 'loading' | 'ok' | 'error';
+  rttMs: number | null;
+  detail?: string;
+}
+
 export interface TopologyEdgeData extends Record<string, unknown> {
   category: 'firewall' | 'linkage' | 'routing' | 'chain' | 'failover';
   tone: 'green' | 'cyan' | 'amber' | 'blue' | 'violet' | 'pink';
@@ -88,9 +94,11 @@ export interface TopologyEdgeData extends Record<string, unknown> {
   dimmed?: boolean;
   traceHit?: boolean;
   bendOffset?: { dx: number; dy: number };
+  latency?: EdgeLatencyInfo;
   meta?: Record<string, unknown>;
   onDelete?: (edgeId: string) => void;
   onChangeBend?: (edgeId: string, next: { dx: number; dy: number } | null) => void;
+  onProbeLatency?: (edgeId: string) => void;
 }
 
 /**
@@ -450,10 +458,12 @@ export interface BuildGraphOptions {
   trace: ActiveTraceHighlight | null;
   savedPositions: Record<string, { x: number; y: number }>;
   edgeOffsets?: Record<string, { dx: number; dy: number }>;
+  edgeLatencies?: Record<string, EdgeLatencyInfo>;
   hiddenServerUuids?: Set<string>;
   callbacks: {
     onDeleteEdge: (edgeId: string) => void;
     onChangeEdgeBend?: (edgeId: string, next: { dx: number; dy: number } | null) => void;
+    onProbeEdgeLatency?: (edgeId: string) => void;
     onRemoveGeoIngress: (id: string) => void;
     onHideServer?: (serverUuid: string) => void;
     onMoveRule: (groupId: string, idx: number, dir: -1 | 1) => void;
@@ -475,6 +485,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     trace,
     savedPositions,
     edgeOffsets,
+    edgeLatencies,
     hiddenServerUuids,
     callbacks,
   } = opts;
@@ -764,8 +775,10 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
         dimmed: trace ? !isTraceHit : dimmedByView,
         traceHit: isTraceHit,
         bendOffset: edgeOffsets?.[id],
+        latency: edgeLatencies?.[id],
         onDelete: callbacks.onDeleteEdge,
         onChangeBend: callbacks.onChangeEdgeBend,
+        onProbeLatency: callbacks.onProbeEdgeLatency,
       },
     });
   };
@@ -945,7 +958,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
       }
       if (rule.failover_policy === 'failover' && rule.backup_outbound_tag) {
         const bk = resolveOutboundTarget(rule.backup_outbound_tag);
-        if (bk) {
+          if (bk) {
           pushEdge(
             `rt:fo:${g.id}:${rule.id}`,
             `rg:${g.id}`,
@@ -957,7 +970,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
               tone: 'amber',
               dashed: true,
               label: `备线 · ${rule.backup_outbound_tag}`,
-              meta: { kind: 'failover', groupId: g.id, ruleId: rule.id },
+              meta: { kind: 'failover', groupId: g.id, ruleId: rule.id, outboundId: bk.ob?.id },
             },
           );
         }

@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,11 +12,13 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
@@ -1632,82 +1635,331 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 	return result
 }
 
+func normalizeISP(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "telecom", "ct":
+		return "telecom"
+	case "unicom", "cu":
+		return "unicom"
+	case "mobile", "cm":
+		return "mobile"
+	default:
+		return ""
+	}
+}
+
+func hasStandaloneToken(upper, token string) bool {
+	if token == "" {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(upper, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if part == token {
+			return true
+		}
+	}
+	return false
+}
+
+type hopSignal struct {
+	carrier    string
+	isProvOnly bool
+	provASN    string
+
+	cn2, ct163, ctProv                                   bool
+	cu9929, cu10099, cu4837, cuIntlOrg, cuCNOrg, cuProv bool
+	cmCmin2, cmCmi, cmCmnet, cmProv                      bool
+}
+
+type handoverCarrierSignals struct {
+	present bool
+	sig     hopSignal
+}
+
+type handoverSignals struct {
+	telecom handoverCarrierSignals
+	unicom  handoverCarrierSignals
+	mobile  handoverCarrierSignals
+}
+
+func parseHopSignal(h wsproto.TracerouteHop) hopSignal {
+	ip := strings.TrimSpace(h.IP)
+	asn := normalizeASN(h.ASN)
+	upperOrg := strings.ToUpper(strings.TrimSpace(h.Org))
+
+	var s hopSignal
+
+	// 1. Backbone ASN and Tier-1 IP prefixes (ASN > IP prefix on cross-carrier conflict;
+	//    same-carrier signals overlay so e.g. 59.43.x.x + AS4134 retains CN2 GT).
+	switch asn {
+	case "AS4809":
+		s.carrier = "telecom"
+		s.cn2 = true
+	case "AS4134":
+		s.carrier = "telecom"
+		s.ct163 = true
+	case "AS9929":
+		s.carrier = "unicom"
+		s.cu9929 = true
+	case "AS10099":
+		s.carrier = "unicom"
+		s.cu10099 = true
+	case "AS4837":
+		s.carrier = "unicom"
+		s.cu4837 = true
+	case "AS58807":
+		s.carrier = "mobile"
+		s.cmCmin2 = true
+	case "AS58453":
+		s.carrier = "mobile"
+		s.cmCmi = true
+	case "AS9808":
+		s.carrier = "mobile"
+		s.cmCmnet = true
+	}
+
+	ipCarrier := ""
+	var ipCN2, ipCT163, ipCU9929, ipCU4837, ipCMCMI bool
+	switch {
+	case strings.HasPrefix(ip, "59.43."):
+		ipCarrier = "telecom"
+		ipCN2 = true
+	case strings.HasPrefix(ip, "202.97."):
+		ipCarrier = "telecom"
+		ipCT163 = true
+	case strings.HasPrefix(ip, "218.105.") || strings.HasPrefix(ip, "210.51."):
+		ipCarrier = "unicom"
+		ipCU9929 = true
+	case strings.HasPrefix(ip, "219.158."):
+		ipCarrier = "unicom"
+		ipCU4837 = true
+	case strings.HasPrefix(ip, "223.120.") || strings.HasPrefix(ip, "221.183."):
+		ipCarrier = "mobile"
+		ipCMCMI = true
+	}
+	if ipCarrier != "" && (s.carrier == "" || s.carrier == ipCarrier) {
+		if s.carrier == "" {
+			s.carrier = ipCarrier
+		}
+		s.cn2 = s.cn2 || ipCN2
+		s.ct163 = s.ct163 || ipCT163
+		s.cu9929 = s.cu9929 || ipCU9929
+		s.cu4837 = s.cu4837 || ipCU4837
+		s.cmCmi = s.cmCmi || ipCMCMI
+	}
+
+	// 2. Provincial ASNs.
+	provCarrier := ""
+	switch asn {
+	case "AS4847", "AS4812":
+		provCarrier = "telecom"
+	case "AS4808":
+		provCarrier = "unicom"
+	case "AS56048":
+		provCarrier = "mobile"
+	}
+	if provCarrier != "" && (s.carrier == "" || s.carrier == provCarrier) {
+		if s.carrier == "" {
+			s.carrier = provCarrier
+		}
+		switch provCarrier {
+		case "telecom":
+			s.ctProv = true
+		case "unicom":
+			s.cuProv = true
+		case "mobile":
+			s.cmProv = true
+		}
+		if s.provASN == "" {
+			s.provASN = asn
+		}
+	}
+
+	// 3. Org text (only applied when not conflicting with locked carrier).
+	if upperOrg != "" {
+		if (strings.Contains(upperOrg, "CHINATELECOM-BJ") || strings.Contains(upperOrg, "CHINANET-BJ")) &&
+			(s.carrier == "" || s.carrier == "telecom") {
+			if s.carrier == "" {
+				s.carrier = "telecom"
+			}
+			s.ctProv = true
+		}
+		if (strings.Contains(upperOrg, "UNICOM-BJ") || strings.Contains(upperOrg, "CNCGROUP-BJ")) &&
+			(s.carrier == "" || s.carrier == "unicom") {
+			if s.carrier == "" {
+				s.carrier = "unicom"
+			}
+			s.cuProv = true
+		}
+		if (strings.Contains(upperOrg, "UNICOM-HK") ||
+			strings.Contains(upperOrg, "CHINA UNICOM GLOBAL") ||
+			strings.Contains(upperOrg, "UNICOM GLOBAL") ||
+			hasStandaloneToken(upperOrg, "CUG")) &&
+			(s.carrier == "" || s.carrier == "unicom") {
+			if s.carrier == "" {
+				s.carrier = "unicom"
+			}
+			s.cuIntlOrg = true
+		}
+		if (strings.Contains(upperOrg, "UNICOM-CN") ||
+			strings.Contains(upperOrg, "CNC-BACKBONE") ||
+			(strings.Contains(upperOrg, "CNCGROUP") && !strings.Contains(upperOrg, "CNCGROUP-BJ")) ||
+			(strings.Contains(upperOrg, "CHINA UNICOM") &&
+				!strings.Contains(upperOrg, "HK") &&
+				!strings.Contains(upperOrg, "HONG KONG") &&
+				!strings.Contains(upperOrg, "GLOBAL") &&
+				!strings.Contains(upperOrg, "UNICOM-BJ"))) &&
+			(s.carrier == "" || s.carrier == "unicom") {
+			if s.carrier == "" {
+				s.carrier = "unicom"
+			}
+			s.cuCNOrg = true
+		}
+	}
+
+	// 4. Exact isProvOnly classification.
+	switch s.carrier {
+	case "telecom":
+		s.isProvOnly = s.ctProv && !s.cn2 && !s.ct163
+	case "unicom":
+		s.isProvOnly = s.cuProv && !s.cu9929 && !s.cu10099 && !s.cu4837 && !s.cuIntlOrg && !s.cuCNOrg
+	case "mobile":
+		s.isProvOnly = s.cmProv && !s.cmCmin2 && !s.cmCmi && !s.cmCmnet
+	}
+
+	return s
+}
+
+func mergeHopSignal(dst *hopSignal, src hopSignal) {
+	dst.cn2 = dst.cn2 || src.cn2
+	dst.ct163 = dst.ct163 || src.ct163
+	dst.ctProv = dst.ctProv || src.ctProv
+	dst.cu9929 = dst.cu9929 || src.cu9929
+	dst.cu10099 = dst.cu10099 || src.cu10099
+	dst.cu4837 = dst.cu4837 || src.cu4837
+	dst.cuIntlOrg = dst.cuIntlOrg || src.cuIntlOrg
+	dst.cuCNOrg = dst.cuCNOrg || src.cuCNOrg
+	dst.cuProv = dst.cuProv || src.cuProv
+	dst.cmCmin2 = dst.cmCmin2 || src.cmCmin2
+	dst.cmCmi = dst.cmCmi || src.cmCmi
+	dst.cmCmnet = dst.cmCmnet || src.cmCmnet
+	dst.cmProv = dst.cmProv || src.cmProv
+	if dst.provASN == "" && src.provASN != "" {
+		dst.provASN = src.provASN
+	}
+}
+
+func mergeIntoHandover(h *handoverSignals, sig hopSignal) {
+	switch sig.carrier {
+	case "telecom":
+		h.telecom.present = true
+		mergeHopSignal(&h.telecom.sig, sig)
+	case "unicom":
+		h.unicom.present = true
+		mergeHopSignal(&h.unicom.sig, sig)
+	case "mobile":
+		h.mobile.present = true
+		mergeHopSignal(&h.mobile.sig, sig)
+	}
+}
+
+func formatHandoverSummary(h handoverSignals) string {
+	var parts []string
+	if h.telecom.present {
+		var tags []string
+		if h.telecom.sig.cn2 {
+			tags = append(tags, "CN2")
+		}
+		if h.telecom.sig.ct163 {
+			tags = append(tags, "163")
+		}
+		if h.telecom.sig.provASN != "" {
+			tags = append(tags, h.telecom.sig.provASN)
+		}
+		if len(tags) > 0 {
+			parts = append(parts, "电信 ("+strings.Join(tags, "/")+")")
+		} else {
+			parts = append(parts, "电信")
+		}
+	}
+	if h.unicom.present {
+		var tags []string
+		if h.unicom.sig.cu9929 {
+			tags = append(tags, "9929")
+		}
+		if h.unicom.sig.cu10099 {
+			tags = append(tags, "10099")
+		}
+		if h.unicom.sig.cu4837 {
+			tags = append(tags, "4837")
+		}
+		if len(tags) == 0 {
+			if h.unicom.sig.provASN != "" {
+				tags = append(tags, h.unicom.sig.provASN)
+			} else {
+				tags = append(tags, "互联")
+			}
+		}
+		parts = append(parts, "联通 ("+strings.Join(tags, "/")+")")
+	}
+	if h.mobile.present {
+		var tags []string
+		if h.mobile.sig.cmCmin2 {
+			tags = append(tags, "CMIN2")
+		}
+		if h.mobile.sig.cmCmi {
+			tags = append(tags, "CMI")
+		}
+		if h.mobile.sig.cmCmnet {
+			tags = append(tags, "CMNET")
+		}
+		if h.mobile.sig.provASN != "" {
+			tags = append(tags, h.mobile.sig.provASN)
+		}
+		if len(tags) > 0 {
+			parts = append(parts, "移动 ("+strings.Join(tags, "/")+")")
+		} else {
+			parts = append(parts, "移动")
+		}
+	}
+	return strings.Join(parts, "、")
+}
+
+func fallbackRouteLabel(val, def string) string {
+	if val != "" {
+		return val
+	}
+	return def
+}
+
 func classifyRouteFromHops(isp string, hops []wsproto.TracerouteHop) ReturnRouteResult {
-	var seen5943, seen20297, seen163, seen9929, seen10099, seen4837, seen58807, seen58453, seen9808 bool
-	var seenTelecomProv, seenUnicomProv, seenUnicomIntlOrg, seenUnicomCNOrg bool
-	var hasValidIP bool
+	ordered := make([]wsproto.TracerouteHop, len(hops))
+	copy(ordered, hops)
+	slices.SortStableFunc(ordered, func(a, b wsproto.TracerouteHop) int {
+		aPos := a.TTL > 0
+		bPos := b.TTL > 0
+		if aPos != bPos {
+			if aPos {
+				return -1
+			}
+			return 1
+		}
+		if aPos {
+			return cmp.Compare(a.TTL, b.TTL)
+		}
+		return 0
+	})
 
-	for _, h := range hops {
+	hasValidIP := false
+	validSignals := make([]hopSignal, 0, len(ordered))
+	for _, h := range ordered {
 		ip := strings.TrimSpace(h.IP)
-		if ip != "" && ip != "*" {
-			hasValidIP = true
+		if ip == "" || ip == "*" {
+			continue
 		}
-		asn := normalizeASN(h.ASN)
-		upperOrg := strings.ToUpper(strings.TrimSpace(h.Org))
-
-		// Tier-1 IP signature prefixes for China carriers
-		if strings.HasPrefix(ip, "59.43.") {
-			seen5943 = true
-		}
-		if strings.HasPrefix(ip, "202.97.") {
-			seen20297 = true
-		}
-		if strings.HasPrefix(ip, "218.105.") || strings.HasPrefix(ip, "210.51.") {
-			seen9929 = true
-		}
-		if strings.HasPrefix(ip, "219.158.") {
-			seen4837 = true
-		}
-		if strings.HasPrefix(ip, "223.120.") || strings.HasPrefix(ip, "221.183.") {
-			seen58453 = true
-		}
-
-		switch asn {
-		case "AS4809":
-			seen5943 = true
-		case "AS4134":
-			seen163 = true
-		case "AS9929":
-			seen9929 = true
-		case "AS10099":
-			seen10099 = true
-		case "AS4837":
-			seen4837 = true
-		case "AS58807":
-			seen58807 = true
-		case "AS58453":
-			seen58453 = true
-		case "AS9808":
-			seen9808 = true
-		case "AS4847":
-			seenTelecomProv = true
-		case "AS4808":
-			seenUnicomProv = true
-		}
-
-		if upperOrg != "" {
-			if strings.Contains(upperOrg, "CHINATELECOM-BJ") || strings.Contains(upperOrg, "CHINANET-BJ") {
-				seenTelecomProv = true
-			}
-			if strings.Contains(upperOrg, "UNICOM-BJ") || strings.Contains(upperOrg, "CNCGROUP-BJ") {
-				seenUnicomProv = true
-			}
-			if strings.Contains(upperOrg, "UNICOM-HK") ||
-				strings.Contains(upperOrg, "CHINA UNICOM GLOBAL") ||
-				strings.Contains(upperOrg, "UNICOM GLOBAL") ||
-				strings.Contains(upperOrg, "CUG") {
-				seenUnicomIntlOrg = true
-			}
-			if strings.Contains(upperOrg, "UNICOM-CN") ||
-				strings.Contains(upperOrg, "CNC-BACKBONE") ||
-				strings.Contains(upperOrg, "CNCGROUP") ||
-				(strings.Contains(upperOrg, "CHINA UNICOM") &&
-					!strings.Contains(upperOrg, "HK") &&
-					!strings.Contains(upperOrg, "HONG KONG") &&
-					!strings.Contains(upperOrg, "GLOBAL")) {
-				seenUnicomCNOrg = true
-			}
-		}
+		hasValidIP = true
+		validSignals = append(validSignals, parseHopSignal(h))
 	}
 
 	if !hasValidIP {
@@ -1718,120 +1970,132 @@ func classifyRouteFromHops(isp string, hops []wsproto.TracerouteHop) ReturnRoute
 		}
 	}
 
-	ispNorm := strings.ToLower(strings.TrimSpace(isp))
-
-	// 1. Target ISP high-confidence backbone match.
-	switch ispNorm {
-	case "telecom", "ct":
-		if seen5943 && !seen20297 && !seen163 {
-			return ReturnRouteResult{Route: "CN2 GIA", Confidence: "high"}
-		}
-		if seen5943 && (seen20297 || seen163) {
-			return ReturnRouteResult{Route: "CN2 GT", Confidence: "high"}
-		}
-		if seen20297 || seen163 {
-			return ReturnRouteResult{Route: "163", Confidence: "high"}
-		}
-	case "unicom", "cu":
-		if seen9929 && seen10099 {
-			return ReturnRouteResult{Route: "CUG VIP", Confidence: "high"}
-		}
-		if seen9929 {
-			return ReturnRouteResult{Route: "9929", Confidence: "high"}
-		}
-		if seen10099 && seen4837 {
-			return ReturnRouteResult{Route: "CUG 优化", Confidence: "high"}
-		}
-		if seen4837 {
-			return ReturnRouteResult{Route: "4837", Confidence: "high"}
-		}
-	case "mobile", "cm":
-		if seen58807 {
-			return ReturnRouteResult{Route: "CMIN2", Confidence: "high"}
-		}
-		if seen58453 {
-			return ReturnRouteResult{Route: "CMI", Confidence: "high"}
-		}
-		if seen9808 {
-			return ReturnRouteResult{Route: "CMNET", Confidence: "high"}
+	startIdx := -1
+	primaryCarrier := ""
+	// Pass 1: first non-provincial-only carrier hop.
+	for i, sig := range validSignals {
+		if sig.carrier != "" && !sig.isProvOnly {
+			startIdx = i
+			primaryCarrier = sig.carrier
+			break
 		}
 	}
-
-	// 2. Cross-carrier or unspecified-ISP high-confidence backbone match.
-	autoRoute := ""
-	switch {
-	case seen5943 && !seen20297 && !seen163:
-		autoRoute = "CN2 GIA"
-	case seen5943 && (seen20297 || seen163):
-		autoRoute = "CN2 GT"
-	case seen58807:
-		autoRoute = "CMIN2"
-	case seen9929 && seen10099:
-		autoRoute = "CUG VIP"
-	case seen9929:
-		autoRoute = "9929"
-	case seen10099 && seen4837:
-		autoRoute = "CUG 优化"
-	case seen58453:
-		autoRoute = "CMI"
-	case seen4837:
-		autoRoute = "4837"
-	case seen20297 || seen163:
-		autoRoute = "163"
-	case seen9808:
-		autoRoute = "CMNET"
-	}
-	if autoRoute != "" {
-		reason := ""
-		if ispNorm != "" {
-			reason = "跨网命中实际骨干线路"
-		}
-		return ReturnRouteResult{Route: autoRoute, Confidence: "high", Reason: reason}
-	}
-
-	// 3. Partial provincial ASN / organization hints.
-	if (seenUnicomIntlOrg && seenUnicomCNOrg) || (seenUnicomCNOrg && seenUnicomProv) {
-		if seenTelecomProv || ispNorm == "telecom" || ispNorm == "ct" {
-			return ReturnRouteResult{
-				Route:      "联通借道 (未区分9929/4837)",
-				Confidence: "partial",
-				Reason:     "捕获联通国际/国内互联与电信省网跳，中间区分跳超时未捕获",
+	// Pass 2: fallback to first carrier hop (including provincial-only).
+	if startIdx < 0 {
+		for i, sig := range validSignals {
+			if sig.carrier != "" {
+				startIdx = i
+				primaryCarrier = sig.carrier
+				break
 			}
 		}
-		return ReturnRouteResult{
-			Route:      "联通 (未区分9929/4837)",
-			Confidence: "partial",
-			Reason:     "捕获联通互联/省网跳，但未捕获 AS9929 或 AS4837 骨干跳",
-		}
 	}
-	if seenTelecomProv {
+	if startIdx < 0 {
 		return ReturnRouteResult{
-			Route:      "电信 (仅见 AS4847)",
-			Confidence: "partial",
-			Reason:     "仅捕获电信省网/城域跳，未捕获 CN2/163 骨干跳",
-		}
-	}
-	if seenUnicomProv {
-		return ReturnRouteResult{
-			Route:      "联通 (仅见 AS4808)",
-			Confidence: "partial",
-			Reason:     "仅捕获联通省网/城域跳，未捕获 9929/4837 骨干跳",
-		}
-	}
-	if seenUnicomIntlOrg || seenUnicomCNOrg {
-		return ReturnRouteResult{
-			Route:      "联通 (未区分9929/4837)",
-			Confidence: "partial",
-			Reason:     "仅捕获联通组织归属跳，未捕获骨干 ASN",
+			Route:      "UNKNOWN",
+			Confidence: "none",
+			Reason:     "无有效跳点或全部跳点未识别到 ASN/归属",
 		}
 	}
 
-	// 4. No ASN or organization clue found.
-	return ReturnRouteResult{
-		Route:      "UNKNOWN",
-		Confidence: "none",
-		Reason:     "无有效跳点或全部跳点未识别到 ASN/归属",
+	primary := hopSignal{carrier: primaryCarrier}
+	var handover handoverSignals
+	handedOver := false
+	for i := startIdx; i < len(validSignals); i++ {
+		sig := validSignals[i]
+		if !handedOver {
+			if sig.carrier == primaryCarrier {
+				mergeHopSignal(&primary, sig)
+			} else if sig.carrier != "" {
+				handedOver = true
+				mergeIntoHandover(&handover, sig)
+			}
+		} else if sig.carrier != "" && sig.carrier != primaryCarrier {
+			mergeIntoHandover(&handover, sig)
+		}
 	}
+
+	ispNorm := normalizeISP(isp)
+	var res ReturnRouteResult
+	switch primaryCarrier {
+	case "telecom":
+		switch {
+		case primary.cn2 && !primary.ct163:
+			res = ReturnRouteResult{Route: "CN2 GIA", Confidence: "high"}
+		case primary.cn2 && primary.ct163:
+			res = ReturnRouteResult{Route: "CN2 GT", Confidence: "high"}
+		case primary.ct163:
+			res = ReturnRouteResult{Route: "163", Confidence: "high"}
+		case primary.ctProv:
+			res = ReturnRouteResult{
+				Route:      fmt.Sprintf("电信 (仅见 %s)", fallbackRouteLabel(primary.provASN, "AS4847")),
+				Confidence: "partial",
+				Reason:     "仅捕获电信省网/城域跳，未捕获 CN2/163 骨干跳",
+			}
+		}
+	case "unicom":
+		switch {
+		case primary.cu9929 && primary.cu10099:
+			res = ReturnRouteResult{Route: "CUG VIP", Confidence: "high"}
+		case primary.cu9929:
+			res = ReturnRouteResult{Route: "9929", Confidence: "high"}
+		case primary.cu10099 && primary.cu4837:
+			res = ReturnRouteResult{Route: "CUG 优化", Confidence: "high"}
+		case primary.cu4837:
+			res = ReturnRouteResult{Route: "4837", Confidence: "high"}
+		case primary.cuProv && !primary.cu10099 && !primary.cuIntlOrg && !primary.cuCNOrg:
+			res = ReturnRouteResult{
+				Route:      fmt.Sprintf("联通 (仅见 %s)", fallbackRouteLabel(primary.provASN, "AS4808")),
+				Confidence: "partial",
+				Reason:     "仅捕获联通省网/城域跳，未捕获 9929/4837 骨干跳",
+			}
+		default:
+			isDetour := handover.telecom.present || handover.mobile.present || ispNorm == "telecom" || ispNorm == "mobile"
+			if isDetour {
+				res = ReturnRouteResult{
+					Route:      "联通借道 (未区分9929/4837)",
+					Confidence: "partial",
+					Reason:     "捕获联通国际/国内互联线索，未捕获 AS9929 或 AS4837 骨干跳",
+				}
+			} else {
+				res = ReturnRouteResult{
+					Route:      "联通 (未区分9929/4837)",
+					Confidence: "partial",
+					Reason:     "捕获联通互联/省网跳，但未捕获 AS9929 或 AS4837 骨干跳",
+				}
+			}
+		}
+	case "mobile":
+		switch {
+		case primary.cmCmin2:
+			res = ReturnRouteResult{Route: "CMIN2", Confidence: "high"}
+		case primary.cmCmi:
+			res = ReturnRouteResult{Route: "CMI", Confidence: "high"}
+		case primary.cmCmnet:
+			res = ReturnRouteResult{Route: "CMNET", Confidence: "high"}
+		case primary.cmProv:
+			res = ReturnRouteResult{
+				Route:      fmt.Sprintf("移动 (仅见 %s)", fallbackRouteLabel(primary.provASN, "AS56048")),
+				Confidence: "partial",
+				Reason:     "仅捕获移动省网/城域跳，未捕获 CMIN2/CMI/CMNET 骨干跳",
+			}
+		}
+	}
+
+	if ispNorm != "" && ispNorm != primaryCarrier && res.Confidence == "high" {
+		res.Reason = "跨境段跨网命中实际骨干线路"
+	}
+	if handedOver {
+		if summary := formatHandoverSummary(handover); summary != "" {
+			if res.Reason != "" {
+				res.Reason += "；后段交接" + summary + "落地"
+			} else {
+				res.Reason = "后段交接" + summary + "落地"
+			}
+		}
+	}
+
+	return res
 }
 
 func normalizeASN(raw string) string {
@@ -2047,7 +2311,7 @@ func isLowConfidenceRouteLabel(route string) bool {
 	if r == "" || strings.EqualFold(r, "UNKNOWN") {
 		return true
 	}
-	return strings.HasPrefix(r, "联通") || strings.HasPrefix(r, "电信 (")
+	return strings.HasPrefix(r, "联通") || strings.HasPrefix(r, "电信 (") || strings.HasPrefix(r, "移动 (")
 }
 
 // ProcessReturnRouteCheckWithConfidence gates state transitions by classification confidence ("high" | "partial" | "none").

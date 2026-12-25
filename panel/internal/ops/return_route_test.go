@@ -850,3 +850,263 @@ func TestReturnRouteReviewFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestReturnRouteOrderedCrossBorderBaseline(t *testing.T) {
+	t.Run("01 bj-ct-v4 real order with 202.97 handover", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 4, IP: "162.255.48.230", RTTMs: 2.89, Org: "UNICOM-HK"},
+			{TTL: 7, IP: "210.78.30.166", RTTMs: 132.8, Org: "UNICOM-CN"},
+			{TTL: 9, IP: "202.97.100.105", RTTMs: 142.48},
+			{TTL: 12, IP: "219.141.162.214", RTTMs: 146.1, ASN: "AS4847"},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "联通借道 (未区分9929/4837)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.Reason, "电信") || !strings.Contains(res.Reason, "163") {
+			t.Fatalf("expected reason to mention 电信 and 163, got %q", res.Reason)
+		}
+	})
+
+	t.Run("02 apac low latency bj-ct-v4 same classification", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 4, IP: "162.255.48.230", RTTMs: 1.2, Org: "UNICOM-HK"},
+			{TTL: 7, IP: "210.78.30.166", RTTMs: 3.5, Org: "UNICOM-CN"},
+			{TTL: 9, IP: "202.97.100.105", RTTMs: 5.8},
+			{TTL: 12, IP: "219.141.162.214", RTTMs: 7.1, ASN: "AS4847"},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "联通借道 (未区分9929/4837)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.Reason, "电信") || !strings.Contains(res.Reason, "163") {
+			t.Fatalf("expected reason to mention 电信 and 163, got %q", res.Reason)
+		}
+	})
+
+	t.Run("03 apac CN2 GIA handover to 219.158", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 3, IP: "59.43.10.1", RTTMs: 3.0},
+			{TTL: 6, IP: "219.158.20.1", RTTMs: 6.0},
+		}
+		res := ClassifyReturnRouteDetailed("unicom", hops, nil)
+		if res.Route != "CN2 GIA" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.Reason, "交接联通") {
+			t.Fatalf("expected reason to contain 交接联通, got %q", res.Reason)
+		}
+	})
+
+	t.Run("04 apac CMIN2 handover to 202.97", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 3, IP: "198.51.100.10", RTTMs: 2.0, ASN: "AS58807"},
+			{TTL: 6, IP: "202.97.12.1", RTTMs: 7.0},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "CMIN2" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.Reason, "交接电信") {
+			t.Fatalf("expected reason to contain 交接电信, got %q", res.Reason)
+		}
+	})
+
+	t.Run("05 apac 9929 handover to 202.97", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 3, IP: "218.105.1.1", RTTMs: 4.0, ASN: "AS9929"},
+			{TTL: 6, IP: "202.97.12.1", RTTMs: 8.0},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "9929" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.Reason, "交接电信") {
+			t.Fatalf("expected reason to contain 交接电信, got %q", res.Reason)
+		}
+	})
+
+	t.Run("06 sh-cu-v4 real structure hits 9929", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 3, IP: "162.255.48.205", RTTMs: 2.5, Org: "UNICOM-HK"},
+			{TTL: 6, IP: "210.78.30.158", RTTMs: 120.0, Org: "UNICOM-CN"},
+			{TTL: 8, IP: "218.105.131.102", RTTMs: 132.4, ASN: "AS9929"},
+			{TTL: 9, IP: "218.105.2.150", RTTMs: 135.2, ASN: "AS9929"},
+		}
+		res := ClassifyReturnRouteDetailed("unicom", hops, nil)
+		if res.Route != "9929" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("07 unsorted hops sorted by TTL without mutating caller slice", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 9, IP: "202.97.100.105", RTTMs: 142.48},
+			{TTL: 4, IP: "162.255.48.230", RTTMs: 2.89},
+			{TTL: 7, IP: "210.78.30.166", RTTMs: 132.8},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "联通借道 (未区分9929/4837)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if hops[0].TTL != 9 || hops[1].TTL != 4 || hops[2].TTL != 7 {
+			t.Fatalf("caller hops slice was reordered/mutated: %+v", hops)
+		}
+	})
+
+	t.Run("08 primary carrier bounce back after handover ignored", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.1", ASN: "AS4809"},
+			{TTL: 2, IP: "198.51.100.2", ASN: "AS4837"},
+			{TTL: 3, IP: "198.51.100.3", ASN: "AS4134"},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "CN2 GIA" || res.Confidence != "high" {
+			t.Fatalf("expected CN2 GIA (not CN2 GT), got %+v", res)
+		}
+	})
+
+	t.Run("09 only AS56048 mobile prov and observing refresh", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("mobile", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.56", ASN: "AS56048"},
+		}, nil)
+		if res.Route != "移动 (仅见 AS56048)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !isLowConfidenceRouteLabel("移动 (仅见 AS56048)") {
+			t.Fatalf("expected isLowConfidenceRouteLabel(移动 (仅见 AS56048)) == true")
+		}
+
+		ctx := context.Background()
+		env := setupOpsTest(t)
+		srv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "CM-Prov-Node", IPv4: "203.0.113.88"})
+		if err != nil {
+			t.Fatalf("CreateServer: %v", err)
+		}
+		tgt, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+			Kind:          "return_route",
+			Name:          "Test-CM",
+			Target:        "198.51.100.188",
+			ISP:           "mobile",
+			ExpectedRoute: "CMIN2",
+			NodeUUIDs:     []string{srv.Server.UUID},
+		})
+		if err != nil {
+			t.Fatalf("CreateMonitorTarget: %v", err)
+		}
+		t0 := *env.now
+		_, st, err := env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "移动 (仅见 AS56048)", "partial", "CMIN2", 2, 3, t0)
+		if err != nil || st.State != "observing" || st.CurrentRoute != "移动 (仅见 AS56048)" {
+			t.Fatalf("unexpected initial observing state: st=%+v err=%v", st, err)
+		}
+		_, st, err = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "联通借道 (未区分9929/4837)", "partial", "CMIN2", 2, 3, t0.Add(time.Minute))
+		if err != nil || st.State != "observing" || st.CurrentRoute != "联通借道 (未区分9929/4837)" {
+			t.Fatalf("expected observing CurrentRoute to refresh from 移动 (仅见 AS56048), got st=%+v err=%v", st, err)
+		}
+	})
+
+	t.Run("10 only AS10099 unicom", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("unicom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.99", ASN: "AS10099"},
+		}, nil)
+		if res.Route != "联通 (未区分9929/4837)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("11 only AS4812 telecom prov without 202.97", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.12", ASN: "AS4812"},
+		}, nil)
+		if res.Route != "电信 (仅见 AS4812)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("12 same hop conflict ASN AS4134 wins over Org UNICOM-HK", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.34", ASN: "AS4134", Org: "UNICOM-HK"},
+		}, nil)
+		if res.Route != "163" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("13 leading Org ECUGEN Networks does not hijack 202.97", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.40", Org: "ECUGEN Networks"},
+			{TTL: 2, IP: "202.97.50.1"},
+		}, nil)
+		if res.Route != "163" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("14 CNCGROUP-BJ treated as pure provincial unicom", func(t *testing.T) {
+		onlyProv := ClassifyReturnRouteDetailed("unicom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.41", Org: "CNCGROUP-BJ"},
+		}, nil)
+		if onlyProv.Route != "联通 (仅见 AS4808)" || onlyProv.Confidence != "partial" {
+			t.Fatalf("unexpected only-prov result: %+v", onlyProv)
+		}
+		withBackbone := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.41", Org: "CNCGROUP-BJ"},
+			{TTL: 2, IP: "202.97.50.1"},
+		}, nil)
+		if withBackbone.Route != "163" || withBackbone.Confidence != "high" {
+			t.Fatalf("unexpected backbone result: %+v", withBackbone)
+		}
+	})
+
+	t.Run("15 mixed TTL 0 sorted after positive TTLs", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 0, IP: "162.255.48.230", Org: "UNICOM-HK"},
+			{TTL: 1, IP: "59.43.1.1"},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "CN2 GIA" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("16 multi-carrier handover deterministic order without leading semicolon", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.1", ASN: "AS4809"},
+			{TTL: 2, IP: "198.51.100.2", ASN: "AS4837"},
+			{TTL: 3, IP: "198.51.100.3", ASN: "AS58453"},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "CN2 GIA" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		wantReason := "后段交接联通 (4837)、移动 (CMI)落地"
+		if res.Reason != wantReason {
+			t.Fatalf("expected reason %q, got %q", wantReason, res.Reason)
+		}
+	})
+
+	t.Run("17 mobile detour via unicom", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 1, IP: "162.255.48.230", Org: "UNICOM-HK"},
+			{TTL: 2, IP: "210.78.30.166", Org: "UNICOM-CN"},
+			{TTL: 3, IP: "198.51.100.56", ASN: "AS56048"},
+		}
+		res := ClassifyReturnRouteDetailed("mobile", hops, nil)
+		if res.Route != "联通借道 (未区分9929/4837)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.Reason, "移动") {
+			t.Fatalf("expected reason to mention 移动, got %q", res.Reason)
+		}
+	})
+
+	t.Run("18 same-carrier overlay 59.43 plus AS4134 yields CN2 GT", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 1, IP: "59.43.1.1", ASN: "AS4134"},
+		}
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "CN2 GT" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+}

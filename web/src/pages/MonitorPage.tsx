@@ -269,7 +269,7 @@ function extractTraceStats(result: TracerouteProbeResult): {
   };
 }
 
-function comparePacketSizeResults(
+export function comparePacketSizeResults(
   small: TracerouteProbeResult,
   large: TracerouteProbeResult,
 ): {
@@ -280,6 +280,20 @@ function comparePacketSizeResults(
 } {
   const smallStats = extractTraceStats(small);
   const largeStats = extractTraceStats(large);
+
+  const smallFailed =
+    Boolean(small.error?.trim()) && (!small.reached || smallStats.validHops === 0);
+  const largeFailed =
+    Boolean(large.error?.trim()) && (!large.reached || largeStats.validHops === 0);
+  if (smallFailed || largeFailed) {
+    return {
+      kind: 'neutral',
+      message: '其中一次探测失败，无法判定大小包差异',
+      smallStats,
+      largeStats,
+    };
+  }
+
   const sRoute = smallStats.route;
   const lRoute = largeStats.route;
   const sExplicit = sRoute !== '' && sRoute.toUpperCase() !== 'UNKNOWN';
@@ -293,10 +307,24 @@ function comparePacketSizeResults(
       largeStats,
     };
   }
-  if ((small.reached && !large.reached) || smallStats.validHops - largeStats.validHops >= 3) {
+
+  const smallProto = small.protocol_used?.trim().toLowerCase() ?? '';
+  const largeProto = large.protocol_used?.trim().toLowerCase() ?? '';
+  const protocolMismatch = smallProto.includes('tcp') && largeProto === 'icmp';
+  const hopDrop = smallStats.validHops - largeStats.validHops;
+
+  if ((small.reached && !large.reached) || hopDrop >= 3) {
+    if (protocolMismatch && hopDrop < 3) {
+      return {
+        kind: 'neutral',
+        message: '小包与大包探测协议不同（目标可能禁 ICMP Echo），仅凭可达性无法判定大包丢包',
+        smallStats,
+        largeStats,
+      };
+    }
     return {
       kind: 'large_loss',
-      message: `疑似大包 QoS/限速丢包（小包 ${smallStats.validHops} 跳${small.reached ? '可达' : ''} vs 大包 ${largeStats.validHops} 跳${large.reached ? '可达' : '未达'}）`,
+      message: `疑似大包 QoS/限速丢包（小包 ${smallStats.validHops} 跳${small.reached ? '可达' : '未达'} vs 大包 ${largeStats.validHops} 跳${large.reached ? '可达' : '未达'}）`,
       smallStats,
       largeStats,
     };
@@ -1418,9 +1446,10 @@ export function MonitorPage() {
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-semibold text-foreground">
                             大包结果
-                            {traceModal.largeResult.packet_size_used
+                            {traceModal.largeResult.packet_size_used &&
+                            traceModal.largeResult.packet_size_used > 0
                               ? ` (${traceModal.largeResult.packet_size_used}B)`
-                              : ' (1400B)'}
+                              : ''}
                           </span>
                           <Button
                             variant={isViewingLarge ? 'default' : 'outline'}

@@ -59,14 +59,23 @@ func ParseICMPReply(ipv6 bool, pkt []byte, wantID, wantSeq uint16) (kind string,
 			}
 		case icmpv6TimeExceed:
 			// Embedded IPv6 header (40B) + inner ICMPv6 header (8B) starts at offset 8.
-			if len(pkt) >= 8+40+8 {
-				inner := pkt[8+40:]
-				seq := binary.BigEndian.Uint16(inner[6:8])
-				if seq == wantSeq {
-					return "time_exceeded", true
-				}
+			if len(pkt) < 8+40+8 {
+				return "", false
 			}
-			return "time_exceeded", true
+			innerIP := pkt[8:]
+			if (innerIP[0]>>4) != 6 || innerIP[6] != 58 {
+				return "", false
+			}
+			inner := pkt[8+40:]
+			if inner[0] != icmpv6EchoRequest {
+				return "", false
+			}
+			innerID := binary.BigEndian.Uint16(inner[4:6])
+			innerSeq := binary.BigEndian.Uint16(inner[6:8])
+			if (wantID == 0 || innerID == wantID) && innerSeq == wantSeq {
+				return "time_exceeded", true
+			}
+			return "", false
 		}
 		return "", false
 	}
@@ -80,17 +89,24 @@ func ParseICMPReply(ipv6 bool, pkt []byte, wantID, wantSeq uint16) (kind string,
 		}
 	case icmpv4TimeExceed:
 		// Embedded IPv4 header + inner ICMPv4 header starts at offset 8.
-		if len(pkt) >= 8+20+8 {
-			innerIHL := int(pkt[8]&0x0f) * 4
-			if innerIHL >= 20 && len(pkt) >= 8+innerIHL+8 {
-				inner := pkt[8+innerIHL:]
-				seq := binary.BigEndian.Uint16(inner[6:8])
-				if seq == wantSeq {
-					return "time_exceeded", true
-				}
-			}
+		if len(pkt) < 8+20+8 {
+			return "", false
 		}
-		return "time_exceeded", true
+		innerIP := pkt[8:]
+		innerIHL := int(innerIP[0]&0x0f) * 4
+		if innerIHL < 20 || (innerIP[0]>>4) != 4 || innerIP[9] != 1 || len(pkt) < 8+innerIHL+8 {
+			return "", false
+		}
+		inner := pkt[8+innerIHL:]
+		if inner[0] != icmpv4EchoRequest {
+			return "", false
+		}
+		innerID := binary.BigEndian.Uint16(inner[4:6])
+		innerSeq := binary.BigEndian.Uint16(inner[6:8])
+		if (wantID == 0 || innerID == wantID) && innerSeq == wantSeq {
+			return "time_exceeded", true
+		}
+		return "", false
 	}
 	return "", false
 }

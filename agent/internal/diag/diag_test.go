@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -351,5 +352,163 @@ func TestOutboundProbeRealTunnelDialingAgainstEmbeddedInbounds(t *testing.T) {
 	})
 	if resBadTLS.OK || resBadTLS.ErrorCategory != wsproto.ProbeErrTLSHandshakeFailed {
 		t.Fatalf("expected tls_handshake_failed for untrusted self-signed cert, got %+v", resBadTLS)
+	}
+}
+
+func makeIPv4TimeExceededPacket(withOuterIPv4 bool, innerProto byte, innerType byte, innerID, innerSeq uint16) []byte {
+	innerIP := make([]byte, 20)
+	innerIP[0] = 0x45 // version=4, IHL=5 (20B)
+	innerIP[9] = innerProto
+	innerICMP := make([]byte, 8)
+	innerICMP[0] = innerType
+	binary.BigEndian.PutUint16(innerICMP[4:6], innerID)
+	binary.BigEndian.PutUint16(innerICMP[6:8], innerSeq)
+
+	icmp := make([]byte, 8+len(innerIP)+len(innerICMP))
+	icmp[0] = icmpv4TimeExceed
+	copy(icmp[8:], innerIP)
+	copy(icmp[8+len(innerIP):], innerICMP)
+
+	if !withOuterIPv4 {
+		return icmp
+	}
+	outerIP := make([]byte, 20)
+	outerIP[0] = 0x45
+	outerIP[9] = 1
+	return append(outerIP, icmp...)
+}
+
+func makeIPv6TimeExceededPacket(innerNextHeader byte, innerType byte, innerID, innerSeq uint16) []byte {
+	innerIP := make([]byte, 40)
+	innerIP[0] = 0x60 // version=6
+	innerIP[6] = innerNextHeader
+	innerICMP := make([]byte, 8)
+	innerICMP[0] = innerType
+	binary.BigEndian.PutUint16(innerICMP[4:6], innerID)
+	binary.BigEndian.PutUint16(innerICMP[6:8], innerSeq)
+
+	icmp := make([]byte, 8+len(innerIP)+len(innerICMP))
+	icmp[0] = icmpv6TimeExceed
+	copy(icmp[8:], innerIP)
+	copy(icmp[8+len(innerIP):], innerICMP)
+	return icmp
+}
+
+func TestParseICMPReplyRejectsMismatchedAndTruncated(t *testing.T) {
+	const wantID uint16 = 0x1234
+	const wantSeq uint16 = 7
+
+	// IPv4 Time Exceeded negative cases.
+	v4Rejects := []struct {
+		name string
+		pkt  []byte
+	}{
+		{"wrong_id", makeIPv4TimeExceededPacket(false, 1, icmpv4EchoRequest, 0x9999, wantSeq)},
+		{"wrong_seq", makeIPv4TimeExceededPacket(false, 1, icmpv4EchoRequest, wantID, wantSeq+1)},
+		{"wrong_proto_tcp", makeIPv4TimeExceededPacket(false, 6, icmpv4EchoRequest, wantID, wantSeq)},
+		{"wrong_inner_type_reply", makeIPv4TimeExceededPacket(false, 1, icmpv4EchoReply, wantID, wantSeq)},
+		{"truncated_8b", []byte{icmpv4TimeExceed, 0, 0, 0, 0, 0, 0, 0}},
+	}
+	for _, tc := range v4Rejects {
+		kind, ok := ParseICMPReply(false, tc.pkt, wantID, wantSeq)
+		if ok || kind != "" {
+			t.Fatalf("ipv4 %s: expected unmatched, got kind=%q ok=%v", tc.name, kind, ok)
+		}
+	}
+
+	// IPv4 Time Exceeded positive cases (with and without outer 20B IPv4 header).
+	for _, withOuter := range []bool{false, true} {
+		pkt := makeIPv4TimeExceededPacket(withOuter, 1, icmpv4EchoRequest, wantID, wantSeq)
+		kind, ok := ParseICMPReply(false, pkt, wantID, wantSeq)
+		if !ok || kind != "time_exceeded" {
+			t.Fatalf("ipv4 match (withOuter=%v): expected (time_exceeded, true), got kind=%q ok=%v", withOuter, kind, ok)
+		}
+	}
+
+	// IPv6 Time Exceeded negative cases.
+	v6Rejects := []struct {
+		name string
+		pkt  []byte
+	}{
+		{"wrong_id", makeIPv6TimeExceededPacket(58, icmpv6EchoRequest, 0x9999, wantSeq)},
+		{"wrong_seq", makeIPv6TimeExceededPacket(58, icmpv6EchoRequest, wantID, wantSeq+1)},
+		{"wrong_next_header_tcp", makeIPv6TimeExceededPacket(6, icmpv6EchoRequest, wantID, wantSeq)},
+		{"wrong_inner_type_reply", makeIPv6TimeExceededPacket(58, icmpv6EchoReply, wantID, wantSeq)},
+		{"truncated_8b", []byte{icmpv6TimeExceed, 0, 0, 0, 0, 0, 0, 0}},
+	}
+	for _, tc := range v6Rejects {
+		kind, ok := ParseICMPReply(true, tc.pkt, wantID, wantSeq)
+		if ok || kind != "" {
+			t.Fatalf("ipv6 %s: expected unmatched, got kind=%q ok=%v", tc.name, kind, ok)
+		}
+	}
+
+	// IPv6 Time Exceeded positive case.
+	v6OK := makeIPv6TimeExceededPacket(58, icmpv6EchoRequest, wantID, wantSeq)
+	if kind, ok := ParseICMPReply(true, v6OK, wantID, wantSeq); !ok || kind != "time_exceeded" {
+		t.Fatalf("ipv6 match: expected (time_exceeded, true), got kind=%q ok=%v", kind, ok)
+	}
+}
+
+func TestTraceIDAndHostNormalizeAndClamp(t *testing.T) {
+	// Wrap-around across 0xFFFF boundary: ensure non-zero and never consecutively duplicated.
+	traceIDCounter.Store(0xFFFD)
+	var prev uint16
+	for i := 0; i < 6; i++ {
+		id := nextTraceID()
+		if id == 0 {
+			t.Fatalf("nextTraceID returned 0 at step %d", i)
+		}
+		if id == prev {
+			t.Fatalf("nextTraceID returned duplicate %d at step %d", id, i)
+		}
+		prev = id
+	}
+
+	hostCases := []struct {
+		in   string
+		want string
+	}{
+		{"bj-ct-v4.ip.zstaticcdn.com", "bj-ct-v4.ip.zstaticcdn.com"},
+		{"bj-ct-v4.ip.zstaticcdn.com:80", "bj-ct-v4.ip.zstaticcdn.com"},
+		{"http://example.com:8080/path?x=1", "example.com"},
+		{"https://[2001:db8::1]:443/test", "2001:db8::1"},
+		{"2001:db8::1", "2001:db8::1"},
+		{"[::1]:80", "::1"},
+	}
+	for _, tc := range hostCases {
+		if got := normalizeTraceHost(tc.in); got != tc.want {
+			t.Fatalf("normalizeTraceHost(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	timeoutCases := []struct {
+		raw  int
+		want int
+	}{
+		{0, DefaultTraceTimeoutMs},
+		{-1, DefaultTraceTimeoutMs},
+		{50, 100},
+		{900, 900},
+		{5000, 2000},
+	}
+	for _, tc := range timeoutCases {
+		if got := clampTraceTimeoutMs(tc.raw); got != tc.want {
+			t.Fatalf("clampTraceTimeoutMs(%d) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+
+	hopCases := []struct {
+		raw  int
+		want int
+	}{
+		{0, DefaultTraceMaxHops},
+		{10, 10},
+		{64, 30},
+	}
+	for _, tc := range hopCases {
+		if got := clampTraceMaxHops(tc.raw); got != tc.want {
+			t.Fatalf("clampTraceMaxHops(%d) = %d, want %d", tc.raw, got, tc.want)
+		}
 	}
 }

@@ -4,17 +4,84 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
 const (
-	DefaultTraceMaxHops   = 30
-	DefaultTraceTimeoutMs = 900
+	DefaultTraceMaxHops                = 30
+	DefaultTraceMaxHopsLimit           = 30
+	DefaultTraceTimeoutMs              = 900
+	DefaultTraceMinTimeoutMs           = 100
+	DefaultTraceMaxTimeoutMs           = 2000
+	DefaultTraceProbesPerHop           = 2
+	DefaultTraceRetryTimeoutMs         = 500
+	DefaultTraceTotalBudget            = 32 * time.Second
+	DefaultTraceConsecutiveTimeoutStop = 5
 )
+
+var traceIDCounter atomic.Uint32
+
+func nextTraceID() uint16 {
+	for {
+		id := uint16(traceIDCounter.Add(1) & 0xffff)
+		if id != 0 {
+			return id
+		}
+	}
+}
+
+func clampTraceTimeoutMs(raw int) int {
+	if raw <= 0 {
+		return DefaultTraceTimeoutMs
+	}
+	if raw < DefaultTraceMinTimeoutMs {
+		return DefaultTraceMinTimeoutMs
+	}
+	if raw > DefaultTraceMaxTimeoutMs {
+		return DefaultTraceMaxTimeoutMs
+	}
+	return raw
+}
+
+func clampTraceMaxHops(raw int) int {
+	if raw <= 0 {
+		return DefaultTraceMaxHops
+	}
+	if raw > DefaultTraceMaxHopsLimit {
+		return DefaultTraceMaxHopsLimit
+	}
+	return raw
+}
+
+func normalizeTraceHost(target string) string {
+	s := strings.TrimSpace(target)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = u.Hostname()
+		}
+	} else {
+		if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+			s = s[:idx]
+		}
+		if h, _, err := net.SplitHostPort(s); err == nil {
+			s = h
+		}
+	}
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	return strings.TrimSpace(s)
+}
 
 // RunTraceroute executes pure-Go ICMP/ICMPv6 Traceroute (default 30 hops, 900ms/hop, Spec Section 4.4).
 func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
@@ -22,19 +89,10 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 	if target == "" {
 		return wsproto.NetTracerouteResponse{Target: target, Hops: []wsproto.TracerouteHop{}, Error: "target is required"}
 	}
-	maxHops := req.MaxHops
-	if maxHops <= 0 || maxHops > 64 {
-		maxHops = DefaultTraceMaxHops
-	}
-	hopTimeout := time.Duration(req.TimeoutMs) * time.Millisecond
-	if hopTimeout <= 0 {
-		hopTimeout = DefaultTraceTimeoutMs * time.Millisecond
-	}
+	maxHops := clampTraceMaxHops(req.MaxHops)
+	hopTimeout := time.Duration(clampTraceTimeoutMs(req.TimeoutMs)) * time.Millisecond
 
-	host := target
-	if h, _, err := net.SplitHostPort(target); err == nil {
-		host = h
-	}
+	host := normalizeTraceHost(target)
 	dstIP, ipv6, err := resolveTargetIP(ctx, host, req.IPVersion)
 	if err != nil {
 		return wsproto.NetTracerouteResponse{Target: target, Hops: []wsproto.TracerouteHop{}, Error: formatProbeErr("dns resolve", err)}
@@ -56,54 +114,100 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 	}
 	defer conn.Close()
 
-	id := uint16(os.Getpid() & 0xffff)
+	id := nextTraceID()
+	totalDeadline := time.Now().Add(DefaultTraceTotalBudget)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(totalDeadline) {
+		totalDeadline = dl
+	}
+
 	buf := make([]byte, 1500)
 	hops := make([]wsproto.TracerouteHop, 0, maxHops)
 	reached := false
+	consecutiveTimeouts := 0
 
 	for ttl := 1; ttl <= maxHops; ttl++ {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !time.Now().Before(totalDeadline) {
 			break
 		}
 		if err := setPacketTTL(conn, ipv6, ttl); err != nil {
 			return wsproto.NetTracerouteResponse{Target: target, Hops: hops, Error: fmt.Sprintf("set ttl %d: %v", ttl, err)}
 		}
-		seq := uint16(ttl)
-		pkt := BuildICMPEcho(ipv6, id, seq, []byte("lite-plus-trace"))
-		deadline := time.Now().Add(hopTimeout)
-		_ = conn.SetDeadline(deadline)
-
-		start := time.Now()
-		if _, err := conn.WriteTo(pkt, &net.IPAddr{IP: dstIP}); err != nil {
-			hops = append(hops, wsproto.TracerouteHop{TTL: ttl})
-			continue
-		}
 
 		hop := wsproto.TracerouteHop{TTL: ttl}
-		for time.Now().Before(deadline) {
-			n, peer, err := conn.ReadFrom(buf)
-			if err != nil {
+		gotReply := false
+		budgetStoppedBeforeProbe := false
+
+		for attempt := 0; attempt < DefaultTraceProbesPerHop; attempt++ {
+			if ctx.Err() != nil || !time.Now().Before(totalDeadline) {
+				if attempt == 0 {
+					budgetStoppedBeforeProbe = true
+				}
 				break
 			}
-			kind, matched := ParseICMPReply(ipv6, buf[:n], id, seq)
-			if !matched {
+			probeTimeout := hopTimeout
+			if attempt > 0 {
+				retryTimeout := DefaultTraceRetryTimeoutMs * time.Millisecond
+				if retryTimeout < probeTimeout {
+					probeTimeout = retryTimeout
+				}
+			}
+			deadline := time.Now().Add(probeTimeout)
+			if totalDeadline.Before(deadline) {
+				deadline = totalDeadline
+			}
+			seq := uint16((ttl-1)*DefaultTraceProbesPerHop + attempt + 1)
+			pkt := BuildICMPEcho(ipv6, id, seq, []byte("lite-plus-trace"))
+			_ = conn.SetDeadline(deadline)
+
+			start := time.Now()
+			if _, err := conn.WriteTo(pkt, &net.IPAddr{IP: dstIP}); err != nil {
 				continue
 			}
-			hop.RTTMs = round2(float64(time.Since(start).Microseconds()) / 1000.0)
-			if peer != nil {
-				peerIP := peer.String()
-				if ipAddr, ok := peer.(*net.IPAddr); ok {
-					peerIP = ipAddr.IP.String()
+
+			for time.Now().Before(deadline) {
+				n, peer, err := conn.ReadFrom(buf)
+				if err != nil {
+					break
 				}
-				hop.IP = peerIP
+				kind, matched := ParseICMPReply(ipv6, buf[:n], id, seq)
+				if !matched {
+					continue
+				}
+				hop.RTTMs = round2(float64(time.Since(start).Microseconds()) / 1000.0)
+				if peer != nil {
+					peerIP := peer.String()
+					if ipAddr, ok := peer.(*net.IPAddr); ok {
+						peerIP = ipAddr.IP.String()
+					}
+					hop.IP = peerIP
+				}
+				if kind == "reply" || hop.IP == dstIP.String() {
+					reached = true
+				}
+				gotReply = true
+				break
 			}
-			if kind == "reply" || hop.IP == dstIP.String() {
-				reached = true
+			if gotReply {
+				break
 			}
+		}
+
+		if budgetStoppedBeforeProbe {
 			break
 		}
 		hops = append(hops, hop)
 		if reached {
+			break
+		}
+		if gotReply {
+			consecutiveTimeouts = 0
+		} else if ttl >= 4 {
+			consecutiveTimeouts++
+			if consecutiveTimeouts >= DefaultTraceConsecutiveTimeoutStop {
+				break
+			}
+		}
+		if ctx.Err() != nil || !time.Now().Before(totalDeadline) {
 			break
 		}
 	}

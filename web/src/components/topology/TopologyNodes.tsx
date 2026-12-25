@@ -268,15 +268,15 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
             title={isOnline ? '节点在线' : '节点离线'}
           />
           {flag ? (
-            <span className="text-base leading-none shrink-0" title={server.region}>
+            <span className="text-2xl leading-none shrink-0" title={server.region}>
               {flag}
             </span>
           ) : (
-            <Server className="h-4 w-4 shrink-0 text-blue-500" />
+            <Server className="h-5 w-5 shrink-0 text-blue-500" />
           )}
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="truncate text-[12.5px] font-semibold tracking-tight">
+              <span className="truncate text-[14px] font-bold tracking-tight">
                 {server.name}
               </span>
               {!isOnline && (
@@ -286,9 +286,13 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
               )}
             </div>
             <div className="truncate font-mono text-[10.5px] text-[var(--topo-fg-muted)] mt-0.5">
-              {server.ipv4 || server.ipv6 || '待上报 IP'}
-              {server.region ? ` · ${server.region}` : ''}
-              {isOnline ? ' · 在线' : ''}
+              {[
+                d.showIp !== false ? server.ipv4 || server.ipv6 || '待上报 IP' : null,
+                server.region || null,
+                isOnline ? '在线' : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </div>
           </div>
         </div>
@@ -708,9 +712,11 @@ export const ExternalOutboundNode = memo(function ExternalOutboundNode({
         <div className="flex items-center gap-2 min-w-0">
           <Cloud className="h-4.5 w-4.5 shrink-0 text-pink-500" />
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[12.5px] font-semibold">{outbound.tag}</div>
+            <div className="truncate text-[13px] font-bold">{outbound.tag}</div>
             <div className="truncate font-mono text-[10px] text-[var(--topo-fg-muted)] mt-0.5">
-              {outbound.protocol.toUpperCase()} · {outbound.address}:{outbound.port}
+              {d.showIp !== false
+                ? `${outbound.protocol.toUpperCase()} · ${outbound.address}:${outbound.port}`
+                : `${outbound.protocol.toUpperCase()} · :${outbound.port}`}
             </div>
           </div>
         </div>

@@ -15,6 +15,8 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   ExternalLink,
+  Eye,
+  EyeOff,
   GitBranch,
   Globe,
   Layers,
@@ -128,6 +130,9 @@ function TopologyCanvasInner() {
 
   const [viewMode, setViewMode] = useState<TopologyViewMode>('all');
   const [paletteOpen, setPaletteOpen] = useState(true);
+  const [showIp, setShowIp] = useState(true);
+  const showIpRef = useRef(showIp);
+  showIpRef.current = showIp;
   const [customIpInput, setCustomIpInput] = useState('');
   const [customIpLabel, setCustomIpLabel] = useState('');
   const [spawnedGeoIngresses, setSpawnedGeoIngresses] = useState<SpawnedGeoIngress[]>([]);
@@ -184,6 +189,11 @@ function TopologyCanvasInner() {
       setSavedHiddenServers(cleaned);
       setHiddenServerUuids(cleaned);
     }
+    const rawShowIp = baseSnapshot.layout?.ui_prefs?.show_ip;
+    if (typeof rawShowIp === 'boolean') {
+      setShowIp(rawShowIp);
+      showIpRef.current = rawShowIp;
+    }
   }, [baseSnapshot]);
 
   const effectiveSnapshot = useMemo(() => {
@@ -206,9 +216,11 @@ function TopologyCanvasInner() {
       nextPos: Record<string, { x: number; y: number }>,
       nextEdgeOffsets: Record<string, { dx: number; dy: number }>,
       nextHiddenServers?: string[],
+      nextShowIp?: boolean,
     ) => {
       // Only persist savedHiddenServers unless explicitly committing hidden servers
       const hidden = nextHiddenServers ?? savedHiddenServersRef.current;
+      const ipVisible = nextShowIp ?? showIpRef.current;
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         const vp = getViewportRef.current();
@@ -219,12 +231,22 @@ function TopologyCanvasInner() {
           ui_prefs: {
             edge_offsets: nextEdgeOffsets,
             hidden_servers: hidden,
+            show_ip: ipVisible,
           },
         });
       }, 650);
     },
     [],
   );
+
+  const handleToggleShowIp = useCallback(() => {
+    setShowIp((prev) => {
+      const next = !prev;
+      showIpRef.current = next;
+      persistLayoutDebounced(positionsRef.current, edgeOffsetsRef.current, undefined, next);
+      return next;
+    });
+  }, [persistLayoutDebounced]);
 
   const commitHiddenServersNow = useCallback((nextHidden: string[], showToast = true) => {
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -239,6 +261,7 @@ function TopologyCanvasInner() {
         ui_prefs: {
           edge_offsets: edgeOffsetsRef.current,
           hidden_servers: nextHidden,
+          show_ip: showIpRef.current,
         },
       },
       {
@@ -569,6 +592,8 @@ function TopologyCanvasInner() {
       const snap = effectiveSnapshot;
       const edge = edgesRef.current.find((e) => e.id === edgeId);
       if (!snap || !edge) return;
+      const edgeData = edge.data as TopologyEdgeData | undefined;
+      if (edgeData?.hideLatency) return;
       if (probingRef.current.has(edgeId)) return;
       probingRef.current.add(edgeId);
 
@@ -798,7 +823,7 @@ function TopologyCanvasInner() {
         if (!silent) {
           if (nextInfo.status === 'ok' && nextInfo.rttMs !== null) {
             toast.success(
-              `延迟测试完成：${nextInfo.rttMs < 1 ? '<1 ms' : `${Math.round(nextInfo.rttMs)} ms`}`,
+              `延迟测试完成：${nextInfo.rttMs < 1 ? '<1' : `${Math.round(nextInfo.rttMs)}`}`,
             );
           } else {
             toast.error(nextInfo.detail || '延迟测试失败');
@@ -885,6 +910,7 @@ function TopologyCanvasInner() {
       edgeOffsets,
       edgeLatencies,
       selectedEdgeId,
+      showIp,
       hiddenServerUuids: hiddenServerSet,
       callbacks: stableGraphCallbacks,
     });
@@ -898,13 +924,18 @@ function TopologyCanvasInner() {
     edgeOffsets,
     edgeLatencies,
     selectedEdgeId,
+    showIp,
     hiddenServerSet,
     stableGraphCallbacks,
   ]);
 
   edgesRef.current = computedGraph.edges;
   const edgeIdListKey = useMemo(
-    () => computedGraph.edges.map((e) => e.id).join('|'),
+    () =>
+      computedGraph.edges
+        .filter((e) => !(e.data as TopologyEdgeData | undefined)?.hideLatency)
+        .map((e) => e.id)
+        .join('|'),
     [computedGraph.edges],
   );
 
@@ -1373,10 +1404,6 @@ function TopologyCanvasInner() {
     () => rfNodes.find((n) => n.id === selectedNodeId) ?? null,
     [rfNodes, selectedNodeId],
   );
-  const selectedEdge = useMemo(
-    () => computedGraph.edges.find((e) => e.id === selectedEdgeId) ?? null,
-    [computedGraph.edges, selectedEdgeId],
-  );
 
   const miniMapNodeColor = useCallback((node: Node): string => {
     if (node.type === 'lane') return 'transparent';
@@ -1440,7 +1467,7 @@ function TopologyCanvasInner() {
     );
   }
 
-  const inspectorOpen = Boolean(selectedNode || selectedEdge);
+  const inspectorOpen = Boolean(selectedNode);
 
   return (
     <div className="topo-canvas relative h-[calc(100dvh-6.75rem)] lg:h-[calc(100dvh-4rem)] w-full overflow-hidden">
@@ -1491,6 +1518,24 @@ function TopologyCanvasInner() {
         </div>
 
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] p-1.5 shadow-[var(--topo-shadow-float)] backdrop-blur-xl">
+          <button
+            type="button"
+            onClick={handleToggleShowIp}
+            title={showIp ? '点击隐藏节点 IP 地址' : '点击显示节点 IP 地址'}
+            className={cn(
+              'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition',
+              showIp
+                ? 'border-[var(--topo-border)] bg-[var(--topo-surface)] text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)]'
+                : 'border-blue-500/45 bg-blue-500/15 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20',
+            )}
+          >
+            {showIp ? (
+              <Eye className="h-3.5 w-3.5 text-[var(--topo-fg-muted)]" />
+            ) : (
+              <EyeOff className="h-3.5 w-3.5" />
+            )}
+            <span>{showIp ? '隐藏 IP' : '显示 IP'}</span>
+          </button>
           <button
             type="button"
             onClick={handleAutoLayout}
@@ -1880,7 +1925,7 @@ function TopologyCanvasInner() {
       {/* ================= FLOATING RIGHT INSPECTOR DRAWER ================= */}
       <InspectorDrawer
         selectedNode={selectedNode}
-        selectedEdge={selectedEdge}
+        selectedEdge={null}
         onClose={() => {
           setSelectedNodeId(null);
           setSelectedEdgeId(null);

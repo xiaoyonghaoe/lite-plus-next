@@ -72,7 +72,7 @@ export function TopologyEdge({
   const isActive = hovered || isSelected || Boolean(draggingOffset) || Boolean(d.traceHit);
   const strokeWidth = d.traceHit ? 4.5 : isSelected ? 4.2 : isActive ? 3.8 : 3;
   const latency = d.latency;
-  const showText = !d.dimmed && (Boolean(latency) || isActive);
+  const showText = !d.hideLatency && !d.dimmed && (Boolean(latency) || isActive);
 
   const latencyTextClass = (() => {
     if (d.traceHit) return 'text-blue-500 dark:text-blue-300 font-semibold';
@@ -90,8 +90,8 @@ export function TopologyEdge({
       return '测速中...';
     }
     if (latency.status === 'error' || latency.rttMs === null) return '超时';
-    if (latency.rttMs < 1) return '<1 ms';
-    return `${Math.round(latency.rttMs)} ms`;
+    if (latency.rttMs < 1) return '<1';
+    return String(Math.round(latency.rttMs));
   })();
 
   const textTooltip = (() => {

@@ -54,6 +54,7 @@ export interface ServerNodeData extends Record<string, unknown> {
   server: TopologyServerSummary;
   inbounds: TopologyInboundItem[];
   manualRules: TopologyManualFirewallRule[];
+  showIp?: boolean;
   dimmed?: boolean;
   traceHit?: boolean;
   traceSlots?: string[];
@@ -75,6 +76,7 @@ export interface RouterNodeData extends Record<string, unknown> {
 
 export interface ExternalOutboundNodeData extends Record<string, unknown> {
   outbound: OutboundItem;
+  showIp?: boolean;
   dimmed?: boolean;
   traceHit?: boolean;
 }
@@ -95,6 +97,7 @@ export interface TopologyEdgeData extends Record<string, unknown> {
   traceHit?: boolean;
   bendOffset?: { dx: number; dy: number };
   latency?: EdgeLatencyInfo;
+  hideLatency?: boolean;
   isSelected?: boolean;
   meta?: Record<string, unknown>;
   onDelete?: (edgeId: string) => void;
@@ -462,6 +465,7 @@ export interface BuildGraphOptions {
   edgeOffsets?: Record<string, { dx: number; dy: number }>;
   edgeLatencies?: Record<string, EdgeLatencyInfo>;
   selectedEdgeId?: string | null;
+  showIp?: boolean;
   hiddenServerUuids?: Set<string>;
   callbacks: {
     onDeleteEdge: (edgeId: string) => void;
@@ -491,6 +495,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     edgeOffsets,
     edgeLatencies,
     selectedEdgeId,
+    showIp = true,
     hiddenServerUuids,
     callbacks,
   } = opts;
@@ -677,6 +682,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
         server: srv,
         inbounds: srvInbounds,
         manualRules: srvManual,
+        showIp,
         dimmed: trace ? !trace.nodeIds.has(id) : false,
         traceHit: trace?.nodeIds.has(id) ?? false,
         traceSlots: trace ? Array.from(trace.slotKeys) : [],
@@ -745,6 +751,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
       position: savedPositions[id] ?? { x: 1180, y: 60 + idx * 150 },
       data: {
         outbound: ob,
+        showIp,
         dimmed: trace ? !trace.nodeIds.has(id) : viewMode === 'firewall',
         traceHit: trace?.nodeIds.has(id) ?? false,
       } satisfies ExternalOutboundNodeData,
@@ -934,6 +941,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
         category: 'routing',
         tone: 'violet',
         animated: true,
+        hideLatency: true,
         label: b.virtual_inbound_name ? `[${b.virtual_inbound_name}]` : `:${inb.port}`,
         meta: { kind: 'route_group_binding', source: b, groupId: g.id },
       });

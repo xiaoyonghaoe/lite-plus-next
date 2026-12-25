@@ -336,10 +336,18 @@ function TopologyCanvasInner() {
           '已暂存移除外部入站白名单放行',
         );
       } else if (kind === 'manual' && typeof meta.ruleId === 'string') {
-        stageOperation(
-          { kind: 'delete_manual_fw_rule', rule_id: meta.ruleId },
-          '已暂存删除非托管宿主机端口规则',
-        );
+        const ruleId = meta.ruleId;
+        if (ruleId.startsWith('draft-fw-')) {
+          setStagedOps((prev) =>
+            prev.filter((op) => !(op.kind === 'create_manual_fw_rule' && op.rule_id === ruleId)),
+          );
+          toast.info('已取消暂存的 IP 放行规则');
+        } else {
+          stageOperation(
+            { kind: 'delete_manual_fw_rule', rule_id: ruleId },
+            '已暂存删除非托管宿主机端口规则',
+          );
+        }
       } else if (kind === 'route_group_binding' && meta.source) {
         stageOperation(
           {
@@ -501,11 +509,18 @@ function TopologyCanvasInner() {
         const cidr = id.slice('ingress:cidr:'.length);
         setSpawnedCidrIngresses((prev) => prev.filter((x) => x.id !== id));
         if (!effectiveSnapshot) return;
-        const ops: TopologyOperation[] = effectiveSnapshot.manual_firewall_rules
-          .filter((r) => r.source === cidr)
+        const matching = effectiveSnapshot.manual_firewall_rules.filter((r) => r.source === cidr);
+        const draftIds = new Set(matching.filter((r) => r.id.startsWith('draft-fw-')).map((r) => r.id));
+        const persistedOps: TopologyOperation[] = matching
+          .filter((r) => !r.id.startsWith('draft-fw-'))
           .map((r) => ({ kind: 'delete_manual_fw_rule', rule_id: r.id }));
-        if (ops.length > 0) {
-          setStagedOps((prev) => [...prev, ...ops]);
+        if (draftIds.size > 0 || persistedOps.length > 0) {
+          setStagedOps((prev) => [
+            ...prev.filter(
+              (op) => !(op.kind === 'create_manual_fw_rule' && op.rule_id && draftIds.has(op.rule_id)),
+            ),
+            ...persistedOps,
+          ]);
           toast.info(`已暂存移除 IP 规则 ${cidr} 的全部关联放行`);
         }
         return;
@@ -669,9 +684,11 @@ function TopologyCanvasInner() {
           const proto: 'tcp' | 'udp' =
             inb.protocol === 'hysteria2' || inb.protocol === 'tuic' ? 'udp' : 'tcp';
           const cidrCard = spawnedCidrIngresses.find((c) => c.id === source);
+          const draftRuleId = `draft-fw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
           stageOperation(
             {
               kind: 'create_manual_fw_rule',
+              rule_id: draftRuleId,
               node_uuid: srv.uuid,
               action: 'allow',
               protocol: proto,

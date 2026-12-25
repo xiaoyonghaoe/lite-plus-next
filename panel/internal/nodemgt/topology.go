@@ -494,6 +494,18 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 	// so users can create a switchboard and immediately wire inbounds/outbounds on canvas in one commit.
 	draftGroupIDMap := make(map[string]string)
 	draftGroupNames := make(map[string]string)
+	// Track client-side draft manual firewall rules (draft-fw-*) & duplicate deletes in this same batch.
+	type draftFwInfo struct {
+		realID   string
+		nodeUUID string
+		port     string
+	}
+	draftFwByKey := make(map[string]draftFwInfo)
+	draftFwQueue := make([]draftFwInfo, 0)
+	deletedManualRules := make(map[string]struct{})
+	// Track client-side draft outbounds (draft-ob-<landingInboundID>) created earlier in this same batch.
+	draftOutboundIDMap := make(map[string]string)
+	draftOutboundTags := make(map[string]string)
 
 	for idx, op := range req.Operations {
 		kind := strings.ToLower(strings.TrimSpace(op.Kind))
@@ -638,8 +650,14 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 				draft.FirewallAutoAllow = &autoAllow
 				draft.DryRun = req.DryRun
 				targetTag = draft.Tag
-				if _, _, err := s.CreateOutbound(ctx, *draft); err != nil {
+				createdOb, _, err := s.CreateOutbound(ctx, *draft)
+				if err != nil {
 					return nil, err
+				}
+				draftObKey := "draft-ob-" + landingInb.ID
+				draftOutboundTags[draftObKey] = targetTag
+				if !req.DryRun && createdOb != nil {
+					draftOutboundIDMap[draftObKey] = createdOb.ID
 				}
 			}
 
@@ -659,7 +677,24 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			})
 
 		case "unlink_outbound_firewall":
-			ob, err := s.GetOutbound(ctx, op.OutboundID)
+			rawObID := strings.TrimSpace(op.OutboundID)
+			resolvedObID := rawObID
+			if realID, ok := draftOutboundIDMap[rawObID]; ok {
+				resolvedObID = realID
+			}
+			if strings.HasPrefix(rawObID, "draft-") && resolvedObID == rawObID {
+				tag := draftOutboundTags[rawObID]
+				if tag == "" {
+					tag = rawObID
+				}
+				res.Changes = append(res.Changes, TopologyDiffItem{
+					Index:   idx + 1,
+					Kind:    kind,
+					Summary: fmt.Sprintf("取消本次暂存的出站联动「%s」", tag),
+				})
+				break
+			}
+			ob, err := s.GetOutbound(ctx, resolvedObID)
 			if err != nil {
 				return nil, err
 			}
@@ -801,13 +836,43 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			})
 
 		case "set_outbound_chain":
-			ob, err := s.GetOutbound(ctx, op.OutboundID)
-			if err != nil {
-				return nil, err
+			rawObID := strings.TrimSpace(op.OutboundID)
+			resolvedObID := rawObID
+			if realID, ok := draftOutboundIDMap[rawObID]; ok {
+				resolvedObID = realID
 			}
 			viaVal := ""
 			if op.ViaOutboundID != nil {
 				viaVal = strings.TrimSpace(*op.ViaOutboundID)
+				if realVia, ok := draftOutboundIDMap[viaVal]; ok {
+					viaVal = realVia
+				}
+			}
+			if strings.HasPrefix(rawObID, "draft-") && resolvedObID == rawObID {
+				tag := draftOutboundTags[rawObID]
+				if tag == "" {
+					tag = rawObID
+				}
+				res.Changes = append(res.Changes, TopologyDiffItem{
+					Index:   idx + 1,
+					Kind:    kind,
+					Summary: fmt.Sprintf("更新暂存出站「%s」链式前置跳 (via_outbound_id)", tag),
+				})
+				break
+			}
+			ob, err := s.GetOutbound(ctx, resolvedObID)
+			if err != nil {
+				return nil, err
+			}
+			if strings.HasPrefix(viaVal, "draft-") && req.DryRun {
+				res.Changes = append(res.Changes, TopologyDiffItem{
+					Index:         idx + 1,
+					Kind:          kind,
+					Summary:       fmt.Sprintf("更新出站「%s」链式前置跳 (via_outbound_id)", ob.Tag),
+					Detail:        "前置跳（暂存出站）: " + viaVal,
+					AffectedNodes: ob.NodeUUIDs,
+				})
+				break
 			}
 			if _, _, err := s.UpdateOutbound(ctx, ob.ID, OutboundInput{
 				ViaOutboundID: &viaVal,
@@ -1014,11 +1079,13 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 					return nil, err
 				}
 			}
+			var createdFwID string
 			if !req.DryRun {
 				rid, err := crypto.NewUUIDv4()
 				if err != nil {
 					return nil, err
 				}
+				createdFwID = rid
 				nowStr := db.FormatUTC(s.now())
 				if _, err := s.db.ExecContext(ctx, `
 					INSERT INTO firewall_rules(
@@ -1035,6 +1102,11 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 				`, srv.UUID, nowStr)
 				_ = s.pushFirewallApply(ctx, srv.UUID)
 			}
+			fwInfo := draftFwInfo{realID: createdFwID, nodeUUID: srv.UUID, port: port}
+			if rawKey := strings.TrimSpace(op.RuleID); rawKey != "" {
+				draftFwByKey[rawKey] = fwInfo
+			}
+			draftFwQueue = append(draftFwQueue, fwInfo)
 			addAffected(srv.UUID)
 			res.Changes = append(res.Changes, TopologyDiffItem{
 				Index:         idx + 1,
@@ -1044,11 +1116,58 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			})
 
 		case "delete_manual_fw_rule":
+			rawRuleID := strings.TrimSpace(op.RuleID)
+			if _, dup := deletedManualRules[rawRuleID]; dup {
+				res.Changes = append(res.Changes, TopologyDiffItem{
+					Index:   idx + 1,
+					Kind:    kind,
+					Summary: "跳过重复删除的宿主机防火墙规则",
+				})
+				break
+			}
+			// Handle deletion of a draft firewall rule created earlier in this same batch (or stale draft-fw-* ID).
+			if strings.HasPrefix(rawRuleID, "draft-") {
+				info, ok := draftFwByKey[rawRuleID]
+				if ok {
+					delete(draftFwByKey, rawRuleID)
+				} else if len(draftFwQueue) > 0 {
+					info = draftFwQueue[0]
+					draftFwQueue = draftFwQueue[1:]
+					ok = true
+				}
+				if ok && !req.DryRun && info.realID != "" {
+					if _, err := s.db.ExecContext(ctx, `DELETE FROM firewall_rules WHERE id = ?`, info.realID); err != nil {
+						return nil, err
+					}
+					nowStr := db.FormatUTC(s.now())
+					_, _ = s.db.ExecContext(ctx, `UPDATE firewall_node_policies SET revision = revision + 1, updated_at = ? WHERE node_uuid = ?`, nowStr, info.nodeUUID)
+					_ = s.pushFirewallApply(ctx, info.nodeUUID)
+				}
+				deletedManualRules[rawRuleID] = struct{}{}
+				if info.nodeUUID != "" {
+					addAffected(info.nodeUUID)
+				}
+				res.Changes = append(res.Changes, TopologyDiffItem{
+					Index:         idx + 1,
+					Kind:          kind,
+					Summary:       "取消本次暂存的宿主机防火墙规则",
+					AffectedNodes: func() []string { if info.nodeUUID != "" { return []string{info.nodeUUID} }; return nil }(),
+				})
+				break
+			}
 			var nodeUUID, origin, port string
-			err := s.db.QueryRowContext(ctx, `SELECT node_uuid, origin, port FROM firewall_rules WHERE id = ?`, op.RuleID).
+			err := s.db.QueryRowContext(ctx, `SELECT node_uuid, origin, port FROM firewall_rules WHERE id = ?`, rawRuleID).
 				Scan(&nodeUUID, &origin, &port)
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, apierr.NotFound(apierr.CodeNotFound, "firewall rule not found")
+				deletedManualRules[rawRuleID] = struct{}{}
+				res.Warnings = append(res.Warnings, fmt.Sprintf("宿主机防火墙规则 %s 已不存在，将自动跳过删除", rawRuleID))
+				res.Changes = append(res.Changes, TopologyDiffItem{
+					Index:   idx + 1,
+					Kind:    kind,
+					Summary: "跳过已不存在的宿主机防火墙规则",
+					Detail:  rawRuleID,
+				})
+				break
 			}
 			if err != nil {
 				return nil, err
@@ -1056,8 +1175,9 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			if origin == "inbound" || origin == "outbound" {
 				return nil, apierr.Conflict(apierr.CodeConflict, "linked inbound/outbound rules must be unlinked via inbound/outbound operations")
 			}
+			deletedManualRules[rawRuleID] = struct{}{}
 			if !req.DryRun {
-				if _, err := s.db.ExecContext(ctx, `DELETE FROM firewall_rules WHERE id = ?`, op.RuleID); err != nil {
+				if _, err := s.db.ExecContext(ctx, `DELETE FROM firewall_rules WHERE id = ?`, rawRuleID); err != nil {
 					return nil, err
 				}
 				nowStr := db.FormatUTC(s.now())

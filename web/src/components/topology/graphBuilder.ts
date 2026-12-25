@@ -366,7 +366,7 @@ export function applyDraftOverlay(
       case 'create_manual_fw_rule': {
         if (op.node_uuid && op.port) {
           manualRules.push({
-            id: `draft-fw-${manualRules.length + 1}`,
+            id: op.rule_id || `draft-fw-${manualRules.length + 1}`,
             node_uuid: op.node_uuid,
             origin: 'web',
             action: op.action ?? 'allow',

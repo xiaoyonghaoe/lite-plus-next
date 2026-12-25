@@ -538,7 +538,8 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 				if isp == "" {
 					isp = rs.TargetID
 				}
-				okState := strings.EqualFold(rs.State, "normal") || strings.EqualFold(rs.State, "ok")
+				isUnknown := strings.TrimSpace(rs.CurrentRoute) == "" || strings.EqualFold(rs.CurrentRoute, "UNKNOWN")
+				okState := !isUnknown && (strings.EqualFold(rs.State, "normal") || strings.EqualFold(rs.State, "ok"))
 				liveNode.ReturnRoutes = append(liveNode.ReturnRoutes, SanitizedRouteItem{
 					ISP:   isp,
 					Route: rs.CurrentRoute,

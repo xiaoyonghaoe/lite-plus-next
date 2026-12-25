@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
@@ -680,11 +681,28 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 		apierr.WriteError(w, apierr.New(http.StatusServiceUnavailable, apierr.CodeAgentOffline, "WSS hub unavailable"))
 		return
 	}
-	frame, err := s.hub.CallRPC(r.Context(), req.NodeUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
+	maxHops := req.MaxHops
+	if maxHops <= 0 {
+		maxHops = 30
+	} else if maxHops > 30 {
+		maxHops = 30
+	}
+	timeoutMs := req.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = 900
+	} else if timeoutMs < 100 {
+		timeoutMs = 100
+	} else if timeoutMs > 2000 {
+		timeoutMs = 2000
+	}
+
+	rpcCtx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	frame, err := s.hub.CallRPC(rpcCtx, req.NodeUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
 		Target:    req.Target,
 		IPVersion: req.IPVersion,
-		MaxHops:   req.MaxHops,
-		TimeoutMs: req.TimeoutMs,
+		MaxHops:   maxHops,
+		TimeoutMs: timeoutMs,
 	})
 	if err != nil {
 		apierr.WriteError(w, err)
@@ -692,9 +710,17 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 	}
 	var resp wsproto.NetTracerouteResponse
 	_ = frame.DecodePayload(&resp)
-	if req.TargetID != "" && (resp.Error == "" || len(resp.Hops) > 0) {
-		detected := ClassifyReturnRoute(req.ISP, resp.Hops, s.getReturnRouteClassifier())
-		_, _, _ = s.ProcessReturnRouteCheck(r.Context(), req.NodeUUID, req.TargetID, detected, req.ExpectedRoute, 2, 3, s.now().UTC())
+	if resp.Error == "" || len(resp.Hops) > 0 {
+		classifyCtx, ccancel := context.WithTimeout(r.Context(), 8*time.Second)
+		res := ClassifyReturnRouteDetailedContext(classifyCtx, req.ISP, resp.Hops, s.getReturnRouteClassifier())
+		ccancel()
+		resp.Hops = res.Hops
+		resp.DetectedRoute = res.Route
+		resp.Confidence = res.Confidence
+		resp.Reason = res.Reason
+		if req.TargetID != "" {
+			_, _, _ = s.ProcessReturnRouteCheckWithConfidence(r.Context(), req.NodeUUID, req.TargetID, res.Route, res.Confidence, req.ExpectedRoute, 2, 3, s.now().UTC())
+		}
 	}
 	apierr.WriteJSON(w, http.StatusOK, resp)
 }

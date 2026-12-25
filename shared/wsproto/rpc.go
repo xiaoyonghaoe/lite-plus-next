@@ -424,17 +424,22 @@ type NetTracerouteRequest struct {
 }
 
 type TracerouteHop struct {
-	TTL   int     `json:"ttl"`
-	IP    string  `json:"ip,omitempty"`
-	RTTMs float64 `json:"rtt_ms,omitempty"`
-	ASN   string  `json:"asn,omitempty"`
+	TTL       int     `json:"ttl"`
+	IP        string  `json:"ip,omitempty"`
+	RTTMs     float64 `json:"rtt_ms,omitempty"`
+	ASN       string  `json:"asn,omitempty"`
+	Org       string  `json:"org,omitempty"`
+	ASNSource string  `json:"asn_source,omitempty"`
 }
 
 type NetTracerouteResponse struct {
-	Target  string          `json:"target"`
-	Reached bool            `json:"reached"`
-	Hops    []TracerouteHop `json:"hops"`
-	Error   string          `json:"error,omitempty"`
+	Target        string          `json:"target"`
+	Reached       bool            `json:"reached"`
+	Hops          []TracerouteHop `json:"hops"`
+	DetectedRoute string          `json:"detected_route,omitempty"`
+	Confidence    string          `json:"confidence,omitempty"`
+	Reason        string          `json:"reason,omitempty"`
+	Error         string          `json:"error,omitempty"`
 }
 
 type AgentConfigApplyPayload struct {

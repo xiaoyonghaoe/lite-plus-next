@@ -1,0 +1,650 @@
+package ops
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/lite-plus/lite-plus-next/shared/wsproto"
+)
+
+func TestReturnRouteRealTopologiesAndHonesty(t *testing.T) {
+	t.Run("telecom detour via unicom without distinguishing hop", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 1, IP: "162.255.48.230", RTTMs: 1.2},
+			{TTL: 2, IP: "210.78.30.166", RTTMs: 5.4},
+			{TTL: 3, IP: "219.141.162.214", RTTMs: 28.0, ASN: "AS4847"},
+		}
+		origIP := hops[0].IP
+		res := ClassifyReturnRouteDetailed("telecom", hops, nil)
+		if res.Route != "联通借道 (未区分9929/4837)" {
+			t.Fatalf("expected route 联通借道 (未区分9929/4837), got %q (reason=%q)", res.Route, res.Reason)
+		}
+		if res.Confidence != "partial" {
+			t.Fatalf("expected confidence partial, got %q", res.Confidence)
+		}
+		if len(res.Hops) != 3 {
+			t.Fatalf("expected 3 enriched hops, got %d", len(res.Hops))
+		}
+		if res.Hops[0].ASN != "" || res.Hops[0].Org != "UNICOM-HK" || res.Hops[0].ASNSource != "builtin_org" {
+			t.Fatalf("unexpected hop[0] enrichment: %+v", res.Hops[0])
+		}
+		if res.Hops[1].ASN != "" || res.Hops[1].Org != "UNICOM-CN" || res.Hops[1].ASNSource != "builtin_org" {
+			t.Fatalf("unexpected hop[1] enrichment: %+v", res.Hops[1])
+		}
+		if res.Hops[2].ASN != "AS4847" || res.Hops[2].ASNSource != "hop" {
+			t.Fatalf("unexpected hop[2] enrichment: %+v", res.Hops[2])
+		}
+		// Ensure caller slice was not mutated.
+		if hops[0].Org != "" || hops[0].ASNSource != "" || hops[0].IP != origIP {
+			t.Fatalf("caller hops slice was mutated: %+v", hops[0])
+		}
+	})
+
+	t.Run("unicom without distinguishing hop", func(t *testing.T) {
+		hops := []wsproto.TracerouteHop{
+			{TTL: 1, IP: "162.255.48.205", RTTMs: 1.5},
+			{TTL: 2, IP: "210.78.30.158", RTTMs: 4.8},
+			{TTL: 3, IP: "124.64.212.54", RTTMs: 26.2, ASN: "AS4808"},
+		}
+		res := ClassifyReturnRouteDetailed("unicom", hops, nil)
+		if res.Route != "联通 (未区分9929/4837)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if res.Hops[0].ASN != "" || res.Hops[1].ASN != "" {
+			t.Fatalf("builtin_org must never write hop.ASN: %+v", res.Hops)
+		}
+	})
+
+	t.Run("only telecom province AS4847", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "219.141.162.214", ASN: "AS4847"},
+		}, nil)
+		if res.Route != "电信 (仅见 AS4847)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("only unicom province AS4808", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("unicom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "124.64.212.54", ASN: "AS4808"},
+		}, nil)
+		if res.Route != "联通 (仅见 AS4808)" || res.Confidence != "partial" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("mobile CMI", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("mobile", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "223.120.175.69"},
+			{TTL: 2, IP: "221.183.92.141"},
+		}, nil)
+		if res.Route != "CMI" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("telecom 163", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "202.97.70.33"},
+			{TTL: 2, IP: "202.97.12.202"},
+		}, nil)
+		if res.Route != "163" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("telecom CN2 GT via AS4809 + AS4134 without 202.97 prefix", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.1", ASN: "AS4809"},
+			{TTL: 2, IP: "198.51.100.2", ASN: "AS4134"},
+		}, nil)
+		if res.Route != "CN2 GT" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("cross-carrier high confidence not dropped to UNKNOWN", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "198.51.100.10", ASN: "AS58807"},
+		}, nil)
+		if res.Route != "CMIN2" || res.Confidence != "high" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.Reason, "跨网命中实际骨干线路") {
+			t.Fatalf("expected cross-carrier reason note, got %q", res.Reason)
+		}
+	})
+
+	t.Run("2402:4e00::1 is no longer misclassified as AS58807", func(t *testing.T) {
+		def := DefaultReturnRouteClassifier()
+		for _, r := range def.BGPPrefixes {
+			if r.Prefix.Contains(netip.MustParseAddr("2402:4e00::1")) {
+				t.Fatalf("expected 2402:4e00::/32 to be removed from default BGPPrefixes, found %+v", r)
+			}
+		}
+		// Classify with BGPPrefixes only (no external lookups).
+		offline := &ReturnRouteClassifier{BGPPrefixes: def.BGPPrefixes}
+		res := ClassifyReturnRouteDetailed("mobile", []wsproto.TracerouteHop{
+			{TTL: 1, IP: "2402:4e00::1"},
+		}, offline)
+		if res.Route == "CMIN2" || res.Hops[0].ASN == "AS58807" {
+			t.Fatalf("2402:4e00::1 must not be misclassified as AS58807/CMIN2: %+v", res)
+		}
+	})
+
+	t.Run("all empty or timeout hops return UNKNOWN none", func(t *testing.T) {
+		res := ClassifyReturnRouteDetailed("telecom", []wsproto.TracerouteHop{
+			{TTL: 1, IP: ""},
+			{TTL: 2, IP: "*"},
+		}, nil)
+		if res.Route != "UNKNOWN" || res.Confidence != "none" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		empty := ClassifyReturnRouteDetailed("telecom", nil, nil)
+		if empty.Route != "UNKNOWN" || empty.Confidence != "none" {
+			t.Fatalf("unexpected empty result: %+v", empty)
+		}
+	})
+}
+
+func TestRDAPOrgExtractionAndCacheAndIPv6Filter(t *testing.T) {
+	t.Run("extractRDAPOrg priority and validation", func(t *testing.T) {
+		// 1. Top-level name wins
+		bodyTop := []byte(`{"name":"  UNICOM-HK  ","entities":[{"handle":"OTHER"}]}`)
+		if got := extractRDAPOrg(bodyTop); got != "UNICOM-HK" {
+			t.Fatalf("expected UNICOM-HK, got %q", got)
+		}
+		// 2. Fallback to entities[].handle
+		bodyHandle := []byte(`{"name":"   ","entities":[{"handle":"CHINANET-BJ"}]}`)
+		if got := extractRDAPOrg(bodyHandle); got != "CHINANET-BJ" {
+			t.Fatalf("expected CHINANET-BJ, got %q", got)
+		}
+		// 3. Fallback to vcardArray fn/org
+		bodyVCard := []byte(`{"entities":[{"vcardArray":["vcard",[["version",{},"text","4.0"],["fn",{},"text","China Unicom Global"],["org",{},"text","CUG"]]]}]}`)
+		if got := extractRDAPOrg(bodyVCard); got != "China Unicom Global" {
+			t.Fatalf("expected China Unicom Global, got %q", got)
+		}
+		bodyVCardOrg := []byte(`{"entities":[{"vcardArray":["vcard",[["version",{},"text","4.0"],["org",{},"text","CHINA UNICOM-CN"]]]}]}`)
+		if got := extractRDAPOrg(bodyVCardOrg); got != "CHINA UNICOM-CN" {
+			t.Fatalf("expected CHINA UNICOM-CN, got %q", got)
+		}
+		// 4. Invalid JSON & truncation over 80 chars
+		if got := extractRDAPOrg([]byte(`{not-json`)); got != "" {
+			t.Fatalf("expected empty for invalid json, got %q", got)
+		}
+		longName := strings.Repeat("A", 120)
+		if got := extractRDAPOrg([]byte(`{"name":"` + longName + `"}`)); len([]rune(got)) != 80 {
+			t.Fatalf("expected truncated length 80, got %d (%q)", len([]rune(got)), got)
+		}
+		// 5. >256KiB truncated JSON fails cleanly
+		big := `{"name":"` + strings.Repeat("B", 260*1024) + `"}`
+		if len(big) <= 256*1024 {
+			t.Fatalf("expected oversized test payload")
+		}
+		if got := extractRDAPOrg([]byte(big[:256*1024])); got != "" {
+			t.Fatalf("expected empty for truncated >256KiB json, got %q", got)
+		}
+	})
+
+	t.Run("isPublicRoutableIP filters special ranges", func(t *testing.T) {
+		blocked := []string{
+			"100.64.0.1",
+			"10.0.0.1",
+			"192.0.2.1",
+			"198.51.100.1",
+			"203.0.113.1",
+			"2001:db8::1",
+			"fe80::1",
+			"127.0.0.1",
+			"0.0.0.0",
+			"::1",
+			"fc00::1",
+			"224.0.0.1",
+			"ff02::1",
+		}
+		for _, ip := range blocked {
+			if isPublicRoutableIP(netip.MustParseAddr(ip)) {
+				t.Fatalf("expected %s to be blocked", ip)
+			}
+		}
+		allowed := []string{
+			"1.1.1.1",
+			"8.8.8.8",
+			"59.43.10.1",
+			"240e:1f:1::1",
+			"2606:4700:4700::1111",
+		}
+		for _, ip := range allowed {
+			if !isPublicRoutableIP(netip.MustParseAddr(ip)) {
+				t.Fatalf("expected %s to be allowed", ip)
+			}
+		}
+	})
+
+	t.Run("boundedTTLCache expiry-first eviction", func(t *testing.T) {
+		c := newBoundedTTLCache[string](3)
+		t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		c.set("pos", "AS4809", 30*time.Minute, t0)
+		c.set("neg", "", 45*time.Second, t0)
+		c.set("soon", "AS4134", 10*time.Minute, t0)
+
+		// At t0+60s, "neg" is expired, "pos" and "soon" are still valid.
+		t1 := t0.Add(60 * time.Second)
+		if _, ok := c.get("neg", t1); ok {
+			t.Fatalf("expected neg entry to be expired at +60s")
+		}
+		if v, ok := c.get("pos", t1); !ok || v != "AS4809" {
+			t.Fatalf("expected pos entry valid at +60s, got %q %v", v, ok)
+		}
+
+		// Adding "new1" should purge expired "neg" first and keep "pos" & "soon".
+		c.set("new1", "AS9929", 20*time.Minute, t1)
+		if _, ok := c.get("pos", t1); !ok {
+			t.Fatalf("expected pos kept after purging expired neg")
+		}
+		if _, ok := c.get("soon", t1); !ok {
+			t.Fatalf("expected soon kept after purging expired neg")
+		}
+
+		// Now full with 3 valid entries: "soon" (t0+10m), "new1" (t1+20m), "pos" (t0+30m).
+		// Adding "new2" must evict ONLY earliest expiring ("soon"), NOT wipe the table.
+		c.set("new2", "AS4837", 40*time.Minute, t1)
+		if _, ok := c.get("soon", t1); ok {
+			t.Fatalf("expected earliest-expiring entry 'soon' to be evicted")
+		}
+		if _, ok := c.get("pos", t1); !ok {
+			t.Fatalf("expected 'pos' to remain (no full-table wipe)")
+		}
+		if _, ok := c.get("new1", t1); !ok {
+			t.Fatalf("expected 'new1' to remain (no full-table wipe)")
+		}
+		if _, ok := c.get("new2", t1); !ok {
+			t.Fatalf("expected 'new2' to be present")
+		}
+	})
+
+	t.Run("tier4 triggered only when tier1 tier2 tier3 miss", func(t *testing.T) {
+		var t3Calls, t4Calls atomic.Int32
+		cls := &ReturnRouteClassifier{
+			BGPPrefixes: []BGPPrefixRule{
+				{Prefix: netip.MustParsePrefix("198.51.100.0/24"), ASN: "AS58807"},
+			},
+			Tier3Lookup: func(ip string) string {
+				t3Calls.Add(1)
+				if ip == "192.0.2.10" {
+					return "AS4809"
+				}
+				return ""
+			},
+			Tier4RDAPLookup: func(ip string) string {
+				t4Calls.Add(1)
+				if ip == "192.0.2.20" {
+					return "UNICOM-HK"
+				}
+				return ""
+			},
+		}
+		hops := []wsproto.TracerouteHop{
+			{TTL: 1, IP: "59.43.1.1"},     // Tier-1 hit
+			{TTL: 2, IP: "198.51.100.5"},  // Tier-2 hit
+			{TTL: 3, IP: "192.0.2.10"},    // Tier-3 hit
+			{TTL: 4, IP: "192.0.2.20"},    // Tier-4 hit
+		}
+		res := ClassifyReturnRouteDetailed("", hops, cls)
+		if t3Calls.Load() != 2 {
+			t.Fatalf("expected Tier-3 called for 2 IPs (miss T1/T2), got %d", t3Calls.Load())
+		}
+		if t4Calls.Load() != 1 {
+			t.Fatalf("expected Tier-4 called for 1 IP (miss T1/T2/T3), got %d", t4Calls.Load())
+		}
+		if res.Hops[0].ASNSource != "tier1" || res.Hops[1].ASNSource != "tier2" || res.Hops[2].ASNSource != "tier3" {
+			t.Fatalf("unexpected asn sources: %+v", res.Hops)
+		}
+		if res.Hops[3].Org != "UNICOM-HK" || res.Hops[3].ASNSource != "rdap" {
+			t.Fatalf("expected hop[3] rdap enrichment, got %+v", res.Hops[3])
+		}
+	})
+
+	t.Run("reverseIPv6CymruQuery nibble reversal", func(t *testing.T) {
+		addr := netip.MustParseAddr("2001:db8::1")
+		got := reverseIPv6CymruQuery(addr)
+		want := "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.origin6.asn.cymru.com"
+		if got != want {
+			t.Fatalf("reverseIPv6CymruQuery mismatch:\ngot:  %s\nwant: %s", got, want)
+		}
+	})
+}
+
+func TestProcessReturnRouteCheckConfidenceMatrix(t *testing.T) {
+	ctx := context.Background()
+	env := setupOpsTest(t)
+	srv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "RR-Matrix-Node", IPv4: "203.0.113.71"})
+	if err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+	tgt, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+		Kind:          "return_route",
+		Name:          "Test-CT",
+		Target:        "198.51.100.100",
+		ISP:           "telecom",
+		ExpectedRoute: "CN2 GIA",
+		NodeUUIDs:     []string{srv.Server.UUID},
+	})
+	if err != nil {
+		t.Fatalf("CreateMonitorTarget: %v", err)
+	}
+	t0 := *env.now
+
+	// 1. First-time "none" -> observing, no alert, cf_bridge ok=false.
+	act, st, err := env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "UNKNOWN", "none", "CN2 GIA", 2, 3, t0)
+	if err != nil {
+		t.Fatalf("ProcessReturnRouteCheckWithConfidence: %v", err)
+	}
+	if act != "" || st.State != "observing" || st.CurrentRoute != "UNKNOWN" || st.NotifiedAnomaly {
+		t.Fatalf("unexpected initial none state: act=%q st=%+v", act, st)
+	}
+	if env.notifier.count() != 0 {
+		t.Fatalf("expected 0 alerts on initial none, got %d", env.notifier.count())
+	}
+	live, _, _, err := env.svc.BuildSanitizedProbeSnapshots(ctx)
+	if err != nil {
+		t.Fatalf("BuildSanitizedProbeSnapshots: %v", err)
+	}
+	if len(live.Nodes) != 1 || len(live.Nodes[0].ReturnRoutes) != 1 || live.Nodes[0].ReturnRoutes[0].OK {
+		t.Fatalf("expected cf_bridge ok=false for UNKNOWN/observing, got %+v", live.Nodes)
+	}
+
+	// 2. Partial while observing updates CurrentRoute, keeps observing, cf_bridge ok=false.
+	act, st, err = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "联通借道 (未区分9929/4837)", "partial", "CN2 GIA", 2, 3, t0.Add(time.Minute))
+	if err != nil || act != "" || st.State != "observing" || st.CurrentRoute != "联通借道 (未区分9929/4837)" || st.NotifiedAnomaly {
+		t.Fatalf("unexpected partial-on-observing state: act=%q st=%+v err=%v", act, st, err)
+	}
+	live, _, _, _ = env.svc.BuildSanitizedProbeSnapshots(ctx)
+	if live.Nodes[0].ReturnRoutes[0].OK {
+		t.Fatalf("expected cf_bridge ok=false for observing+partial")
+	}
+
+	// 3. Observing -> high match expected_route -> normal with NO recovered alert.
+	act, st, err = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "CN2 GIA", "high", "CN2 GIA", 2, 3, t0.Add(2*time.Minute))
+	if err != nil || act != "" || st.State != "normal" || st.CurrentRoute != "CN2 GIA" || st.NotifiedAnomaly {
+		t.Fatalf("unexpected high-match-from-observing: act=%q st=%+v err=%v", act, st, err)
+	}
+	if env.notifier.count() != 0 {
+		t.Fatalf("expected 0 recovered alerts from observing->normal, got %d", env.notifier.count())
+	}
+
+	// 4. Existing normal (CN2 GIA) receiving 5 none/partial checks -> unchanged normal, 0 alerts.
+	for i := 0; i < 5; i++ {
+		route, conf := "UNKNOWN", "none"
+		if i%2 == 1 {
+			route, conf = "联通借道 (未区分9929/4837)", "partial"
+		}
+		act, st, err = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, route, conf, "CN2 GIA", 2, 3, t0.Add(time.Duration(3+i)*time.Minute))
+		if err != nil || act != "" {
+			t.Fatalf("unexpected action on normal+lowconf[%d]: act=%q err=%v", i, act, err)
+		}
+		if st.State != "normal" || st.CurrentRoute != "CN2 GIA" || st.ConsecutiveMismatch != 0 || st.NotifiedAnomaly {
+			t.Fatalf("normal state corrupted on lowconf[%d]: %+v", i, st)
+		}
+	}
+	if env.notifier.count() != 0 {
+		t.Fatalf("expected 0 alerts on normal+lowconf, got %d", env.notifier.count())
+	}
+
+	// 5. Switch to "163" (high) -> 2 mismatches => switched + 1 alert.
+	_, _, _ = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "163", "high", "CN2 GIA", 2, 3, t0.Add(10*time.Minute))
+	act, st, _ = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "163", "high", "CN2 GIA", 2, 3, t0.Add(11*time.Minute))
+	if act != "switched" || st.State != "switched" || !st.NotifiedAnomaly {
+		t.Fatalf("expected switched+notified, got act=%q st=%+v", act, st)
+	}
+	// 1 high recovery match -> ConsecutiveRecovery = 1.
+	act, st, _ = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, "CN2 GIA", "high", "CN2 GIA", 2, 3, t0.Add(12*time.Minute))
+	if act != "" || st.State != "switched" || st.ConsecutiveRecovery != 1 {
+		t.Fatalf("expected recovery=1, got act=%q st=%+v", act, st)
+	}
+	// Receive none & partial while switched with recovery=1 -> must stay switched, recovery=1 unchanged.
+	for _, tc := range []struct{ route, conf string }{
+		{"UNKNOWN", "none"},
+		{"联通借道 (未区分9929/4837)", "partial"},
+	} {
+		act, st, err = env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, tgt.ID, tc.route, tc.conf, "CN2 GIA", 2, 3, t0.Add(13*time.Minute))
+		if err != nil || act != "" || st.State != "switched" || st.ConsecutiveRecovery != 1 || !st.NotifiedAnomaly || st.CurrentRoute != "CN2 GIA" {
+			t.Fatalf("switched state corrupted by %+v: act=%q st=%+v err=%v", tc, act, st, err)
+		}
+	}
+}
+
+func TestMainlandReachabilityPreservedOnAllEmptyHops(t *testing.T) {
+	ctx := context.Background()
+	env := setupOpsTest(t)
+	srv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Reach-Node", IPv4: "203.0.113.72"})
+	if err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+	now := *env.now
+
+	ctTarget, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+		Kind:          "return_route",
+		Name:          "Reach-CT",
+		Target:        "198.51.100.201",
+		ISP:           "telecom",
+		ExpectedRoute: "CN2 GIA",
+	})
+	if err != nil {
+		t.Fatalf("CreateMonitorTarget ct: %v", err)
+	}
+	cuTarget, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+		Kind:          "return_route",
+		Name:          "Reach-CU",
+		Target:        "198.51.100.202",
+		ISP:           "unicom",
+		ExpectedRoute: "9929",
+	})
+	if err != nil {
+		t.Fatalf("CreateMonitorTarget cu: %v", err)
+	}
+	if err := env.svc.SetBindingsByServer(ctx, srv.Server.UUID, SetServerBindingsRequest{
+		Kind: "return_route",
+		Bindings: []ServerBindingItem{
+			{TargetID: ctTarget.ID, CheckCNReachability: true},
+			{TargetID: cuTarget.ID, CheckCNReachability: true},
+		},
+	}); err != nil {
+		t.Fatalf("SetBindingsByServer: %v", err)
+	}
+
+	// Simulate node online on hub for isNodeConnected(nodeUUID).
+	wsSrv := httptest.NewServer(env.hub)
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	agentConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + srv.AgentToken}},
+	})
+	if err != nil {
+		t.Fatalf("dial mock agent: %v", err)
+	}
+	defer func() { _ = agentConn.Close(websocket.StatusNormalClosure, "done") }()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !env.svc.isNodeConnected(srv.Server.UUID) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !env.svc.isNodeConnected(srv.Server.UUID) {
+		t.Fatalf("mock agent did not register on hub")
+	}
+
+	// Establish baseline with reachable hops and record 100% ping loss.
+	env.svc.evaluateBoundMainlandReachability(ctx, srv.Server.UUID, *ctTarget, wsproto.NetTracerouteResponse{
+		Target:  ctTarget.Target,
+		Reached: true,
+		Hops:    []wsproto.TracerouteHop{{TTL: 5, IP: "59.43.1.1", ASN: "AS4809"}},
+	}, now)
+	env.svc.evaluateBoundMainlandReachability(ctx, srv.Server.UUID, *cuTarget, wsproto.NetTracerouteResponse{
+		Target:  cuTarget.Target,
+		Reached: true,
+		Hops:    []wsproto.TracerouteHop{{TTL: 5, IP: "218.105.1.1", ASN: "AS9929"}},
+	}, now)
+
+	// Record >=2 ping samples with 100% loss.
+	env.svc.RecordPingResult(ctx, srv.Server.UUID, "ping-1", wsproto.NetPingResponse{OK: false, LossPct: 100}, now.Add(10*time.Second))
+	env.svc.RecordPingResult(ctx, srv.Server.UUID, "ping-1", wsproto.NetPingResponse{OK: false, LossPct: 100}, now.Add(20*time.Second))
+
+	emptyResp := wsproto.NetTracerouteResponse{
+		Target:  ctTarget.Target,
+		Reached: false,
+		Hops: []wsproto.TracerouteHop{
+			{TTL: 1, IP: ""},
+			{TTL: 2, IP: ""},
+			{TTL: 3, IP: ""},
+			{TTL: 4, IP: ""},
+		},
+	}
+	// Run 6 rounds of all-empty hops with 100% ping loss: 5 rounds fill the 5-sample window
+	// (evicting initial false -> observing), and round 6 transitions observing -> suspected_blocked.
+	for i := 0; i < 6; i++ {
+		ts := now.Add(time.Duration(i+1) * time.Minute)
+		env.svc.RecordPingResult(ctx, srv.Server.UUID, "ping-1", wsproto.NetPingResponse{OK: false, LossPct: 100}, ts)
+		env.svc.evaluateBoundMainlandReachability(ctx, srv.Server.UUID, *ctTarget, emptyResp, ts)
+		env.svc.evaluateBoundMainlandReachability(ctx, srv.Server.UUID, *cuTarget, wsproto.NetTracerouteResponse{
+			Target:  cuTarget.Target,
+			Reached: false,
+			Hops:    emptyResp.Hops,
+		}, ts)
+	}
+
+	events, err := env.svc.ListAlertEvents(ctx, "return_route", 10)
+	if err != nil {
+		t.Fatalf("ListAlertEvents: %v", err)
+	}
+	foundBlocked := false
+	for _, ev := range events {
+		if strings.Contains(ev.Title, "大陆可达性疑似阻断") {
+			foundBlocked = true
+			break
+		}
+	}
+	if !foundBlocked {
+		t.Fatalf("expected suspected_blocked alert on all-empty hops, got events=%+v", events)
+	}
+}
+
+func TestHandleRunTracerouteRPCReturnsEnrichedAndNoFalseAlert(t *testing.T) {
+	ctx := context.Background()
+	env := setupOpsTest(t)
+	env.svc.SetReturnRouteClassifier(&ReturnRouteClassifier{})
+
+	srv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "RPC-Trace-Node", IPv4: "203.0.113.73"})
+	if err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+	tgt, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+		Kind:          "return_route",
+		Name:          "BJ-CT",
+		Target:        "198.51.100.210",
+		ISP:           "telecom",
+		ExpectedRoute: "CN2 GIA",
+		NodeUUIDs:     []string{srv.Server.UUID},
+	})
+	if err != nil {
+		t.Fatalf("CreateMonitorTarget: %v", err)
+	}
+
+	wsSrv := httptest.NewServer(env.hub)
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	agentConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + srv.AgentToken}},
+	})
+	if err != nil {
+		t.Fatalf("dial mock agent: %v", err)
+	}
+	defer func() { _ = agentConn.Close(websocket.StatusNormalClosure, "done") }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !env.svc.isNodeConnected(srv.Server.UUID) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !env.svc.isNodeConnected(srv.Server.UUID) {
+		t.Fatalf("mock agent did not register on hub")
+	}
+
+	gotMaxHops := make(chan int, 1)
+	gotTimeoutMs := make(chan int, 1)
+	go func() {
+		for {
+			_, data, readErr := agentConn.Read(ctx)
+			if readErr != nil {
+				return
+			}
+			f, uErr := wsproto.UnmarshalFrame(data)
+			if uErr != nil || f.Type != wsproto.TypeNetTraceroute {
+				continue
+			}
+			var req wsproto.NetTracerouteRequest
+			_ = f.DecodePayload(&req)
+			gotMaxHops <- req.MaxHops
+			gotTimeoutMs <- req.TimeoutMs
+			reply, _ := wsproto.NewReply(f.Type, f.RequestID, 1, wsproto.NetTracerouteResponse{
+				Target:  req.Target,
+				Reached: true,
+				Hops: []wsproto.TracerouteHop{
+					{TTL: 1, IP: "162.255.48.230", RTTMs: 1.1},
+					{TTL: 2, IP: "210.78.30.166", RTTMs: 4.5},
+					{TTL: 3, IP: "219.141.162.214", RTTMs: 25.0, ASN: "AS4847"},
+				},
+			})
+			raw, _ := wsproto.MarshalFrame(reply)
+			_ = agentConn.Write(ctx, websocket.MessageText, raw)
+		}
+	}()
+
+	body, _ := json.Marshal(map[string]any{
+		"node_uuid":      srv.Server.UUID,
+		"target_id":      tgt.ID,
+		"target":         tgt.Target,
+		"ip_version":     4,
+		"isp":            "telecom",
+		"expected_route": "CN2 GIA",
+		// Omit max_hops / timeout_ms to verify defaults 30 / 900.
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/monitor/traceroute", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	env.svc.handleRunTracerouteRPC(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if mh := <-gotMaxHops; mh != 30 {
+		t.Fatalf("expected default max_hops=30, got %d", mh)
+	}
+	if tm := <-gotTimeoutMs; tm != 900 {
+		t.Fatalf("expected default timeout_ms=900, got %d", tm)
+	}
+
+	var resp wsproto.NetTracerouteResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.DetectedRoute != "联通借道 (未区分9929/4837)" || resp.Confidence != "partial" || resp.Reason == "" {
+		t.Fatalf("expected enriched route/confidence/reason, got %+v", resp)
+	}
+	if len(resp.Hops) != 3 || resp.Hops[0].Org != "UNICOM-HK" || resp.Hops[0].ASNSource != "builtin_org" {
+		t.Fatalf("expected enriched hops, got %+v", resp.Hops)
+	}
+	if env.notifier.count() != 0 {
+		t.Fatalf("expected 0 false alerts for partial confidence, got %d", env.notifier.count())
+	}
+	states, err := env.svc.ListReturnRouteStates(ctx, srv.Server.UUID)
+	if err != nil || len(states) != 1 || states[0].State != "observing" || states[0].NotifiedAnomaly {
+		t.Fatalf("expected observing state without anomaly notification, got %+v err=%v", states, err)
+	}
+}

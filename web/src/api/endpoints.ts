@@ -1693,6 +1693,9 @@ export function useRunTracerouteMutation() {
       expected_route?: string;
       max_hops?: number;
       timeout_ms?: number;
+      protocol?: 'auto' | 'icmp' | 'tcp';
+      port?: number;
+      packet_size?: number;
     }) =>
       apiRequest<TracerouteProbeResult>('/api/v1/monitor/traceroute', {
         method: 'POST',

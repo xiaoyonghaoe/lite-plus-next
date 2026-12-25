@@ -570,6 +570,8 @@ export interface TracerouteProbeResult {
   detected_route?: string;
   confidence?: 'high' | 'partial' | 'none';
   reason?: string;
+  protocol_used?: string;
+  packet_size_used?: number;
 }
 
 export interface NotifyTelegramConfig {

@@ -286,15 +286,13 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 		siteTitle = strings.TrimSpace(rawTitle)
 	}
 
-	// Target names & ISPs for latency & return-route display.
+	// Target names & map for latency & return-route aggregation display.
 	targetNames := make(map[string]string)
-	targetISPs := make(map[string]string)
+	targetMap := make(map[string]MonitorTarget)
 	if targets, err := s.ListMonitorTargets(ctx, ""); err == nil {
 		for _, t := range targets {
 			targetNames[t.ID] = t.Name
-			if t.ISP != "" {
-				targetISPs[t.ID] = t.ISP
-			}
+			targetMap[t.ID] = t
 		}
 	}
 
@@ -530,20 +528,39 @@ func (s *Service) BuildSanitizedProbeSnapshots(ctx context.Context) (*SanitizedP
 		hist.ByNode[srv.UUID] = nodeHist
 
 		if rrStates, err := s.ListReturnRouteStates(ctx, srv.UUID); err == nil {
-			for _, rs := range rrStates {
-				isp := targetISPs[rs.TargetID]
-				if isp == "" {
-					isp = targetNames[rs.TargetID]
+			agg := AggregateCarrierReturnRoutes(rrStates, targetMap)
+			stackPresence := make(map[string]int)
+			for _, item := range agg {
+				if t, ok := targetMap[item.SourceTargetID]; ok {
+					if norm := normalizeISP(t.ISP); norm != "" {
+						if item.IPVersion == 6 {
+							stackPresence[norm] |= 2
+						} else {
+							stackPresence[norm] |= 1
+						}
+					}
 				}
-				if isp == "" {
-					isp = rs.TargetID
+			}
+			for _, item := range agg {
+				norm := ""
+				if t, ok := targetMap[item.SourceTargetID]; ok {
+					norm = normalizeISP(t.ISP)
 				}
-				isUnknown := strings.TrimSpace(rs.CurrentRoute) == "" || strings.EqualFold(rs.CurrentRoute, "UNKNOWN")
-				okState := !isUnknown && (strings.EqualFold(rs.State, "normal") || strings.EqualFold(rs.State, "ok"))
+				label := item.ISP
+				if norm != "" {
+					label = norm
+					if stackPresence[norm] == 3 && item.IPVersion == 6 {
+						label = norm + "-v6"
+					}
+				} else if nm := targetNames[item.SourceTargetID]; nm != "" {
+					label = nm
+				} else {
+					label = item.SourceTargetID
+				}
 				liveNode.ReturnRoutes = append(liveNode.ReturnRoutes, SanitizedRouteItem{
-					ISP:   isp,
-					Route: rs.CurrentRoute,
-					OK:    okState,
+					ISP:   label,
+					Route: item.Route,
+					OK:    item.OK,
 				})
 			}
 		}

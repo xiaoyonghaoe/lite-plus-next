@@ -2693,13 +2693,191 @@ func (s *Service) ListReturnRouteStates(ctx context.Context, nodeUUID string) ([
 
 // --- HTTP Handlers for Alert Rules, Events & Return Route States ---
 
+// CarrierReturnRouteSummary represents the aggregated best/alert-preserving return-route verdict
+// across multiple city targets sharing the same (node_uuid, isp, ip_version).
+type CarrierReturnRouteSummary struct {
+	NodeUUID         string `json:"node_uuid"`
+	ISP              string `json:"isp"`
+	IPVersion        int    `json:"ip_version"`
+	Route            string `json:"route"`
+	State            string `json:"state"`
+	OK               bool   `json:"ok"`
+	SourceTargetID   string `json:"source_target_id"`
+	SourceTargetName string `json:"source_target_name,omitempty"`
+	FallbackUsed     bool   `json:"fallback_used,omitempty"`
+	TotalTargets     int    `json:"total_targets"`
+	HighConfTargets  int    `json:"high_conf_targets"`
+	LastCheckedAt    string `json:"last_checked_at,omitempty"`
+}
+
+func carrierISPSortRank(isp string) int {
+	switch normalizeISP(isp) {
+	case "telecom":
+		return 0
+	case "unicom":
+		return 1
+	case "mobile":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func returnRouteAggregatePriority(rs ReturnRouteStateRow) int {
+	route := strings.TrimSpace(rs.CurrentRoute)
+	isUnknown := route == "" || strings.EqualFold(route, "UNKNOWN")
+	lowConf := isLowConfidenceRouteLabel(route)
+
+	if strings.EqualFold(rs.State, "suspected_blocked") || (!lowConf && strings.EqualFold(rs.State, "switched")) {
+		return 1
+	}
+	if !lowConf && (strings.EqualFold(rs.State, "normal") || strings.EqualFold(rs.State, "ok")) {
+		return 2
+	}
+	if !isUnknown && (lowConf || strings.EqualFold(rs.State, "observing")) {
+		return 3
+	}
+	return 4
+}
+
+// AggregateCarrierReturnRoutes selects the best/alert-preserving return-route verdict
+// per (node_uuid, isp, ip_version), keeping orphan or non-ISP rows standalone.
+func AggregateCarrierReturnRoutes(states []ReturnRouteStateRow, targets map[string]MonitorTarget) []CarrierReturnRouteSummary {
+	type groupKey struct {
+		nodeUUID string
+		isp      string
+		ipVer    int
+		orphan   bool
+		targetID string
+	}
+	type groupEntry struct {
+		key         groupKey
+		displayISP  string
+		rows        []ReturnRouteStateRow
+	}
+
+	groups := make(map[groupKey]*groupEntry, len(states))
+	for _, rs := range states {
+		t, ok := targets[rs.TargetID]
+		normISP := ""
+		if ok {
+			normISP = normalizeISP(t.ISP)
+		}
+
+		var k groupKey
+		var dispISP string
+		if !ok || normISP == "" {
+			ipVer := 4
+			if ok && t.IPVersion == 6 {
+				ipVer = 6
+			}
+			dispISP = rs.TargetID
+			if ok && strings.TrimSpace(t.Name) != "" {
+				dispISP = strings.TrimSpace(t.Name)
+			}
+			k = groupKey{
+				nodeUUID: rs.NodeUUID,
+				isp:      dispISP,
+				ipVer:    ipVer,
+				orphan:   true,
+				targetID: rs.TargetID,
+			}
+		} else {
+			ipVer := t.IPVersion
+			if ipVer != 6 {
+				ipVer = 4
+			}
+			dispISP = normISP
+			k = groupKey{
+				nodeUUID: rs.NodeUUID,
+				isp:      normISP,
+				ipVer:    ipVer,
+			}
+		}
+
+		g, exists := groups[k]
+		if !exists {
+			g = &groupEntry{key: k, displayISP: dispISP}
+			groups[k] = g
+		}
+		g.rows = append(g.rows, rs)
+	}
+
+	out := make([]CarrierReturnRouteSummary, 0, len(groups))
+	for _, g := range groups {
+		highConf := 0
+		best := g.rows[0]
+		bestPrio := returnRouteAggregatePriority(best)
+		for _, rs := range g.rows {
+			if !isLowConfidenceRouteLabel(rs.CurrentRoute) {
+				highConf++
+			}
+			p := returnRouteAggregatePriority(rs)
+			if p < bestPrio ||
+				(p == bestPrio && rs.LastCheckedAt > best.LastCheckedAt) ||
+				(p == bestPrio && rs.LastCheckedAt == best.LastCheckedAt && rs.TargetID < best.TargetID) {
+				best = rs
+				bestPrio = p
+			}
+		}
+		total := len(g.rows)
+		isUnknown := strings.TrimSpace(best.CurrentRoute) == "" || strings.EqualFold(best.CurrentRoute, "UNKNOWN")
+		okState := !isUnknown && (strings.EqualFold(best.State, "normal") || strings.EqualFold(best.State, "ok"))
+		srcName := ""
+		if t, ok := targets[best.TargetID]; ok {
+			srcName = t.Name
+		}
+		out = append(out, CarrierReturnRouteSummary{
+			NodeUUID:         g.key.nodeUUID,
+			ISP:              g.displayISP,
+			IPVersion:        g.key.ipVer,
+			Route:            best.CurrentRoute,
+			State:            best.State,
+			OK:               okState,
+			SourceTargetID:   best.TargetID,
+			SourceTargetName: srcName,
+			FallbackUsed:     total > 1 && highConf > 0 && highConf < total,
+			TotalTargets:     total,
+			HighConfTargets:  highConf,
+			LastCheckedAt:    best.LastCheckedAt,
+		})
+	}
+
+	slices.SortFunc(out, func(a, b CarrierReturnRouteSummary) int {
+		if c := cmp.Compare(a.NodeUUID, b.NodeUUID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(carrierISPSortRank(a.ISP), carrierISPSortRank(b.ISP)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ISP, b.ISP); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.IPVersion, b.IPVersion); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.SourceTargetID, b.SourceTargetID)
+	})
+	return out
+}
+
 func (s *Service) handleListReturnRouteStates(w http.ResponseWriter, r *http.Request) {
 	items, err := s.ListReturnRouteStates(r.Context(), r.URL.Query().Get("node_uuid"))
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	targetMap := make(map[string]MonitorTarget)
+	if targets, err := s.ListMonitorTargets(r.Context(), ""); err == nil {
+		for _, t := range targets {
+			targetMap[t.ID] = t
+		}
+	}
+	aggregated := AggregateCarrierReturnRoutes(items, targetMap)
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{
+		"items":      items,
+		"aggregated": aggregated,
+	})
 }
 
 func (s *Service) handleListAlertRules(w http.ResponseWriter, r *http.Request) {

@@ -1110,3 +1110,208 @@ func TestReturnRouteOrderedCrossBorderBaseline(t *testing.T) {
 		}
 	})
 }
+
+func TestAggregateCarrierReturnRoutesAndCFBridge(t *testing.T) {
+	t.Run("1 partial observing plus high normal falls back to 9929", func(t *testing.T) {
+		targets := map[string]MonitorTarget{
+			"bj-cu-v4": {ID: "bj-cu-v4", Name: "北京联通", ISP: "unicom", IPVersion: 4},
+			"sh-cu-v4": {ID: "sh-cu-v4", Name: "上海联通", ISP: "unicom", IPVersion: 4},
+		}
+		states := []ReturnRouteStateRow{
+			{NodeUUID: "node-1", TargetID: "bj-cu-v4", CurrentRoute: "联通 (未区分9929/4837)", State: "observing", LastCheckedAt: "2026-12-25T10:01:00Z"},
+			{NodeUUID: "node-1", TargetID: "sh-cu-v4", CurrentRoute: "9929", State: "normal", LastCheckedAt: "2026-12-25T10:00:00Z"},
+		}
+		got := AggregateCarrierReturnRoutes(states, targets)
+		if len(got) != 1 {
+			t.Fatalf("expected 1 aggregated summary, got %d: %+v", len(got), got)
+		}
+		s := got[0]
+		if s.NodeUUID != "node-1" || s.ISP != "unicom" || s.IPVersion != 4 {
+			t.Fatalf("unexpected key fields: %+v", s)
+		}
+		if s.Route != "9929" || s.State != "normal" || !s.OK {
+			t.Fatalf("expected 9929/normal/ok=true, got %+v", s)
+		}
+		if !s.FallbackUsed || s.HighConfTargets != 1 || s.TotalTargets != 2 || s.SourceTargetID != "sh-cu-v4" {
+			t.Fatalf("unexpected fallback metadata: %+v", s)
+		}
+	})
+
+	t.Run("2 high normal plus high switched preserves switched alert", func(t *testing.T) {
+		targets := map[string]MonitorTarget{
+			"sh-cu-v4": {ID: "sh-cu-v4", Name: "上海联通", ISP: "unicom", IPVersion: 4},
+			"gz-cu-v4": {ID: "gz-cu-v4", Name: "广州联通", ISP: "unicom", IPVersion: 4},
+		}
+		states := []ReturnRouteStateRow{
+			{NodeUUID: "node-1", TargetID: "sh-cu-v4", CurrentRoute: "9929", State: "normal", LastCheckedAt: "2026-12-25T10:05:00Z"},
+			{NodeUUID: "node-1", TargetID: "gz-cu-v4", CurrentRoute: "4837", State: "switched", LastCheckedAt: "2026-12-25T10:04:00Z"},
+		}
+		got := AggregateCarrierReturnRoutes(states, targets)
+		if len(got) != 1 {
+			t.Fatalf("expected 1 summary, got %+v", got)
+		}
+		s := got[0]
+		if s.Route != "4837" || s.State != "switched" || s.OK || s.FallbackUsed {
+			t.Fatalf("expected switched alert preserved (fallback_used=false, ok=false), got %+v", s)
+		}
+		if s.HighConfTargets != 2 || s.TotalTargets != 2 || s.SourceTargetID != "gz-cu-v4" {
+			t.Fatalf("unexpected counts/source: %+v", s)
+		}
+	})
+
+	t.Run("3 high normal plus suspected_blocked UNKNOWN never masked", func(t *testing.T) {
+		targets := map[string]MonitorTarget{
+			"sh-cu-v4": {ID: "sh-cu-v4", Name: "上海联通", ISP: "unicom", IPVersion: 4},
+			"gz-cu-v4": {ID: "gz-cu-v4", Name: "广州联通", ISP: "unicom", IPVersion: 4},
+		}
+		states := []ReturnRouteStateRow{
+			{NodeUUID: "node-1", TargetID: "sh-cu-v4", CurrentRoute: "9929", State: "normal", LastCheckedAt: "2026-12-25T10:05:00Z"},
+			{NodeUUID: "node-1", TargetID: "gz-cu-v4", CurrentRoute: "UNKNOWN", State: "suspected_blocked", LastCheckedAt: "2026-12-25T10:04:00Z"},
+		}
+		got := AggregateCarrierReturnRoutes(states, targets)
+		if len(got) != 1 {
+			t.Fatalf("expected 1 summary, got %+v", got)
+		}
+		s := got[0]
+		if s.State != "suspected_blocked" || s.OK || s.SourceTargetID != "gz-cu-v4" {
+			t.Fatalf("expected suspected_blocked preserved with ok=false, got %+v", s)
+		}
+	})
+
+	t.Run("4 partial preferred over UNKNOWN with ok false", func(t *testing.T) {
+		targets := map[string]MonitorTarget{
+			"bj-cu-v4": {ID: "bj-cu-v4", Name: "北京联通", ISP: "unicom", IPVersion: 4},
+			"gz-cu-v4": {ID: "gz-cu-v4", Name: "广州联通", ISP: "unicom", IPVersion: 4},
+		}
+		states := []ReturnRouteStateRow{
+			{NodeUUID: "node-1", TargetID: "bj-cu-v4", CurrentRoute: "UNKNOWN", State: "observing", LastCheckedAt: "2026-12-25T10:06:00Z"},
+			{NodeUUID: "node-1", TargetID: "gz-cu-v4", CurrentRoute: "联通 (未区分9929/4837)", State: "observing", LastCheckedAt: "2026-12-25T10:05:00Z"},
+		}
+		got := AggregateCarrierReturnRoutes(states, targets)
+		if len(got) != 1 {
+			t.Fatalf("expected 1 summary, got %+v", got)
+		}
+		s := got[0]
+		if s.Route != "联通 (未区分9929/4837)" || s.OK || s.HighConfTargets != 0 || s.FallbackUsed {
+			t.Fatalf("expected partial preferred over UNKNOWN with ok=false, got %+v", s)
+		}
+	})
+
+	t.Run("5 6 7 cf_bridge dual-stack labels, multi-city dedup, orphan fallback, and HTTP handler", func(t *testing.T) {
+		ctx := context.Background()
+		env := setupOpsTest(t)
+		srv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Agg-Node", IPv4: "203.0.113.90"})
+		if err != nil {
+			t.Fatalf("CreateServer: %v", err)
+		}
+		t0 := *env.now
+
+		bjCU, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+			Kind: "return_route", Name: "北京联通", Target: "198.51.100.11", ISP: "unicom", IPVersion: 4, ExpectedRoute: "9929",
+			NodeUUIDs: []string{srv.Server.UUID},
+		})
+		if err != nil {
+			t.Fatalf("CreateMonitorTarget bjCU: %v", err)
+		}
+		shCU, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+			Kind: "return_route", Name: "上海联通", Target: "198.51.100.12", ISP: "unicom", IPVersion: 4, ExpectedRoute: "9929",
+			NodeUUIDs: []string{srv.Server.UUID},
+		})
+		if err != nil {
+			t.Fatalf("CreateMonitorTarget shCU: %v", err)
+		}
+		cuV6, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+			Kind: "return_route", Name: "北京联通v6", Target: "2001:db8::12", ISP: "unicom", IPVersion: 6, ExpectedRoute: "9929",
+			NodeUUIDs: []string{srv.Server.UUID},
+		})
+		if err != nil {
+			t.Fatalf("CreateMonitorTarget cuV6: %v", err)
+		}
+		ctV4, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
+			Kind: "return_route", Name: "上海电信", Target: "198.51.100.13", ISP: "telecom", IPVersion: 4, ExpectedRoute: "CN2 GIA",
+			NodeUUIDs: []string{srv.Server.UUID},
+		})
+		if err != nil {
+			t.Fatalf("CreateMonitorTarget ctV4: %v", err)
+		}
+
+		if _, _, err := env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, bjCU.ID, "联通 (未区分9929/4837)", "partial", "9929", 2, 3, t0); err != nil {
+			t.Fatalf("check bjCU: %v", err)
+		}
+		if _, _, err := env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, shCU.ID, "9929", "high", "9929", 2, 3, t0.Add(time.Minute)); err != nil {
+			t.Fatalf("check shCU: %v", err)
+		}
+		if _, _, err := env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, cuV6.ID, "4837", "high", "4837", 2, 3, t0.Add(2*time.Minute)); err != nil {
+			t.Fatalf("check cuV6: %v", err)
+		}
+		if _, _, err := env.svc.ProcessReturnRouteCheckWithConfidence(ctx, srv.Server.UUID, ctV4.ID, "CN2 GIA", "high", "CN2 GIA", 2, 3, t0.Add(3*time.Minute)); err != nil {
+			t.Fatalf("check ctV4: %v", err)
+		}
+		// Insert orphan row directly into return_route_states (simulating legacy/deleted target without FK).
+		conn, err := env.svc.db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("acquire db conn: %v", err)
+		}
+		if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+			_ = conn.Close()
+			t.Fatalf("disable fk pragma: %v", err)
+		}
+		_, insertErr := conn.ExecContext(ctx, `
+			INSERT INTO return_route_states(node_uuid, target_id, current_route, expected_route, state, consecutive_mismatch, consecutive_recovery, notified_anomaly, last_checked_at, updated_at)
+			VALUES(?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
+		`, srv.Server.UUID, "orphan-target-1", "CMI", "CMI", "normal", t0.UTC().Format(time.RFC3339), t0.UTC().Format(time.RFC3339))
+		_, _ = conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+		_ = conn.Close()
+		if insertErr != nil {
+			t.Fatalf("insert orphan state: %v", insertErr)
+		}
+
+		live, _, _, err := env.svc.BuildSanitizedProbeSnapshots(ctx)
+		if err != nil {
+			t.Fatalf("BuildSanitizedProbeSnapshots: %v", err)
+		}
+		if len(live.Nodes) != 1 {
+			t.Fatalf("expected 1 node, got %d", len(live.Nodes))
+		}
+		rr := live.Nodes[0].ReturnRoutes
+		if len(rr) != 4 {
+			t.Fatalf("expected 4 deduplicated sanitized routes (telecom, unicom, unicom-v6, orphan-target-1), got %d: %+v", len(rr), rr)
+		}
+		byISP := make(map[string]SanitizedRouteItem, len(rr))
+		for _, item := range rr {
+			byISP[item.ISP] = item
+		}
+		if got, ok := byISP["unicom"]; !ok || got.Route != "9929" || !got.OK {
+			t.Fatalf("expected unicom -> 9929 ok=true, got %+v (all=%+v)", got, rr)
+		}
+		if got, ok := byISP["unicom-v6"]; !ok || got.Route != "4837" || !got.OK {
+			t.Fatalf("expected unicom-v6 -> 4837 ok=true, got %+v (all=%+v)", got, rr)
+		}
+		if got, ok := byISP["telecom"]; !ok || got.Route != "CN2 GIA" || !got.OK {
+			t.Fatalf("expected telecom (single-stack no -v6) -> CN2 GIA ok=true, got %+v (all=%+v)", got, rr)
+		}
+		if got, ok := byISP["orphan-target-1"]; !ok || got.Route != "CMI" || !got.OK {
+			t.Fatalf("expected orphan-target-1 fallback -> CMI ok=true, got %+v (all=%+v)", got, rr)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/monitor/return-routes?node_uuid="+srv.Server.UUID, nil)
+		rec := httptest.NewRecorder()
+		env.svc.handleListReturnRouteStates(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Items      []ReturnRouteStateRow       `json:"items"`
+			Aggregated []CarrierReturnRouteSummary `json:"aggregated"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode return-routes response: %v", err)
+		}
+		if len(payload.Items) != 5 {
+			t.Fatalf("expected 5 raw items, got %d", len(payload.Items))
+		}
+		if len(payload.Aggregated) != 4 {
+			t.Fatalf("expected 4 aggregated summaries, got %d: %+v", len(payload.Aggregated), payload.Aggregated)
+		}
+	})
+}

@@ -355,6 +355,8 @@ textarea:disabled {
 }
 
 .topo-canvas .react-flow__controls {
+  display: flex !important;
+  flex-direction: row !important;
   background: var(--topo-glass) !important;
   backdrop-filter: blur(12px);
   border: 1px solid var(--topo-border) !important;
@@ -365,7 +367,13 @@ textarea:disabled {
 .topo-canvas .react-flow__controls-button {
   background: transparent !important;
   color: var(--topo-fg) !important;
-  border-bottom: 1px solid var(--topo-border) !important;
+  border-bottom: none !important;
+  border-right: 1px solid var(--topo-border) !important;
+  width: 28px !important;
+  height: 28px !important;
+}
+.topo-canvas .react-flow__controls-button:last-child {
+  border-right: none !important;
 }
 .topo-canvas .react-flow__controls-button:hover {
   background: var(--topo-surface-hover) !important;

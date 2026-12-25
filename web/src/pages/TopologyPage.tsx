@@ -9,6 +9,7 @@ import {
   useReactFlow,
   type Connection,
   type Edge,
+  type MiniMapNodeProps,
   type Node,
   type NodeChange,
 } from '@xyflow/react';
@@ -92,6 +93,240 @@ import { Input } from '@/components/ui/input';
 import { Pill } from '@/components/ui/Pill';
 import { formatApiError } from '@/lib/format';
 import { cn } from '@/lib/utils';
+
+function TopologyMiniMapNode({
+  id,
+  x,
+  y,
+  width,
+  height,
+  color,
+  selected,
+  onClick,
+}: MiniMapNodeProps) {
+  const accent = color || '#3b82f6';
+  const w = Math.max(width, 40);
+  const h = Math.max(height, 24);
+  const r = 10;
+
+  if (id.startsWith('ingress:')) {
+    return (
+      <g onClick={(e) => onClick?.(e, id)} style={{ cursor: 'pointer' }}>
+        <rect
+          x={x}
+          y={y}
+          width={w}
+          height={h}
+          rx={r}
+          fill="var(--topo-surface)"
+          stroke={selected ? '#3b82f6' : accent}
+          strokeWidth={selected ? 6 : 4}
+        />
+        <rect x={x} y={y + 4} width={10} height={Math.max(h - 8, 8)} rx={4} fill={accent} />
+        <circle cx={x + 30} cy={y + h / 2} r={11} fill={accent} fillOpacity={0.28} />
+        <rect
+          x={x + 50}
+          y={y + h * 0.28}
+          width={Math.max(w - 72, 24)}
+          height={10}
+          rx={5}
+          fill="var(--topo-fg)"
+          fillOpacity={0.75}
+        />
+        <rect
+          x={x + 50}
+          y={y + h * 0.56}
+          width={Math.max((w - 72) * 0.65, 16)}
+          height={8}
+          rx={4}
+          fill={accent}
+          fillOpacity={0.65}
+        />
+      </g>
+    );
+  }
+
+  if (id.startsWith('rg:')) {
+    const headerH = Math.min(44, h * 0.34);
+    const bodyH = Math.max(h - headerH - 14, 0);
+    const rowCount = Math.min(3, Math.max(1, Math.floor(bodyH / 28)));
+    return (
+      <g onClick={(e) => onClick?.(e, id)} style={{ cursor: 'pointer' }}>
+        <rect
+          x={x}
+          y={y}
+          width={w}
+          height={h}
+          rx={r}
+          fill="var(--topo-surface)"
+          stroke={selected ? '#3b82f6' : '#a78bfa'}
+          strokeWidth={selected ? 6 : 4}
+        />
+        <rect
+          x={x + 2}
+          y={y + 2}
+          width={Math.max(w - 4, 10)}
+          height={headerH}
+          rx={8}
+          fill="#a78bfa"
+          fillOpacity={0.26}
+        />
+        <rect
+          x={x + 16}
+          y={y + headerH * 0.34}
+          width={w * 0.52}
+          height={11}
+          rx={5}
+          fill="var(--topo-fg)"
+          fillOpacity={0.82}
+        />
+        {Array.from({ length: rowCount }).map((_, idx) => {
+          const ry = y + headerH + 14 + idx * 26;
+          if (ry + 12 > y + h - 6) return null;
+          return (
+            <g key={idx}>
+              <rect
+                x={x + 16}
+                y={ry}
+                width={w * 0.56}
+                height={10}
+                rx={4}
+                fill="var(--topo-fg-muted)"
+                fillOpacity={0.45}
+              />
+              <rect
+                x={x + w - 50}
+                y={ry}
+                width={34}
+                height={10}
+                rx={4}
+                fill="#3b82f6"
+                fillOpacity={0.55}
+              />
+            </g>
+          );
+        })}
+      </g>
+    );
+  }
+
+  if (id.startsWith('extob:')) {
+    return (
+      <g onClick={(e) => onClick?.(e, id)} style={{ cursor: 'pointer' }}>
+        <rect
+          x={x}
+          y={y}
+          width={w}
+          height={h}
+          rx={r}
+          fill="var(--topo-surface)"
+          stroke={selected ? '#3b82f6' : '#f472b6'}
+          strokeWidth={selected ? 6 : 4}
+        />
+        <rect
+          x={x + w - 10}
+          y={y + 4}
+          width={10}
+          height={Math.max(h - 8, 8)}
+          rx={4}
+          fill="#f472b6"
+        />
+        <rect
+          x={x + 18}
+          y={y + h * 0.28}
+          width={Math.max(w - 48, 24)}
+          height={11}
+          rx={5}
+          fill="var(--topo-fg)"
+          fillOpacity={0.78}
+        />
+        <rect
+          x={x + 18}
+          y={y + h * 0.58}
+          width={Math.max((w - 48) * 0.6, 16)}
+          height={8}
+          rx={4}
+          fill="#f472b6"
+          fillOpacity={0.6}
+        />
+      </g>
+    );
+  }
+
+  // Server card miniature schematic
+  const headerH = Math.min(48, h * 0.34);
+  const bodyH = Math.max(h - headerH - 16, 0);
+  const rowCount = Math.min(4, Math.max(1, Math.floor(bodyH / 32)));
+  return (
+    <g onClick={(e) => onClick?.(e, id)} style={{ cursor: 'pointer' }}>
+      <rect
+        x={x}
+        y={y}
+        width={w}
+        height={h}
+        rx={r}
+        fill="var(--topo-surface)"
+        stroke={selected ? '#3b82f6' : accent}
+        strokeWidth={selected ? 6 : 4}
+      />
+      <rect
+        x={x + 2}
+        y={y + 2}
+        width={Math.max(w - 4, 10)}
+        height={headerH}
+        rx={8}
+        fill="var(--topo-surface-2)"
+      />
+      <circle cx={x + 20} cy={y + headerH / 2 + 1} r={7} fill={accent} />
+      <rect
+        x={x + 36}
+        y={y + headerH * 0.32}
+        width={w * 0.44}
+        height={12}
+        rx={5}
+        fill="var(--topo-fg)"
+        fillOpacity={0.85}
+      />
+      <rect
+        x={x + w - 58}
+        y={y + headerH * 0.32}
+        width={42}
+        height={12}
+        rx={5}
+        fill="#f59e0b"
+        fillOpacity={0.45}
+      />
+      {Array.from({ length: rowCount }).map((_, idx) => {
+        const ry = y + headerH + 16 + idx * 30;
+        if (ry + 12 > y + h - 8) return null;
+        return (
+          <g key={idx}>
+            <circle cx={x + 2} cy={ry + 6} r={5} fill="#22c55e" />
+            <rect
+              x={x + 18}
+              y={ry}
+              width={44}
+              height={12}
+              rx={4}
+              fill="#3b82f6"
+              fillOpacity={0.4}
+            />
+            <rect
+              x={x + 70}
+              y={ry + 1}
+              width={Math.max(w - 132, 24)}
+              height={10}
+              rx={4}
+              fill="var(--topo-fg-muted)"
+              fillOpacity={0.45}
+            />
+            <circle cx={x + w - 2} cy={ry + 6} r={5} fill="#3b82f6" />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
 
 function parseServerSourceHandle(handle?: string | null): RouteSourceRef | null {
   if (!handle || !handle.startsWith('out:')) return null;
@@ -1415,7 +1650,7 @@ function TopologyCanvasInner() {
     }
     if (node.type === 'server') {
       const d = node.data as ServerNodeData | undefined;
-      return d?.server?.online ? '#3b82f6' : '#ef4444';
+      return d?.server?.online ? '#22c55e' : '#ef4444';
     }
     if (node.type === 'router') return '#a78bfa';
     if (node.type === 'externalOutbound') return '#f472b6';
@@ -1838,22 +2073,20 @@ function TopologyCanvasInner() {
           deleteKeyCode={null}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.3} color="var(--topo-dot)" />
-          <Controls position="bottom-left" />
+          <Controls position="bottom-left" orientation="horizontal" />
           <MiniMap
             position="bottom-right"
             pannable
             zoomable
             nodeColor={miniMapNodeColor}
-            nodeStrokeColor={miniMapNodeColor}
-            nodeStrokeWidth={2}
-            nodeBorderRadius={4}
+            nodeComponent={TopologyMiniMapNode}
             maskColor="rgba(100, 116, 139, 0.16)"
             style={{
               marginBottom: 42,
               marginRight: inspectorOpen ? 356 : 0,
               transition: 'margin-right 0.2s ease',
             }}
-            className="!h-28 !w-44"
+            className="!h-32 !w-52"
           />
         </ReactFlow>
       </div>

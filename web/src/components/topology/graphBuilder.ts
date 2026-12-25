@@ -927,20 +927,26 @@ export function autoLayoutWithDagre(nodes: Node[], edges: Edge[]): Record<string
     let width = 280;
     let height = 110;
     if (n.type === 'ingress') {
-      width = 230;
-      height = 84;
+      width = 242;
+      height = 96;
     } else if (n.type === 'server') {
       const data = n.data as ServerNodeData;
+      const vGroups = data.inbounds.filter((i) => (i.virtual_inbounds?.length ?? 0) > 0).length;
       const vCount = data.inbounds.reduce((acc, i) => acc + (i.virtual_inbounds?.length ?? 0), 0);
-      width = 310;
-      height = 105 + data.inbounds.length * 42 + vCount * 32 + (data.manualRules.length > 0 ? 34 + data.manualRules.length * 36 : 0);
+      width = 346;
+      height =
+        118 +
+        data.inbounds.length * 64 +
+        vGroups * 28 +
+        vCount * 42 +
+        (data.manualRules.length > 0 ? 38 + data.manualRules.length * 38 : 0);
     } else if (n.type === 'router') {
       const data = n.data as RouterNodeData;
-      width = 320;
-      height = 110 + data.group.rules.length * 44;
+      width = 334;
+      height = 118 + data.group.rules.length * 48;
     } else if (n.type === 'externalOutbound') {
-      width = 248;
-      height = 96;
+      width = 262;
+      height = 104;
     }
     g.setNode(n.id, { width, height });
   }

@@ -69,9 +69,9 @@ export function TopologyEdge({
               pointerEvents: 'all',
             }}
             className={cn(
-              'nodrag nopan group inline-flex items-center gap-1 rounded-full border border-border bg-card/95 px-2 py-0.5 text-[10px] font-medium text-foreground shadow-sm transition-all',
-              selected && 'border-primary ring-2 ring-primary/25',
-              d.traceHit && 'bg-primary text-primary-foreground border-primary shadow-md',
+              'nodrag nopan group inline-flex items-center gap-1 rounded-full border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--topo-fg)] shadow-md transition-all hover:border-blue-500',
+              selected && 'border-blue-500 ring-2 ring-blue-500/25',
+              d.traceHit && 'bg-blue-600 text-white border-blue-500 shadow-[0_0_14px_rgba(59,130,246,0.65)]',
               d.dimmed && 'opacity-15 pointer-events-none',
             )}
           >

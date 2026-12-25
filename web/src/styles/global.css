@@ -294,7 +294,55 @@ textarea:disabled {
   -webkit-text-security: disc;
 }
 
-/* Infinite Topology Canvas Animations & React Flow Theme Integration */
+/* Infinite Topology Canvas Dedicated Light/Dark Tokens (independent of app accent themes) */
+.topo-canvas {
+  --topo-canvas-bg: #f1f5f9;
+  --topo-dot: #cbd5e1;
+  --topo-surface: #ffffff;
+  --topo-surface-2: #f8fafc;
+  --topo-surface-hover: #f1f5f9;
+  --topo-muted: #f1f5f9;
+  --topo-fg: #0f172a;
+  --topo-fg-muted: #64748b;
+  --topo-border: #e2e8f0;
+  --topo-border-strong: #cbd5e1;
+  --topo-glass: rgba(255, 255, 255, 0.88);
+  --topo-shadow-card: 0 4px 16px -2px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --topo-shadow-float: 0 10px 30px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --topo-blue: #2563eb;
+  --topo-green: #16a34a;
+  --topo-cyan: #0891b2;
+  --topo-amber: #d97706;
+  --topo-red: #dc2626;
+  --topo-violet: #7c3aed;
+  --topo-pink: #db2777;
+  background-color: var(--topo-canvas-bg);
+  color: var(--topo-fg);
+}
+
+.dark .topo-canvas {
+  --topo-canvas-bg: #0b101b;
+  --topo-dot: #1f2a40;
+  --topo-surface: #111827;
+  --topo-surface-2: #151e30;
+  --topo-surface-hover: #1a2438;
+  --topo-muted: #162033;
+  --topo-fg: #f1f5f9;
+  --topo-fg-muted: #94a3b8;
+  --topo-border: #1e293b;
+  --topo-border-strong: #334155;
+  --topo-glass: rgba(17, 24, 39, 0.86);
+  --topo-shadow-card: 0 8px 24px -4px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --topo-shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --topo-blue: #3b82f6;
+  --topo-green: #22c55e;
+  --topo-cyan: #06b6d4;
+  --topo-amber: #f59e0b;
+  --topo-red: #ef4444;
+  --topo-violet: #a78bfa;
+  --topo-pink: #f472b6;
+}
+
 @keyframes dashflow {
   from {
     stroke-dashoffset: 22;
@@ -304,28 +352,31 @@ textarea:disabled {
   }
 }
 
-.react-flow__controls {
-  background: var(--card) !important;
-  border: 1px solid var(--border) !important;
-  border-radius: 0.5rem !important;
+.topo-canvas .react-flow__controls {
+  background: var(--topo-glass) !important;
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--topo-border) !important;
+  border-radius: 0.65rem !important;
   overflow: hidden;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12) !important;
+  box-shadow: var(--topo-shadow-float) !important;
 }
-.react-flow__controls-button {
-  background: var(--card) !important;
-  color: var(--foreground) !important;
-  border-bottom: 1px solid var(--border) !important;
+.topo-canvas .react-flow__controls-button {
+  background: transparent !important;
+  color: var(--topo-fg) !important;
+  border-bottom: 1px solid var(--topo-border) !important;
 }
-.react-flow__controls-button:hover {
-  background: var(--muted) !important;
+.topo-canvas .react-flow__controls-button:hover {
+  background: var(--topo-surface-hover) !important;
 }
-.react-flow__controls-button svg {
+.topo-canvas .react-flow__controls-button svg {
   fill: currentColor !important;
 }
-.react-flow__minimap {
-  background: var(--card) !important;
-  border: 1px solid var(--border) !important;
-  border-radius: 0.5rem !important;
+.topo-canvas .react-flow__minimap {
+  background: var(--topo-glass) !important;
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--topo-border) !important;
+  border-radius: 0.65rem !important;
+  box-shadow: var(--topo-shadow-float) !important;
   overflow: hidden;
 }
 .react-flow__attribution {

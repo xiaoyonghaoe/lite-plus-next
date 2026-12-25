@@ -54,15 +54,15 @@ export function InspectorDrawer({
   if (!selectedNode && !selectedEdge) return null;
 
   return (
-    <aside className="w-[332px] max-w-[90vw] shrink-0 border-l border-border bg-card/95 backdrop-blur-md flex flex-col h-full z-20 shadow-xl">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5 shrink-0">
+    <aside className="absolute right-3.5 top-16 bottom-3.5 w-[340px] max-w-[calc(100vw-28px)] rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] text-[var(--topo-fg)] backdrop-blur-xl flex flex-col z-30 shadow-[var(--topo-shadow-float)] overflow-hidden">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--topo-border)] bg-[var(--topo-surface-2)] px-3.5 py-2.5 shrink-0">
         <div className="text-xs font-semibold truncate">
           {selectedEdge ? '连线详情与编译预览' : '节点详情与高级策略'}
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="rounded-md p-1 text-[var(--topo-fg-muted)] hover:bg-[var(--topo-surface-hover)] hover:text-[var(--topo-fg)]"
           aria-label="关闭检查器"
         >
           <X className="h-3.5 w-3.5" />

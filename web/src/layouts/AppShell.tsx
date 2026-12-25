@@ -16,6 +16,8 @@ import {
   Moon,
   Network,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
   Radio,
   Server,
   ShieldCheck,
@@ -136,6 +138,14 @@ export function AppShell({ me, children }: AppShellProps) {
   }, [location.pathname]);
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(
+    () => activeItem.key === 'topology',
+  );
+
+  // Auto-collapse desktop sidebar on Topology Canvas for maximum workspace, restore on other pages.
+  useEffect(() => {
+    setDesktopSidebarCollapsed(activeItem.key === 'topology');
+  }, [activeItem.key]);
 
   // Lock body scroll and listen for Escape while the mobile drawer is open.
   useEffect(() => {
@@ -288,11 +298,14 @@ export function AppShell({ me, children }: AppShellProps) {
         />
       )}
 
-      {/* Left Sidebar (shadcn/ui Sidebar aesthetic · 4 Groups · 15 Menus) */}
+      {/* Left Sidebar (shadcn/ui Sidebar aesthetic · 4 Groups · 16 Menus · collapsible on desktop) */}
       <aside
         className={cn(
-          'fixed lg:sticky top-0 left-0 z-50 lg:z-20 h-[100dvh] lg:h-screen w-[280px] max-w-[84vw] lg:w-[272px] shrink-0 bg-[var(--sidebar)] border-r border-border flex flex-col transform transition-transform duration-200 ease-out shadow-2xl lg:shadow-none',
+          'fixed lg:sticky top-0 left-0 z-50 lg:z-20 h-[100dvh] lg:h-screen w-[280px] max-w-[84vw] shrink-0 bg-[var(--sidebar)] border-r border-border flex flex-col transform transition-all duration-200 ease-out shadow-2xl lg:shadow-none overflow-hidden',
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
+          desktopSidebarCollapsed
+            ? 'lg:w-0 lg:border-r-0 lg:opacity-0 lg:pointer-events-none'
+            : 'lg:w-[272px]',
         )}
       >
         <div className="px-4 h-16 border-b border-border flex items-center justify-between shrink-0">
@@ -443,8 +456,22 @@ export function AppShell({ me, children }: AppShellProps) {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="hidden lg:flex sticky top-0 z-20 h-16 items-center justify-between px-6 bg-card/85 backdrop-blur border-b border-border shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="hidden lg:flex sticky top-0 z-20 h-16 items-center justify-between px-4 xl:px-6 bg-card/85 backdrop-blur border-b border-border shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8 w-8 shrink-0"
+              onClick={() => setDesktopSidebarCollapsed((v) => !v)}
+              title={desktopSidebarCollapsed ? '展开左侧菜单' : '收起左侧菜单（最大化布局）'}
+              aria-label={desktopSidebarCollapsed ? '展开左侧菜单' : '收起左侧菜单'}
+            >
+              {desktopSidebarCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </Button>
             <h1 className="text-base font-semibold tracking-tight truncate">
               {activeItem.pageTitle}
             </h1>
@@ -568,7 +595,7 @@ export function AppShell({ me, children }: AppShellProps) {
           className={cn(
             'flex-1 min-w-0 w-full',
             activeItem.key === 'topology'
-              ? 'p-0 pb-14 lg:pb-0 flex flex-col overflow-hidden h-[calc(100vh-3.5rem)]'
+              ? 'p-0 pb-14 lg:pb-0 flex flex-col overflow-hidden h-[calc(100dvh-3.25rem)] lg:h-[calc(100dvh-4rem)]'
               : 'px-3 py-3 sm:px-5 sm:py-5 lg:px-6 lg:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6 space-y-4 sm:space-y-5',
           )}
         >

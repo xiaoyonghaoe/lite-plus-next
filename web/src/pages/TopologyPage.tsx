@@ -854,191 +854,33 @@ function TopologyCanvasInner() {
     );
   }
 
+  const inspectorOpen = Boolean(selectedNode || selectedEdge);
+
   return (
-    <div className="relative flex h-[calc(100dvh-3.5rem)] w-full overflow-hidden bg-background">
-      {/* ================= LEFT COLLAPSIBLE PALETTE ================= */}
-      {paletteOpen ? (
-        <aside className="w-[260px] shrink-0 border-r border-border bg-card/95 backdrop-blur-md flex flex-col h-full z-20">
-          <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5 shrink-0">
-            <div className="flex items-center gap-1.5 text-xs font-semibold">
-              <Layers className="h-3.5 w-3.5 text-primary" />
-              <span>拓扑组件库</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(false)}
-              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-              title="收起组件库"
-            >
+    <div className="topo-canvas relative h-full w-full overflow-hidden">
+      {/* ================= FLOATING TOP TOOLBAR ================= */}
+      <div className="pointer-events-none absolute left-3.5 right-3.5 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
+        <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] px-2 py-1.5 shadow-[var(--topo-shadow-float)] backdrop-blur-xl">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen((v) => !v)}
+            title={paletteOpen ? '收起拓扑组件库' : '展开拓扑组件库'}
+            className={cn(
+              'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition',
+              paletteOpen
+                ? 'border-blue-500/35 bg-blue-500/12 text-blue-600 dark:text-blue-400'
+                : 'border-[var(--topo-border)] bg-[var(--topo-surface)] text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)]',
+            )}
+          >
+            {paletteOpen ? (
               <PanelLeftClose className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs scrollbar-thin">
-            {/* Dynamic GeoData Firewall Ingresses */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold flex items-center gap-1">
-                  <Shield className="h-3.5 w-3.5 text-cyan-500" />
-                  动态 GeoData 流量入口
-                </span>
-                {effectiveSnapshot.geo_catalog?.manifest?.version && (
-                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[9.5px] text-muted-foreground">
-                    {effectiveSnapshot.geo_catalog.manifest.version}
-                  </span>
-                )}
-              </div>
-              <input
-                value={geoSearch}
-                onChange={(e) => setGeoSearch(e.target.value)}
-                placeholder="搜索 GeoIP 规则码（如 cn / us / cloudflare）"
-                className="h-7 w-full rounded-md border border-input bg-background px-2 text-[11px]"
-              />
-              <select
-                value={selectedGeoCode}
-                onChange={(e) => setSelectedGeoCode(e.target.value)}
-                className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-[11px]"
-              >
-                {filteredGeoIps.length === 0 ? (
-                  <option value="">无匹配 GeoIP 条目</option>
-                ) : (
-                  filteredGeoIps.map((g) => (
-                    <option key={g.code} value={g.code.toLowerCase()}>
-                      geoip:{g.code} {g.description ? `· ${g.description}` : ''}
-                    </option>
-                  ))
-                )}
-              </select>
-              <div className="grid grid-cols-2 gap-1.5">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => handleSpawnGeoIngress('exclude')}
-                  disabled={!selectedGeoCode}
-                >
-                  <Plus className="h-3 w-3" /> 排除 (!)
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => handleSpawnGeoIngress('include')}
-                  disabled={!selectedGeoCode}
-                >
-                  <Plus className="h-3 w-3" /> 仅放行
-                </Button>
-              </div>
-              <p className="text-[10.5px] text-muted-foreground leading-relaxed">
-                例如选 <code className="font-mono">cn</code> 点「排除 (!)」，即生成「非国内互联网」入口并拖线放行至端口。
-              </p>
-            </section>
-
-            {/* External Inbounds */}
-            <section className="space-y-2 border-t border-border pt-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold">外部非托管入站</span>
-                <Link
-                  to="/inbounds"
-                  className="inline-flex items-center gap-0.5 text-[10.5px] text-primary hover:underline"
-                >
-                  录入 <ExternalLink className="h-2.5 w-2.5" />
-                </Link>
-              </div>
-              {effectiveSnapshot.external_inbounds.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border p-2.5 text-[10.5px] text-muted-foreground">
-                  暂无外部入站（如 IPLC/IEPL、第三方中转）。在「入站管理」录入后会自动出现在画布左侧。
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  {effectiveSnapshot.external_inbounds.map((ext) => (
-                    <div
-                      key={ext.id}
-                      className="rounded-md border border-border bg-muted/25 px-2 py-1.5 flex items-center justify-between gap-1.5"
-                    >
-                      <span className="truncate font-medium text-[11px]">{ext.name}</span>
-                      <span className="font-mono text-[10px] text-amber-500 shrink-0">
-                        {ext.settings?.egress_ips?.length ?? 0} IP
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* Virtual Route Groups (1:1 Switchboards) */}
-            <section className="space-y-2 border-t border-border pt-3">
-              <div className="text-[11px] font-semibold flex items-center gap-1">
-                <GitBranch className="h-3.5 w-3.5 text-violet-500" />
-                虚拟分流开关板 (1:1 绑定)
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="w-full justify-start"
-                onClick={() =>
-                  setEditingGroup({ open: true, group: null, isGlobalBaseDefault: false })
-                }
-              >
-                <Plus className="h-3.5 w-3.5 text-violet-500" /> 新建分流开关板
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="w-full justify-start"
-                onClick={() =>
-                  setEditingGroup({
-                    open: true,
-                    group: globalBaseGroup,
-                    isGlobalBaseDefault: true,
-                  })
-                }
-              >
-                <Sparkles className="h-3.5 w-3.5 text-primary" />
-                {globalBaseGroup
-                  ? `全局公共前置 (${globalBaseGroup.rules.length} 条)`
-                  : '创建全局公共前置规则'}
-              </Button>
-            </section>
-
-            {/* Quick Legend */}
-            <section className="space-y-1.5 border-t border-border pt-3 text-[10.5px] text-muted-foreground">
-              <div className="font-semibold text-foreground">连线图例</div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" /> 全网公网放行
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-cyan-500" /> GeoIP nftables 放行
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-amber-500" /> 外部入站白名单 / 备线
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-violet-500" /> 入站 1:1 绑定开关板
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-blue-500" /> 中转 → 落地联动放行
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-pink-500" /> 链式代理 (via_outbound)
-              </div>
-            </section>
-          </div>
-        </aside>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setPaletteOpen(true)}
-          className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-xs font-medium shadow-md hover:bg-muted"
-        >
-          <PanelLeftOpen className="h-3.5 w-3.5 text-primary" />
-          组件库
-        </button>
-      )}
-
-      {/* ================= MAIN INFINITE CANVAS ================= */}
-      <div className="relative flex-1 min-w-0 h-full">
-        {/* Top Floating Toolbar */}
-        <div className="pointer-events-none absolute left-3 right-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex items-center gap-1 rounded-lg border border-border bg-card/95 p-1 shadow-md backdrop-blur-md">
+            ) : (
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            )}
+            <span>组件库</span>
+          </button>
+          <div className="h-4 w-px bg-[var(--topo-border)]" />
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-muted)] p-0.5">
             {(
               [
                 { k: 'all', label: '全部拓扑' },
@@ -1051,65 +893,227 @@ function TopologyCanvasInner() {
                 type="button"
                 onClick={() => setViewMode(item.k)}
                 className={cn(
-                  'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                  'rounded-md px-2.5 py-1 text-[11px] font-medium transition-all',
                   viewMode === item.k
-                    ? 'bg-primary text-primary-foreground shadow-sm'
-                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                    ? 'bg-[var(--topo-surface)] text-[var(--topo-fg)] shadow-sm'
+                    : 'text-[var(--topo-fg-muted)] hover:text-[var(--topo-fg)]',
                 )}
               >
                 {item.label}
               </button>
             ))}
           </div>
-
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card/95 p-1 shadow-md backdrop-blur-md">
-            <Button size="xs" variant="ghost" onClick={handleAutoLayout} title="按层级自动排版">
-              <LayoutGrid className="h-3.5 w-3.5" /> 自动排版
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => void fitView({ padding: 0.16, duration: 240 })}
-              title="适应画布"
-            >
-              <Maximize2 className="h-3.5 w-3.5" /> 适应视图
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => void refetch()}
-              disabled={isFetching}
-              title="刷新实时状态"
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} /> 刷新
-            </Button>
-
-            {stagedOps.length > 0 && (
-              <>
-                <div className="h-4 w-px bg-border mx-0.5" />
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    setStagedOps([]);
-                    toast.info('已清空全部未下发草稿');
-                  }}
-                >
-                  <RotateCcw className="h-3 w-3" /> 撤销草稿
-                </Button>
-                <Button size="xs" onClick={() => setApplyOpen(true)}>
-                  <Send className="h-3 w-3" />
-                  变更预览与下发
-                  <span className="ml-0.5 rounded-full bg-primary-foreground/20 px-1.5 font-mono text-[10px]">
-                    {stagedOps.length}
-                  </span>
-                </Button>
-              </>
-            )}
-          </div>
         </div>
 
-        {/* React Flow Infinite Canvas */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] p-1.5 shadow-[var(--topo-shadow-float)] backdrop-blur-xl">
+          <button
+            type="button"
+            onClick={handleAutoLayout}
+            title="按层级自动排版"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2.5 text-[11px] font-medium text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)] transition"
+          >
+            <LayoutGrid className="h-3.5 w-3.5 text-blue-500" /> 自动排版
+          </button>
+          <button
+            type="button"
+            onClick={() => void fitView({ padding: 0.16, duration: 240 })}
+            title="适应画布"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2.5 text-[11px] font-medium text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)] transition"
+          >
+            <Maximize2 className="h-3.5 w-3.5 text-[var(--topo-fg-muted)]" /> 适应视图
+          </button>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+            title="刷新实时状态"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2.5 text-[11px] font-medium text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)] transition disabled:opacity-50"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5 text-[var(--topo-fg-muted)]', isFetching && 'animate-spin')} /> 刷新
+          </button>
+
+          {stagedOps.length > 0 && (
+            <>
+              <div className="h-4 w-px bg-[var(--topo-border)] mx-0.5" />
+              <button
+                type="button"
+                onClick={() => {
+                  setStagedOps([]);
+                  toast.info('已清空全部未下发草稿');
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition"
+              >
+                <RotateCcw className="h-3 w-3" /> 撤销草稿
+              </button>
+              <button
+                type="button"
+                onClick={() => setApplyOpen(true)}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11px] font-semibold text-white shadow-sm hover:bg-blue-500 transition"
+              >
+                <Send className="h-3 w-3" />
+                变更预览与下发
+                <span className="rounded-full bg-amber-400 px-1.5 py-0 font-mono text-[10px] font-bold text-slate-950">
+                  {stagedOps.length}
+                </span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ================= FLOATING LEFT COLLAPSIBLE PALETTE ================= */}
+      {paletteOpen && (
+        <aside className="absolute left-3.5 top-[62px] z-20 w-[236px] max-h-[calc(100%-132px)] rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] text-[var(--topo-fg)] shadow-[var(--topo-shadow-float)] backdrop-blur-xl flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--topo-border)] bg-[var(--topo-surface-2)] px-3 py-2 shrink-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--topo-fg-muted)]">
+              <Layers className="h-3.5 w-3.5 text-blue-500" />
+              <span>拓扑组件库</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(false)}
+              className="rounded-md p-1 text-[var(--topo-fg-muted)] hover:bg-[var(--topo-surface-hover)] hover:text-[var(--topo-fg)]"
+              title="收起组件库"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-3.5 text-xs scrollbar-thin">
+            {/* Dynamic GeoData Firewall Ingresses */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold flex items-center gap-1">
+                  <Shield className="h-3.5 w-3.5 text-cyan-500" />
+                  动态 GeoData 入口
+                </span>
+                {effectiveSnapshot.geo_catalog?.manifest?.version && (
+                  <span className="rounded border border-[var(--topo-border)] bg-[var(--topo-muted)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--topo-fg-muted)]">
+                    {effectiveSnapshot.geo_catalog.manifest.version}
+                  </span>
+                )}
+              </div>
+              <input
+                value={geoSearch}
+                onChange={(e) => setGeoSearch(e.target.value)}
+                placeholder="搜规则码（cn / us / cloudflare）"
+                className="h-7 w-full rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2 text-[11px] text-[var(--topo-fg)] placeholder:text-[var(--topo-fg-muted)]"
+              />
+              <select
+                value={selectedGeoCode}
+                onChange={(e) => setSelectedGeoCode(e.target.value)}
+                className="h-7.5 w-full rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2 font-mono text-[11px] text-[var(--topo-fg)]"
+              >
+                {filteredGeoIps.length === 0 ? (
+                  <option value="">无匹配 GeoIP 条目</option>
+                ) : (
+                  filteredGeoIps.map((g) => (
+                    <option key={g.code} value={g.code.toLowerCase()}>
+                      geoip:{g.code} {g.description ? `· ${g.description}` : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSpawnGeoIngress('exclude')}
+                  disabled={!selectedGeoCode}
+                  className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/12 text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20 disabled:opacity-45 transition"
+                >
+                  <Plus className="h-3 w-3" /> 排除 (!)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSpawnGeoIngress('include')}
+                  disabled={!selectedGeoCode}
+                  className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] text-[11px] font-medium text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)] disabled:opacity-45 transition"
+                >
+                  <Plus className="h-3 w-3" /> 仅放行
+                </button>
+              </div>
+              <p className="text-[10px] text-[var(--topo-fg-muted)] leading-relaxed">
+                选 <code className="font-mono text-cyan-600 dark:text-cyan-400">cn</code> 点「排除 (!)」生成非国内互联网入口，拖线到服务器端口即放行。
+              </p>
+            </section>
+
+            {/* External Inbounds */}
+            <section className="space-y-1.5 border-t border-[var(--topo-border)] pt-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold">外部非托管入站</span>
+                <Link
+                  to="/inbounds"
+                  className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  录入 <ExternalLink className="h-2.5 w-2.5" />
+                </Link>
+              </div>
+              {effectiveSnapshot.external_inbounds.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[var(--topo-border)] bg-[var(--topo-surface)]/50 p-2 text-[10px] text-[var(--topo-fg-muted)]">
+                  在「入站管理」录入 IPLC / 第三方中转后自动显示在画布左侧。
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {effectiveSnapshot.external_inbounds.map((ext) => (
+                    <div
+                      key={ext.id}
+                      className="rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2 py-1.5 flex items-center justify-between gap-1.5"
+                    >
+                      <span className="truncate font-medium text-[11px]">{ext.name}</span>
+                      <span className="rounded bg-amber-500/14 border border-amber-500/35 px-1.5 py-0 font-mono text-[9.5px] font-semibold text-amber-600 dark:text-amber-400 shrink-0">
+                        {ext.settings?.egress_ips?.length ?? 0} IP
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Virtual Route Groups (1:1 Switchboards) */}
+            <section className="space-y-1.5 border-t border-[var(--topo-border)] pt-2.5">
+              <div className="text-[11px] font-semibold flex items-center gap-1">
+                <GitBranch className="h-3.5 w-3.5 text-violet-500" />
+                虚拟分流开关板 (1:1)
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingGroup({ open: true, group: null, isGlobalBaseDefault: false })
+                }
+                className="flex w-full items-center gap-2 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2.5 py-1.5 text-[11px] font-medium hover:border-violet-500/45 hover:bg-[var(--topo-surface-hover)] transition text-left"
+              >
+                <span className="flex h-5 w-5 items-center justify-center rounded-md bg-violet-500/15 text-violet-500 shrink-0">
+                  <Plus className="h-3 w-3" />
+                </span>
+                <span>新建分流开关板</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingGroup({
+                    open: true,
+                    group: globalBaseGroup,
+                    isGlobalBaseDefault: true,
+                  })
+                }
+                className="flex w-full items-center gap-2 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] px-2.5 py-1.5 text-[11px] font-medium hover:border-blue-500/45 hover:bg-[var(--topo-surface-hover)] transition text-left"
+              >
+                <span className="flex h-5 w-5 items-center justify-center rounded-md bg-blue-500/15 text-blue-500 shrink-0">
+                  <Sparkles className="h-3 w-3" />
+                </span>
+                <span className="truncate">
+                  {globalBaseGroup
+                    ? `全局公共前置 (${globalBaseGroup.rules.length} 条)`
+                    : '创建全局公共前置规则'}
+                </span>
+              </button>
+            </section>
+          </div>
+        </aside>
+      )}
+
+      {/* ================= FULL-BLEED INFINITE CANVAS ================= */}
+      <div className="h-full w-full">
         <ReactFlow
           nodes={rfNodes}
           edges={computedGraph.edges}
@@ -1136,52 +1140,88 @@ function TopologyCanvasInner() {
           maxZoom={1.8}
           deleteKeyCode={null}
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
+          <Background variant={BackgroundVariant.Dots} gap={22} size={1.3} color="var(--topo-dot)" />
           <Controls position="bottom-left" />
           <MiniMap
             position="bottom-right"
             pannable
             zoomable
             nodeStrokeWidth={2}
-            className="!h-28 !w-44"
+            style={{
+              marginBottom: 42,
+              marginRight: inspectorOpen ? 356 : 0,
+              transition: 'margin-right 0.2s ease',
+            }}
+            className="!h-24 !w-40"
           />
         </ReactFlow>
+      </div>
 
-        {/* Bottom-Center Floating Path Simulator Bar */}
-        <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 max-w-[90%]">
-          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-border bg-card/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md">
-            <Button
-              size="xs"
-              variant={trace ? 'secondary' : 'default'}
-              className="rounded-full"
-              onClick={() => setSimOpen(true)}
-            >
-              <Search className="h-3 w-3" />
-              模拟路径（选用户 · 入站 · 网址）
-            </Button>
-            {trace && (
-              <>
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-foreground max-w-[340px] truncate">
-                  <Route className="h-3.5 w-3.5 text-primary shrink-0" />
-                  <span className="truncate" title={trace.summary}>
-                    {trace.summary}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setTrace(null)}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-muted text-muted-foreground hover:bg-rose-500/15 hover:text-rose-500"
-                  title="清除模拟高亮"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </>
+      {/* ================= BOTTOM-CENTER FLOATING PATH SIMULATOR BAR ================= */}
+      <div className="pointer-events-none absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 max-w-[80%]">
+        <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] px-2.5 py-1.5 shadow-[var(--topo-shadow-float)] backdrop-blur-xl">
+          <button
+            type="button"
+            onClick={() => setSimOpen(true)}
+            className={cn(
+              'inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-[11px] font-semibold transition',
+              trace
+                ? 'border border-[var(--topo-border)] bg-[var(--topo-surface)] text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)]'
+                : 'bg-blue-600 text-white shadow-sm hover:bg-blue-500',
             )}
-          </div>
+          >
+            <Search className="h-3.5 w-3.5" />
+            模拟路径（选用户 · 入站 · 网址）
+          </button>
+          {trace && (
+            <>
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--topo-fg)] max-w-[340px] truncate">
+                <Route className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+                <span className="truncate" title={trace.summary}>
+                  {trace.summary}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrace(null)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--topo-muted)] text-[var(--topo-fg-muted)] hover:bg-rose-500/15 hover:text-rose-500"
+                title="清除模拟高亮"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* ================= RIGHT INSPECTOR DRAWER ================= */}
+      {/* ================= BOTTOM-RIGHT FLOATING LEGEND PILL ================= */}
+      <div
+        className={cn(
+          'pointer-events-auto hidden md:flex absolute bottom-3.5 z-20 items-center gap-2.5 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] px-3 py-1.5 text-[10.5px] text-[var(--topo-fg-muted)] shadow-[var(--topo-shadow-float)] backdrop-blur-xl transition-all',
+          inspectorOpen ? 'right-[368px]' : 'right-3.5',
+        )}
+      >
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-emerald-500" /> 公网放行
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-cyan-500" /> GeoIP
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-amber-500" /> 外部/备线
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-violet-500" /> 1:1 路由
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-blue-500" /> 中转加白
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-pink-500" /> 链式套娃
+        </span>
+      </div>
+
+      {/* ================= FLOATING RIGHT INSPECTOR DRAWER ================= */}
       <InspectorDrawer
         selectedNode={selectedNode}
         selectedEdge={selectedEdge}

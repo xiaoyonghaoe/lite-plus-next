@@ -294,7 +294,8 @@ describe('topology graphBuilder', () => {
     expect(edgeIds).toContain('chain:ob-ext-1:ob-ext-2');
 
     const layout = autoLayoutWithDagre(nodes, edges);
-    expect(Object.keys(layout).length).toBe(nodes.length);
+    const realNodes = nodes.filter((n) => n.type !== 'lane');
+    expect(Object.keys(layout).length).toBe(realNodes.length);
     for (const pos of Object.values(layout)) {
       expect(Number.isFinite(pos.x)).toBe(true);
       expect(Number.isFinite(pos.y)).toBe(true);

@@ -1019,9 +1019,10 @@ function TopologyCanvasInner() {
   );
 
   const miniMapNodeColor = useCallback((node: Node): string => {
+    if (node.type === 'lane') return 'transparent';
     if (node.type === 'ingress') {
       const d = node.data as IngressNodeData | undefined;
-      if (d?.kind === 'all') return '#10b981';
+      if (d?.kind === 'all') return '#22c55e';
       if (d?.kind === 'geo' || d?.kind === 'cidr') return '#06b6d4';
       return '#f59e0b';
     }
@@ -1029,8 +1030,8 @@ function TopologyCanvasInner() {
       const d = node.data as ServerNodeData | undefined;
       return d?.server?.online ? '#3b82f6' : '#ef4444';
     }
-    if (node.type === 'router') return '#8b5cf6';
-    if (node.type === 'externalOutbound') return '#ec4899';
+    if (node.type === 'router') return '#a78bfa';
+    if (node.type === 'externalOutbound') return '#f472b6';
     return '#64748b';
   }, []);
 
@@ -1419,6 +1420,7 @@ function TopologyCanvasInner() {
           onNodeDragStop={onNodeDragStop}
           onConnect={handleConnect}
           onNodeClick={(_e, node) => {
+            if (node.type === 'lane') return;
             setSelectedNodeId(node.id);
             setSelectedEdgeId(null);
           }}

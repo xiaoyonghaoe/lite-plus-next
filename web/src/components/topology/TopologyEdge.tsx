@@ -11,12 +11,12 @@ import { cn } from '@/lib/utils';
 import type { TopologyEdgeData } from './graphBuilder';
 
 const TONE_COLOR: Record<TopologyEdgeData['tone'], string> = {
-  green: '#10b981',
+  green: '#22c55e',
   cyan: '#06b6d4',
   amber: '#f59e0b',
   blue: '#3b82f6',
-  violet: '#8b5cf6',
-  pink: '#ec4899',
+  violet: '#a78bfa',
+  pink: '#f472b6',
 };
 
 export function TopologyEdge({

@@ -32,7 +32,16 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
@@ -929,7 +938,7 @@ function TopologyCanvasInner() {
   const inspectorOpen = Boolean(selectedNode || selectedEdge);
 
   return (
-    <div className="topo-canvas relative h-full w-full overflow-hidden">
+    <div className="topo-canvas relative h-[calc(100dvh-6.75rem)] lg:h-[calc(100dvh-4rem)] w-full overflow-hidden">
       {/* ================= FLOATING TOP TOOLBAR ================= */}
       <div className="pointer-events-none absolute left-3.5 right-3.5 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
         <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] px-2 py-1.5 shadow-[var(--topo-shadow-float)] backdrop-blur-xl">
@@ -1346,11 +1355,52 @@ function TopologyCanvasInner() {
   );
 }
 
+class TopologyErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('TopologyPage render error:', error, info);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="p-6 space-y-3 text-xs">
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-rose-500 space-y-1">
+            <div className="font-semibold">拓扑画布渲染异常</div>
+            <div className="font-mono text-[11px]">{this.state.error.message}</div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              this.setState({ error: null });
+              window.location.reload();
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> 重新加载页面
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function TopologyPage() {
   return (
-    <ReactFlowProvider>
-      <TopologyCanvasInner />
-    </ReactFlowProvider>
+    <TopologyErrorBoundary>
+      <ReactFlowProvider>
+        <TopologyCanvasInner />
+      </ReactFlowProvider>
+    </TopologyErrorBoundary>
   );
 }
 

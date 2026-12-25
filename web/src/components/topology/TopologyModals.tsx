@@ -97,10 +97,10 @@ export function PathSimulatorModal({
         label: '全部用户（按入站直接推演）',
         description: '不限定单个用户权限，测试全部托管入站与虚拟入站',
       },
-      ...snapshot.users.map((u) => ({
+      ...(snapshot.users ?? []).map((u) => ({
         value: u.id,
         label: u.username,
-        badge: `${u.grants.length} 入站`,
+        badge: `${(u.grants ?? []).length} 入站`,
         description: u.status !== 'active' ? `状态：${u.status}` : '活跃用户',
       })),
     ];

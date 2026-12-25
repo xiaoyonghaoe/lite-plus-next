@@ -243,7 +243,12 @@ export function AppShell({ me, children }: AppShellProps) {
   const adminName = me.admin?.username ?? 'admin';
 
   return (
-    <div className="min-h-[100dvh] flex flex-col lg:flex-row bg-background text-foreground overflow-x-clip">
+    <div
+      className={cn(
+        'flex flex-col lg:flex-row bg-background text-foreground overflow-x-clip',
+        activeItem.key === 'topology' ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]',
+      )}
+    >
       {/* Mobile Top Bar (shows active page title, live WSS status, theme toggle & drawer trigger) */}
       <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 pt-[env(safe-area-inset-top)] min-h-[3.25rem] bg-card/95 backdrop-blur border-b border-border">
         <div className="flex items-center gap-2 min-w-0">
@@ -593,10 +598,10 @@ export function AppShell({ me, children }: AppShellProps) {
 
         <main
           className={cn(
-            'flex-1 min-w-0 w-full',
+            'min-w-0 w-full',
             activeItem.key === 'topology'
-              ? 'p-0 pb-14 lg:pb-0 flex flex-col overflow-hidden h-[calc(100dvh-3.25rem)] lg:h-[calc(100dvh-4rem)]'
-              : 'px-3 py-3 sm:px-5 sm:py-5 lg:px-6 lg:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6 space-y-4 sm:space-y-5',
+              ? 'flex-none p-0 overflow-hidden h-[calc(100dvh-3.25rem-3.5rem)] lg:h-[calc(100dvh-4rem)]'
+              : 'flex-1 px-3 py-3 sm:px-5 sm:py-5 lg:px-6 lg:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6 space-y-4 sm:space-y-5',
           )}
         >
           {children}

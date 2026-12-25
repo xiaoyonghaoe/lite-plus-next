@@ -74,16 +74,6 @@ export function TopologyEdge({
   const latency = d.latency;
   const showText = !d.hideLatency && !d.dimmed && (Boolean(latency) || isActive);
 
-  const latencyTextClass = (() => {
-    if (d.traceHit) return 'text-blue-500 dark:text-blue-300 font-semibold';
-    if (!latency) return 'text-[var(--topo-fg-muted)]';
-    if (latency.status === 'loading') return 'text-blue-500 dark:text-blue-400';
-    if (latency.status === 'error' || latency.rttMs === null) return 'text-rose-500';
-    if (latency.rttMs < 100) return 'text-emerald-600 dark:text-emerald-400';
-    if (latency.rttMs < 250) return 'text-amber-600 dark:text-amber-400';
-    return 'text-rose-500';
-  })();
-
   const latencyText = (() => {
     if (!latency) return '测延迟';
     if (latency.status === 'loading') {
@@ -190,14 +180,11 @@ export function TopologyEdge({
             title={textTooltip}
             style={{
               position: 'absolute',
-              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
+              transform: `translate(-50%, -100%) translate(${labelX}px,${labelY - 6}px)`,
               pointerEvents: 'all',
               zIndex: isActive ? 45 : 30,
             }}
-            className={cn(
-              'nodrag nopan rounded bg-[var(--topo-bg)]/85 px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none whitespace-nowrap tabular-nums cursor-pointer select-none transition-transform hover:scale-110',
-              latencyTextClass,
-            )}
+            className="nodrag nopan px-1 py-0.5 font-mono text-[11px] font-semibold leading-none text-black dark:text-white whitespace-nowrap tabular-nums cursor-pointer select-none transition-transform hover:scale-110"
           >
             {latencyText}
           </span>

@@ -276,7 +276,7 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
           )}
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="truncate text-[14px] font-bold tracking-tight">
+              <span className="truncate text-[14px] font-bold tracking-tight text-black dark:text-white">
                 {server.name}
               </span>
               {!isOnline && (
@@ -285,15 +285,11 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
                 </span>
               )}
             </div>
-            <div className="truncate font-mono text-[10.5px] text-[var(--topo-fg-muted)] mt-0.5">
-              {[
-                d.showIp !== false ? server.ipv4 || server.ipv6 || '待上报 IP' : null,
-                server.region || null,
-                isOnline ? '在线' : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </div>
+            {d.showIp !== false && (
+              <div className="truncate font-mono text-[10.5px] text-[var(--topo-fg-muted)] mt-0.5">
+                {server.ipv4 || server.ipv6 || '待上报 IP'}
+              </div>
+            )}
           </div>
         </div>
 

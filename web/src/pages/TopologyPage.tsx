@@ -824,6 +824,10 @@ function TopologyCanvasInner() {
     onDeleteEdge: handleDeleteEdgeById,
     onChangeEdgeBend: handleChangeEdgeBend,
     onProbeEdgeLatency: (edgeId: string) => void handleProbeEdgeLatency(edgeId, false),
+    onSelectEdge: (edgeId: string) => {
+      setSelectedEdgeId(edgeId);
+      setSelectedNodeId(null);
+    },
     onRemoveGeoIngress: handleRemoveGeoIngress,
     onHideServer: handleHideServer,
     onMoveRule: handleMoveRule,
@@ -835,6 +839,10 @@ function TopologyCanvasInner() {
     onDeleteEdge: handleDeleteEdgeById,
     onChangeEdgeBend: handleChangeEdgeBend,
     onProbeEdgeLatency: (edgeId: string) => void handleProbeEdgeLatency(edgeId, false),
+    onSelectEdge: (edgeId: string) => {
+      setSelectedEdgeId(edgeId);
+      setSelectedNodeId(null);
+    },
     onRemoveGeoIngress: handleRemoveGeoIngress,
     onHideServer: handleHideServer,
     onMoveRule: handleMoveRule,
@@ -850,6 +858,7 @@ function TopologyCanvasInner() {
         graphCallbacksRef.current.onChangeEdgeBend(edgeId, next),
       onProbeEdgeLatency: (edgeId: string) =>
         graphCallbacksRef.current.onProbeEdgeLatency(edgeId),
+      onSelectEdge: (edgeId: string) => graphCallbacksRef.current.onSelectEdge(edgeId),
       onRemoveGeoIngress: (id: string) => graphCallbacksRef.current.onRemoveGeoIngress(id),
       onHideServer: (uuid: string) => graphCallbacksRef.current.onHideServer(uuid),
       onMoveRule: (groupId: string, idx: number, dir: -1 | 1) =>
@@ -875,6 +884,7 @@ function TopologyCanvasInner() {
       savedPositions: positions,
       edgeOffsets,
       edgeLatencies,
+      selectedEdgeId,
       hiddenServerUuids: hiddenServerSet,
       callbacks: stableGraphCallbacks,
     });
@@ -887,6 +897,7 @@ function TopologyCanvasInner() {
     positions,
     edgeOffsets,
     edgeLatencies,
+    selectedEdgeId,
     hiddenServerSet,
     stableGraphCallbacks,
   ]);

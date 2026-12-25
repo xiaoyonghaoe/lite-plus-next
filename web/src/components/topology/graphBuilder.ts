@@ -95,10 +95,12 @@ export interface TopologyEdgeData extends Record<string, unknown> {
   traceHit?: boolean;
   bendOffset?: { dx: number; dy: number };
   latency?: EdgeLatencyInfo;
+  isSelected?: boolean;
   meta?: Record<string, unknown>;
   onDelete?: (edgeId: string) => void;
   onChangeBend?: (edgeId: string, next: { dx: number; dy: number } | null) => void;
   onProbeLatency?: (edgeId: string) => void;
+  onSelect?: (edgeId: string) => void;
 }
 
 /**
@@ -459,11 +461,13 @@ export interface BuildGraphOptions {
   savedPositions: Record<string, { x: number; y: number }>;
   edgeOffsets?: Record<string, { dx: number; dy: number }>;
   edgeLatencies?: Record<string, EdgeLatencyInfo>;
+  selectedEdgeId?: string | null;
   hiddenServerUuids?: Set<string>;
   callbacks: {
     onDeleteEdge: (edgeId: string) => void;
     onChangeEdgeBend?: (edgeId: string, next: { dx: number; dy: number } | null) => void;
     onProbeEdgeLatency?: (edgeId: string) => void;
+    onSelectEdge?: (edgeId: string) => void;
     onRemoveGeoIngress: (id: string) => void;
     onHideServer?: (serverUuid: string) => void;
     onMoveRule: (groupId: string, idx: number, dir: -1 | 1) => void;
@@ -486,6 +490,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     savedPositions,
     edgeOffsets,
     edgeLatencies,
+    selectedEdgeId,
     hiddenServerUuids,
     callbacks,
   } = opts;
@@ -776,9 +781,11 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
         traceHit: isTraceHit,
         bendOffset: edgeOffsets?.[id],
         latency: edgeLatencies?.[id],
+        isSelected: selectedEdgeId === id,
         onDelete: callbacks.onDeleteEdge,
         onChangeBend: callbacks.onChangeEdgeBend,
         onProbeLatency: callbacks.onProbeEdgeLatency,
+        onSelect: callbacks.onSelectEdge,
       },
     });
   };

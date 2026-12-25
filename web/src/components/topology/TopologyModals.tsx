@@ -433,6 +433,7 @@ export interface PendingLinkageState {
   sourceLabel: string;
   routeGroupId?: string;
   routeRuleId?: string;
+  existingOutboundTag?: string;
 }
 
 export function LinkageConfirmModal({
@@ -450,7 +451,7 @@ export function LinkageConfirmModal({
   useEffect(() => {
     if (pending) {
       setFirewallAutoAllow(true);
-      setOutboundTag(`${pending.landingInbound.name}-out`);
+      setOutboundTag(pending.existingOutboundTag || `${pending.landingInbound.name}-out`);
     }
   }, [pending]);
 
@@ -698,9 +699,10 @@ const COMMON_IP_PRESETS: readonly ComboboxOption[] = [
   { value: '192.168.0.0/16', label: '192.168.0.0/16', description: 'RFC1918 私网 C 类', badge: 'CIDR' },
 ];
 
-const FAILOVER_OPTIONS: readonly SelectOption[] = [
-  { value: 'none', label: '不启用备线' },
-  { value: 'failover', label: '故障自动切换备线' },
+const RULE_ACTION_OPTIONS: readonly SelectOption[] = [
+  { value: 'wire', label: '画布连线转发（保存后拖线指定出口）' },
+  { value: 'direct', label: '直连 (Direct)' },
+  { value: 'block', label: '拦截 (Block)' },
 ];
 
 interface DraftRuleRow {
@@ -709,7 +711,8 @@ interface DraftRuleRow {
   domains: string[];
   ips: string[];
   ports: string;
-  target_outbound_tag: string;
+  actionMode: 'wire' | 'direct' | 'block';
+  wiredOutboundTag: string;
   failover_policy: 'none' | 'failover';
   backup_outbound_tag: string;
   enabled: boolean;
@@ -720,7 +723,6 @@ export function RouteGroupEditorModal({
   onClose,
   initialGroup,
   isGlobalBaseDefault,
-  outboundTags,
   geoCatalog,
   onSave,
 }: {
@@ -728,7 +730,6 @@ export function RouteGroupEditorModal({
   onClose: () => void;
   initialGroup: RouteGroup | null;
   isGlobalBaseDefault?: boolean;
-  outboundTags: string[];
   geoCatalog?: TopologyGraphSnapshot['geo_catalog'];
   onSave: (groupId: string | undefined, input: RouteGroupInput) => void;
 }) {
@@ -776,30 +777,6 @@ export function RouteGroupEditorModal({
     return list;
   }, [geoCatalog?.geoips]);
 
-  const targetSelectOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = [
-      { value: 'direct', label: 'direct（本机直连）' },
-      { value: 'block', label: 'block（拒绝拦截）' },
-    ];
-    for (const t of outboundTags) {
-      if (t !== 'direct' && t !== 'block') {
-        opts.push({ value: t, label: `出站：${t}` });
-      }
-    }
-    return opts;
-  }, [outboundTags]);
-
-  const backupSelectOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = [{ value: '', label: '请选择备用出站' }];
-    for (const t of outboundTags) {
-      if (t !== 'direct' && t !== 'block') {
-        opts.push({ value: t, label: `备线：${t}` });
-      }
-    }
-    opts.push({ value: 'direct', label: 'direct（降级直连）' });
-    return opts;
-  }, [outboundTags]);
-
   useEffect(() => {
     if (!open) return;
     if (initialGroup) {
@@ -809,17 +786,23 @@ export function RouteGroupEditorModal({
       setInheritGlobalBase(initialGroup.inherit_global_base);
       setFinalTag(initialGroup.final_outbound_tag || 'direct');
       setRules(
-        initialGroup.rules.map((r) => ({
-          id: r.id,
-          name: r.name,
-          domains: [...(r.domains ?? [])],
-          ips: [...(r.ips ?? [])],
-          ports: r.ports ?? '',
-          target_outbound_tag: r.target_outbound_tag || 'direct',
-          failover_policy: r.failover_policy ?? 'none',
-          backup_outbound_tag: r.backup_outbound_tag ?? '',
-          enabled: r.enabled,
-        })),
+        initialGroup.rules.map((r) => {
+          const tag = r.target_outbound_tag || 'direct';
+          const mode: 'wire' | 'direct' | 'block' =
+            tag === 'block' ? 'block' : tag === 'direct' ? 'direct' : 'wire';
+          return {
+            id: r.id,
+            name: r.name,
+            domains: [...(r.domains ?? [])],
+            ips: [...(r.ips ?? [])],
+            ports: r.ports ?? '',
+            actionMode: mode,
+            wiredOutboundTag: mode === 'wire' ? tag : '',
+            failover_policy: r.failover_policy ?? 'none',
+            backup_outbound_tag: r.backup_outbound_tag ?? '',
+            enabled: r.enabled,
+          };
+        }),
       );
     } else {
       const globalMode = Boolean(isGlobalBaseDefault);
@@ -838,7 +821,8 @@ export function RouteGroupEditorModal({
                 domains: ['geosite:category-ads-all'],
                 ips: [],
                 ports: '',
-                target_outbound_tag: 'block',
+                actionMode: 'block',
+                wiredOutboundTag: '',
                 failover_policy: 'none',
                 backup_outbound_tag: '',
                 enabled: true,
@@ -850,7 +834,8 @@ export function RouteGroupEditorModal({
                 domains: ['geosite:openai'],
                 ips: [],
                 ports: '',
-                target_outbound_tag: outboundTags[0] || 'direct',
+                actionMode: 'wire',
+                wiredOutboundTag: '',
                 failover_policy: 'none',
                 backup_outbound_tag: '',
                 enabled: true,
@@ -858,28 +843,36 @@ export function RouteGroupEditorModal({
             ],
       );
     }
-  }, [open, initialGroup, isGlobalBaseDefault, outboundTags]);
+  }, [open, initialGroup, isGlobalBaseDefault]);
 
   const handleSave = () => {
     if (!name.trim()) {
       toast.error('请填写分流开关板名称');
       return;
     }
-    const mappedRules: RouteGroupRuleInput[] = rules.map((r, idx) => ({
-      id: r.id,
-      name: r.name.trim() || `规则 #${idx + 1}`,
-      priority: (idx + 1) * 10,
-      enabled: r.enabled,
-      domains: r.domains,
-      ips: r.ips,
-      ports: r.ports.trim() || undefined,
-      target_outbound_tag: r.target_outbound_tag || 'direct',
-      failover_policy: r.failover_policy,
-      backup_outbound_tag:
-        r.failover_policy === 'failover' && r.backup_outbound_tag
-          ? r.backup_outbound_tag
-          : undefined,
-    }));
+    const mappedRules: RouteGroupRuleInput[] = rules.map((r, idx) => {
+      const resolvedTag =
+        r.actionMode === 'block'
+          ? 'block'
+          : r.actionMode === 'direct'
+            ? 'direct'
+            : r.wiredOutboundTag || 'direct';
+      return {
+        id: r.id,
+        name: r.name.trim() || `规则 #${idx + 1}`,
+        priority: (idx + 1) * 10,
+        enabled: r.enabled,
+        domains: r.domains,
+        ips: r.ips,
+        ports: r.ports.trim() || undefined,
+        target_outbound_tag: resolvedTag,
+        failover_policy: r.actionMode === 'wire' ? r.failover_policy : 'none',
+        backup_outbound_tag:
+          r.actionMode === 'wire' && r.failover_policy === 'failover' && r.backup_outbound_tag
+            ? r.backup_outbound_tag
+            : undefined,
+      };
+    });
 
     onSave(initialGroup?.id, {
       name: name.trim(),
@@ -904,7 +897,7 @@ export function RouteGroupEditorModal({
             ? '配置全局公共前置规则'
             : '新建虚拟分流开关板'
       }
-      subtitle="一个入站或虚拟入站至多绑定 1 个开关板（1:1 唯一路由），组内规则按从上到下严格优先级匹配"
+      subtitle="只需定义分流规则条件（GeoSite / GeoIP），入站与目标出站直接在画布上拖线连接"
       footer={
         <>
           <Button variant="outline" onClick={onClose}>
@@ -912,30 +905,23 @@ export function RouteGroupEditorModal({
           </Button>
           <Button onClick={handleSave}>
             <GitBranch className="h-3.5 w-3.5" />
-            暂存开关板变更
+            添加到画布（暂存）
           </Button>
         </>
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label className="text-[11px] text-muted-foreground">开关板名称</Label>
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="例如 AI + 流媒体分流"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-[11px] text-muted-foreground">未命中兜底出口 (Final)</Label>
-            <AppSelect
-              value={finalTag}
-              onValueChange={setFinalTag}
-              options={targetSelectOptions}
-              ariaLabel="未命中兜底出口"
-            />
-          </div>
+        <div className="space-y-1.5">
+          <Label className="text-[11px] text-muted-foreground">开关板名称</Label>
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="例如 AI + 流媒体分流"
+          />
+        </div>
+
+        <div className="rounded-lg border border-blue-500/25 bg-blue-500/8 px-3 py-2 text-[11px] text-blue-600 dark:text-blue-400">
+          无需在此选择入站或目标出站：保存到画布后，把左侧入站拖到开关板左侧圆点，再把各规则（或 Final 兜底行）右侧圆点拖到目标落地机/外部出站即可自动关联。
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/25 px-3 py-2.5">
@@ -959,7 +945,7 @@ export function RouteGroupEditorModal({
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-muted-foreground">
-              有序分流规则（从上到下依次匹配 · 下拉直接选择 GeoSite / GeoIP 与目标出站）
+              有序分流规则（从上到下依次匹配 · 下拉选择 GeoSite / GeoIP）
             </span>
             <Button
               size="xs"
@@ -972,7 +958,8 @@ export function RouteGroupEditorModal({
                     domains: [],
                     ips: [],
                     ports: '',
-                    target_outbound_tag: outboundTags[0] || 'direct',
+                    actionMode: 'wire',
+                    wiredOutboundTag: '',
                     failover_policy: 'none',
                     backup_outbound_tag: '',
                     enabled: true,
@@ -986,7 +973,7 @@ export function RouteGroupEditorModal({
 
           {rules.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-              暂无规则，所有流量将直接走兜底出口 ({finalTag})。
+              暂无规则，流量将走开关板底部 Final 兜底出口（可在画布拖线指定）。
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -1079,57 +1066,38 @@ export function RouteGroupEditorModal({
                     />
                   </div>
 
-                  {/* Target Outbound & Failover Dropdowns */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
-                    <div className="space-y-1">
-                      <Label className="text-[10.5px] text-muted-foreground">目标出站</Label>
+                  {/* Action Mode (Canvas Wiring vs Direct vs Block — no manual outbound selector!) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <div className="flex-1 min-w-[200px] space-y-1">
+                      <Label className="text-[10.5px] text-muted-foreground">命中动作</Label>
                       <AppSelect
-                        value={r.target_outbound_tag}
-                        onValueChange={(next) =>
-                          setRules((prev) =>
-                            prev.map((x, i) =>
-                              i === idx ? { ...x, target_outbound_tag: next } : x,
-                            ),
-                          )
-                        }
-                        options={targetSelectOptions}
-                        ariaLabel="目标出站"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[10.5px] text-muted-foreground">故障切换</Label>
-                      <AppSelect
-                        value={r.failover_policy}
+                        value={r.actionMode}
                         onValueChange={(next) =>
                           setRules((prev) =>
                             prev.map((x, i) =>
                               i === idx
-                                ? { ...x, failover_policy: next as 'none' | 'failover' }
+                                ? { ...x, actionMode: next as 'wire' | 'direct' | 'block' }
                                 : x,
                             ),
                           )
                         }
-                        options={FAILOVER_OPTIONS}
-                        ariaLabel="故障切换策略"
+                        options={RULE_ACTION_OPTIONS}
+                        ariaLabel="命中动作"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <Label className="text-[10.5px] text-muted-foreground">备用出站</Label>
-                      <AppSelect
-                        value={r.backup_outbound_tag}
-                        onValueChange={(next) =>
-                          setRules((prev) =>
-                            prev.map((x, i) =>
-                              i === idx ? { ...x, backup_outbound_tag: next } : x,
-                            ),
-                          )
-                        }
-                        options={backupSelectOptions}
-                        disabled={r.failover_policy !== 'failover'}
-                        placeholder="启用故障切换后选择"
-                        ariaLabel="备用出站"
-                      />
-                    </div>
+                    {r.actionMode === 'wire' && (
+                      <div className="pt-4">
+                        {r.wiredOutboundTag ? (
+                          <Pill variant="primary" className="font-mono text-[10.5px]">
+                            已连线 → {r.wiredOutboundTag}
+                          </Pill>
+                        ) : (
+                          <Pill variant="muted" className="text-[10.5px]">
+                            待在画布拖线指定出口
+                          </Pill>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}

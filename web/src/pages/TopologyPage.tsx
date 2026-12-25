@@ -767,6 +767,9 @@ function TopologyCanvasInner() {
           srcRef.virtual_inbound_id != null
             ? srcInb.virtual_inbounds?.find((v) => v.id === srcRef.virtual_inbound_id)?.name
             : null;
+        const existingOb = effectiveSnapshot.outbounds.find(
+          (o) => o.source_inbound_id === dstInb.id,
+        );
         setPendingLinkage({
           relayNodeUuid: relaySrv.uuid,
           relayNodeName: relaySrv.name,
@@ -776,6 +779,7 @@ function TopologyCanvasInner() {
           sourceLabel: vName
             ? `${relaySrv.name} · ${srcInb.name} / [${vName}]`
             : `${relaySrv.name} · ${srcInb.name} (:${srcInb.port})`,
+          existingOutboundTag: existingOb?.tag,
         });
         return;
       }
@@ -839,6 +843,9 @@ function TopologyCanvasInner() {
           toast.error('请先将一台上游中转服务器入站连接到此分流开关板');
           return;
         }
+        const existingOb = effectiveSnapshot.outbounds.find(
+          (o) => o.source_inbound_id === landingInb.id,
+        );
         setPendingLinkage({
           relayNodeUuid: relaySrv.uuid,
           relayNodeName: relaySrv.name,
@@ -847,6 +854,7 @@ function TopologyCanvasInner() {
           sourceLabel: `分流开关板「${grp.name}」`,
           routeGroupId: grp.id,
           routeRuleId: ruleKey,
+          existingOutboundTag: existingOb?.tag,
         });
         return;
       }
@@ -950,13 +958,16 @@ function TopologyCanvasInner() {
   };
 
   const handleSaveRouteGroup = (groupId: string | undefined, input: RouteGroupInput) => {
+    const resolvedId = groupId || `draft-rg-${Date.now()}`;
     stageOperation(
       {
         kind: 'upsert_route_group',
-        group_id: groupId,
+        group_id: resolvedId,
         route_group: input,
       },
-      groupId ? `已暂存更新开关板「${input.name}」` : `已暂存新建开关板「${input.name}」`,
+      groupId
+        ? `已暂存更新开关板「${input.name}」`
+        : `已添加到画布：「${input.name}」（可直接拖线连接入站与出站）`,
     );
   };
 
@@ -1053,11 +1064,6 @@ function TopologyCanvasInner() {
         keywords: `${s.name} ${s.region ?? ''} ${s.ipv4 ?? ''}`,
       }));
   }, [effectiveSnapshot?.servers, hiddenServerSet]);
-
-  const outboundTags = useMemo(
-    () => (effectiveSnapshot?.outbounds ?? []).filter((o) => o.protocol !== 'freedom').map((o) => o.tag),
-    [effectiveSnapshot?.outbounds],
-  );
 
   const globalBaseGroup = useMemo(
     () => effectiveSnapshot?.route_groups.find((g) => g.is_global_base) ?? null,
@@ -1567,7 +1573,6 @@ function TopologyCanvasInner() {
         onClose={() => setEditingGroup({ open: false, group: null })}
         initialGroup={editingGroup.group}
         isGlobalBaseDefault={editingGroup.isGlobalBaseDefault}
-        outboundTags={outboundTags}
         geoCatalog={effectiveSnapshot.geo_catalog}
         onSave={handleSaveRouteGroup}
       />

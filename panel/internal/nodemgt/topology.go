@@ -490,6 +490,10 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 		hasV  bool
 	}
 	unboundSources := make(map[unboundKey]struct{})
+	// Track client-side draft RouteGroup IDs (draft-rg-*) created earlier in this same batch
+	// so users can create a switchboard and immediately wire inbounds/outbounds on canvas in one commit.
+	draftGroupIDMap := make(map[string]string)
+	draftGroupNames := make(map[string]string)
 
 	for idx, op := range req.Operations {
 		kind := strings.ToLower(strings.TrimSpace(op.Kind))
@@ -828,15 +832,24 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			if err != nil {
 				return nil, err
 			}
-			grpLabel := "解除绑定（恢复默认）"
-			if strings.TrimSpace(op.GroupID) != "" {
-				g, gerr := s.GetRouteGroup(ctx, op.GroupID)
-				if gerr != nil {
-					return nil, gerr
-				}
-				grpLabel = fmt.Sprintf("1:1 绑定到分流路由组「%s」", g.Name)
+			rawGroupID := strings.TrimSpace(op.GroupID)
+			resolvedGroupID := rawGroupID
+			if realID, ok := draftGroupIDMap[rawGroupID]; ok {
+				resolvedGroupID = realID
 			}
-			if strings.TrimSpace(op.GroupID) == "" {
+			grpLabel := "解除绑定（恢复默认）"
+			if resolvedGroupID != "" {
+				if draftName, isDraft := draftGroupNames[rawGroupID]; isDraft && req.DryRun {
+					grpLabel = fmt.Sprintf("1:1 绑定到分流路由组「%s」", draftName)
+				} else {
+					g, gerr := s.GetRouteGroup(ctx, resolvedGroupID)
+					if gerr != nil {
+						return nil, gerr
+					}
+					grpLabel = fmt.Sprintf("1:1 绑定到分流路由组「%s」", g.Name)
+				}
+			}
+			if resolvedGroupID == "" {
 				k := unboundKey{inbID: op.Source.InboundID}
 				if op.Source.VirtualInboundID != nil {
 					k.vid = *op.Source.VirtualInboundID
@@ -845,7 +858,7 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 				unboundSources[k] = struct{}{}
 			}
 			if !req.DryRun {
-				if err := s.BindSourceToRouteGroup(ctx, *op.Source, op.GroupID); err != nil {
+				if err := s.BindSourceToRouteGroup(ctx, *op.Source, resolvedGroupID); err != nil {
 					return nil, err
 				}
 			}
@@ -887,14 +900,40 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			if op.RouteGroupInput == nil {
 				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "route_group payload is required")
 			}
+			if strings.TrimSpace(op.RouteGroupInput.Name) == "" {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "route group name is required")
+			}
+			if op.RouteGroupInput.Rules != nil {
+				for _, r := range *op.RouteGroupInput.Rules {
+					rc := r
+					if err := s.validateRouteGroupRuleInput(&rc); err != nil {
+						return nil, err
+					}
+				}
+			}
+			rawGroupID := strings.TrimSpace(op.GroupID)
+			isDraftID := strings.HasPrefix(rawGroupID, "draft-")
+			resolvedGroupID := rawGroupID
+			if realID, ok := draftGroupIDMap[rawGroupID]; ok {
+				resolvedGroupID = realID
+			} else if isDraftID {
+				resolvedGroupID = ""
+			}
+			if isDraftID {
+				draftGroupNames[rawGroupID] = strings.TrimSpace(op.RouteGroupInput.Name)
+			}
 			if !req.DryRun {
-				if strings.TrimSpace(op.GroupID) != "" {
-					if _, err := s.UpdateRouteGroup(ctx, op.GroupID, *op.RouteGroupInput); err != nil {
+				if resolvedGroupID != "" {
+					if _, err := s.UpdateRouteGroup(ctx, resolvedGroupID, *op.RouteGroupInput); err != nil {
 						return nil, err
 					}
 				} else {
-					if _, err := s.CreateRouteGroup(ctx, *op.RouteGroupInput); err != nil {
+					created, err := s.CreateRouteGroup(ctx, *op.RouteGroupInput)
+					if err != nil {
 						return nil, err
+					}
+					if isDraftID {
+						draftGroupIDMap[rawGroupID] = created.ID
 					}
 				}
 			}
@@ -905,14 +944,32 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			})
 
 		case "delete_route_group":
-			g, err := s.GetRouteGroup(ctx, op.GroupID)
+			rawGroupID := strings.TrimSpace(op.GroupID)
+			resolvedGroupID := rawGroupID
+			if realID, ok := draftGroupIDMap[rawGroupID]; ok {
+				resolvedGroupID = realID
+			}
+			if draftName, isDraft := draftGroupNames[rawGroupID]; isDraft && req.DryRun {
+				delete(draftGroupNames, rawGroupID)
+				res.Changes = append(res.Changes, TopologyDiffItem{
+					Index:   idx + 1,
+					Kind:    kind,
+					Summary: fmt.Sprintf("删除虚拟路由组「%s」", draftName),
+				})
+				break
+			}
+			g, err := s.GetRouteGroup(ctx, resolvedGroupID)
 			if err != nil {
 				return nil, err
 			}
 			nodes := s.nodeUUIDsForBindings(ctx, g.Bindings)
 			if !req.DryRun {
-				if err := s.DeleteRouteGroup(ctx, op.GroupID); err != nil {
+				if err := s.DeleteRouteGroup(ctx, resolvedGroupID); err != nil {
 					return nil, err
+				}
+				if strings.HasPrefix(rawGroupID, "draft-") {
+					delete(draftGroupIDMap, rawGroupID)
+					delete(draftGroupNames, rawGroupID)
 				}
 			}
 			addAffected(nodes...)

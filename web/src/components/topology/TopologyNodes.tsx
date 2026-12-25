@@ -626,7 +626,7 @@ export const RouterNode = memo(function RouterNode({ data, selected }: NodeProps
                     </span>
                   )}
                 </div>
-                {!isDirect && !isBlock && (
+                {!isBlock && (
                   <Handle
                     id={`out:${r.id}`}
                     type="source"
@@ -664,14 +664,12 @@ export const RouterNode = memo(function RouterNode({ data, selected }: NodeProps
             ) : null}
             {group.final_outbound_tag || 'Direct'}
           </span>
-          {hasCustomFinal && (
-            <Handle
-              id="out:final"
-              type="source"
-              position={Position.Right}
-              className="!h-[11px] !w-[11px] !border-2 !border-[#3b82f6] !bg-[var(--topo-surface)]"
-            />
-          )}
+          <Handle
+            id="out:final"
+            type="source"
+            position={Position.Right}
+            className="!h-[11px] !w-[11px] !border-2 !border-[#3b82f6] !bg-[var(--topo-surface)] hover:!scale-125"
+          />
         </div>
       </div>
     </div>

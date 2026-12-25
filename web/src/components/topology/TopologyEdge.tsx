@@ -93,7 +93,7 @@ export function TopologyEdge({
 
   const stroke = TONE_COLOR[d.tone] ?? TONE_COLOR.blue;
   const isActive = hovered || selected || Boolean(draggingOffset) || Boolean(d.traceHit);
-  const strokeWidth = d.traceHit ? 3.5 : isActive ? 3 : 2.1;
+  const strokeWidth = d.traceHit ? 4.5 : isActive ? 3.8 : 3;
   const showLabel = Boolean(d.label) && !d.dimmed && isActive;
 
   const handleDragStart = (e: ReactPointerEvent<HTMLElement | SVGPathElement>) => {
@@ -142,14 +142,15 @@ export function TopologyEdge({
         style={{
           stroke,
           strokeWidth,
+          strokeLinecap: 'round',
           opacity: d.dimmed ? 0.14 : 1,
-          strokeDasharray: d.dashed ? '4 5' : '6 5',
+          strokeDasharray: d.dashed ? '9 9' : '12 6',
           filter: d.traceHit || hovered ? `drop-shadow(0 0 6px ${stroke})` : undefined,
         }}
         className={cn(
           d.traceHit
-            ? 'animate-[dashflow_0.55s_linear_infinite]'
-            : 'animate-[dashflow_0.95s_linear_infinite]',
+            ? 'animate-[dashflow_0.65s_linear_infinite]'
+            : 'animate-[dashflow_1.15s_linear_infinite]',
         )}
       />
       {/* Wide transparent hover & drag hit area along the entire curve */}

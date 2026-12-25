@@ -347,7 +347,7 @@ textarea:disabled {
 
 @keyframes dashflow {
   from {
-    stroke-dashoffset: 22;
+    stroke-dashoffset: 36;
   }
   to {
     stroke-dashoffset: 0;

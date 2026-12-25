@@ -117,6 +117,12 @@ function rttToneClass(rttMs?: number, lossPct?: number): string {
   return 'bg-amber-500/10 text-[var(--warning)] border-amber-500/25';
 }
 
+function matchesExpectedRoute(detectedRoute: string, expectedRoute?: string): boolean {
+  const expected = expectedRoute?.trim();
+  if (!expected) return true;
+  return detectedRoute.trim().toLowerCase() === expected.toLowerCase();
+}
+
 function formatMetricPill(
   kind: MonitorKind,
   reading?: {
@@ -141,8 +147,7 @@ function formatMetricPill(
         tone: 'bg-muted/60 text-muted-foreground border-border',
       };
     }
-    const matched =
-      !expectedRoute || route.toLowerCase().includes(expectedRoute.toLowerCase());
+    const matched = matchesExpectedRoute(route, expectedRoute);
     if (reading?.route_state === 'observing' || reading?.route_state === 'switched' || !matched) {
       return {
         text: route,
@@ -203,8 +208,7 @@ function routeResultPillVariant(
     return 'warning';
   }
   if (result.confidence === 'high') {
-    const matched = !expectedRoute || route.toLowerCase().includes(expectedRoute.toLowerCase());
-    return matched ? 'success' : 'warning';
+    return matchesExpectedRoute(route, expectedRoute) ? 'success' : 'warning';
   }
   return 'muted';
 }

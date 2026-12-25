@@ -61,29 +61,33 @@ type FirewallRule struct {
 	OutboundTag       string  `json:"outbound_tag,omitempty"`
 	SourceInboundID   *string `json:"source_inbound_id,omitempty"`
 	SourceInboundName string  `json:"source_inbound_name,omitempty"`
-	Action    string  `json:"action"`   // allow | deny
-	Protocol  string  `json:"protocol"` // tcp | udp
-	Port      string  `json:"port"`
-	Source    string  `json:"source"`
-	Stack     string  `json:"stack"` // v4 | v6
-	Priority  int     `json:"priority"`
-	Enabled   bool    `json:"enabled"`
-	Comment   string  `json:"comment"`
-	CreatedAt string  `json:"created_at"`
-	UpdatedAt string  `json:"updated_at"`
+	Action            string  `json:"action"`   // allow | deny
+	Protocol          string  `json:"protocol"` // tcp | udp
+	Port              string  `json:"port"`
+	Source            string  `json:"source"`
+	SourceKind        string  `json:"source_kind,omitempty"` // any | cidr | geoip | geoip_not
+	SourceRef         string  `json:"source_ref,omitempty"`
+	Stack             string  `json:"stack"` // v4 | v6
+	Priority          int     `json:"priority"`
+	Enabled           bool    `json:"enabled"`
+	Comment           string  `json:"comment"`
+	CreatedAt         string  `json:"created_at"`
+	UpdatedAt         string  `json:"updated_at"`
 }
 
 // UpsertFirewallRuleRequest creates or updates a Tab 1 manual rule (protocol="both" expands to tcp+udp).
 type UpsertFirewallRuleRequest struct {
-	Action   string `json:"action"`   // allow | deny
-	Protocol string `json:"protocol"` // tcp | udp | both
-	Port     string `json:"port"`     // "*" | single port | lo-hi range
-	Source   string `json:"source"`   // empty | IP | CIDR matching stack
-	Stack    string `json:"stack"`    // v4 | v6
-	Priority int    `json:"priority"` // 1..9999 (default 100)
-	Enabled  *bool  `json:"enabled,omitempty"`
-	Comment  string `json:"comment"`  // <= 120 chars
-	DryRun   bool   `json:"dry_run,omitempty"`
+	Action     string `json:"action"`   // allow | deny
+	Protocol   string `json:"protocol"` // tcp | udp | both
+	Port       string `json:"port"`     // "*" | single port | lo-hi range
+	Source     string `json:"source"`   // empty | IP | CIDR matching stack
+	SourceKind string `json:"source_kind,omitempty"`
+	SourceRef  string `json:"source_ref,omitempty"`
+	Stack      string `json:"stack"`    // v4 | v6 | dual
+	Priority   int    `json:"priority"` // 1..9999 (default 100)
+	Enabled    *bool  `json:"enabled,omitempty"`
+	Comment    string `json:"comment"` // <= 120 chars
+	DryRun     bool   `json:"dry_run,omitempty"`
 }
 
 // SSHWhitelistEntry represents a global or per-node trusted SSH CIDR.
@@ -310,7 +314,7 @@ func (s *Service) ListFirewallRules(ctx context.Context, nodeUUID, originFilter 
 		SELECT r.id, r.node_uuid, r.origin, r.inbound_id, COALESCE(li.name, ''),
 		       r.outbound_id, COALESCE(o.tag, ''),
 		       r.source_inbound_id, COALESCE(si.name, ''),
-		       r.action, r.protocol, r.port, r.source, r.stack, r.priority, r.enabled, r.comment, r.created_at, r.updated_at
+		       r.action, r.protocol, r.port, r.source, r.source_kind, r.source_ref, r.stack, r.priority, r.enabled, r.comment, r.created_at, r.updated_at
 		FROM firewall_rules r
 		LEFT JOIN inbounds li ON li.id = r.inbound_id
 		LEFT JOIN outbounds o ON o.id = r.outbound_id
@@ -339,7 +343,7 @@ func (s *Service) ListFirewallRules(ctx context.Context, nodeUUID, originFilter 
 			&r.ID, &r.NodeUUID, &r.Origin, &inbID, &r.InboundName,
 			&outID, &r.OutboundTag, &srcInbID, &r.SourceInboundName,
 			&r.Action, &r.Protocol, &r.Port,
-			&r.Source, &r.Stack, &r.Priority, &enabledInt, &r.Comment, &r.CreatedAt, &r.UpdatedAt,
+			&r.Source, &r.SourceKind, &r.SourceRef, &r.Stack, &r.Priority, &enabledInt, &r.Comment, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -372,7 +376,7 @@ func (s *Service) CreateFirewallRule(ctx context.Context, nodeUUID string, req U
 		return nil, err
 	}
 
-	protos, stacks, normSource, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
+	protos, stacks, normSource, srcKind, srcRef, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
 	if err != nil {
 		return nil, err
 	}
@@ -396,19 +400,21 @@ func (s *Service) CreateFirewallRule(ctx context.Context, nodeUUID string, req U
 				return nil, err
 			}
 			created = append(created, FirewallRule{
-				ID:        id,
-				NodeUUID:  nodeUUID,
-				Origin:    "web",
-				Action:    req.Action,
-				Protocol:  proto,
-				Port:      strings.TrimSpace(req.Port),
-				Source:    normSource,
-				Stack:     stk,
-				Priority:  priority,
-				Enabled:   enabled,
-				Comment:   strings.TrimSpace(req.Comment),
-				CreatedAt: nowStr,
-				UpdatedAt: nowStr,
+				ID:         id,
+				NodeUUID:   nodeUUID,
+				Origin:     "web",
+				Action:     req.Action,
+				Protocol:   proto,
+				Port:       strings.TrimSpace(req.Port),
+				Source:     normSource,
+				SourceKind: srcKind,
+				SourceRef:  srcRef,
+				Stack:      stk,
+				Priority:   priority,
+				Enabled:    enabled,
+				Comment:    strings.TrimSpace(req.Comment),
+				CreatedAt:  nowStr,
+				UpdatedAt:  nowStr,
 			})
 		}
 	}
@@ -426,10 +432,10 @@ func (s *Service) CreateFirewallRule(ctx context.Context, nodeUUID string, req U
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO firewall_rules (
 				id, node_uuid, origin, inbound_id, action, protocol, port,
-				source, stack, priority, enabled, comment, created_at, updated_at
-			) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				source, source_kind, source_ref, stack, priority, enabled, comment, created_at, updated_at
+			) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, r.ID, r.NodeUUID, r.Origin, r.Action, r.Protocol, r.Port,
-			r.Source, r.Stack, r.Priority, boolToInt(r.Enabled), r.Comment, r.CreatedAt, r.UpdatedAt); err != nil {
+			r.Source, r.SourceKind, r.SourceRef, r.Stack, r.Priority, boolToInt(r.Enabled), r.Comment, r.CreatedAt, r.UpdatedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -461,7 +467,7 @@ func (s *Service) UpdateFirewallRule(ctx context.Context, nodeUUID, ruleID strin
 		return nil, apierr.Conflict(apierr.CodeConflict, "linked inbound/outbound firewall rules must be managed via inbound or outbound management")
 	}
 
-	protos, stacks, normSource, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
+	protos, stacks, normSource, srcKind, srcRef, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
 	if err != nil {
 		return nil, err
 	}
@@ -474,19 +480,21 @@ func (s *Service) UpdateFirewallRule(ctx context.Context, nodeUUID, ruleID strin
 
 	nowStr := db.FormatUTC(s.now().UTC())
 	updated := &FirewallRule{
-		ID:        ruleID,
-		NodeUUID:  nodeUUID,
-		Origin:    origin,
-		Action:    req.Action,
-		Protocol:  protos[0],
-		Port:      strings.TrimSpace(req.Port),
-		Source:    normSource,
-		Stack:     stacks[0],
-		Priority:  priority,
-		Enabled:   enabled,
-		Comment:   strings.TrimSpace(req.Comment),
-		CreatedAt: createdAt,
-		UpdatedAt: nowStr,
+		ID:         ruleID,
+		NodeUUID:   nodeUUID,
+		Origin:     origin,
+		Action:     req.Action,
+		Protocol:   protos[0],
+		Port:       strings.TrimSpace(req.Port),
+		Source:     normSource,
+		SourceKind: srcKind,
+		SourceRef:  srcRef,
+		Stack:      stacks[0],
+		Priority:   priority,
+		Enabled:    enabled,
+		Comment:    strings.TrimSpace(req.Comment),
+		CreatedAt:  createdAt,
+		UpdatedAt:  nowStr,
 	}
 	if req.DryRun {
 		return updated, nil
@@ -494,9 +502,9 @@ func (s *Service) UpdateFirewallRule(ctx context.Context, nodeUUID, ruleID strin
 
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE firewall_rules
-		SET action = ?, protocol = ?, port = ?, source = ?, stack = ?, priority = ?, enabled = ?, comment = ?, updated_at = ?
+		SET action = ?, protocol = ?, port = ?, source = ?, source_kind = ?, source_ref = ?, stack = ?, priority = ?, enabled = ?, comment = ?, updated_at = ?
 		WHERE id = ? AND node_uuid = ?
-	`, updated.Action, updated.Protocol, updated.Port, updated.Source, updated.Stack,
+	`, updated.Action, updated.Protocol, updated.Port, updated.Source, updated.SourceKind, updated.SourceRef, updated.Stack,
 		updated.Priority, boolToInt(updated.Enabled), updated.Comment, nowStr, ruleID, nodeUUID); err != nil {
 		return nil, err
 	}
@@ -638,19 +646,30 @@ func (s *Service) buildFirewallApplyPayload(ctx context.Context, nodeUUID string
 	}
 
 	specs := make([]wsproto.FirewallRuleSpec, 0, len(rules))
+	geoCodes := make(map[string]struct{})
 	for _, r := range rules {
 		specs = append(specs, wsproto.FirewallRuleSpec{
-			ID:       r.ID,
-			Action:   r.Action,
-			Protocol: r.Protocol,
-			Port:     r.Port,
-			Source:   r.Source,
-			Stack:    r.Stack,
-			Priority: r.Priority,
-			Enabled:  r.Enabled,
-			Origin:   r.Origin,
-			Comment:  r.Comment,
+			ID:         r.ID,
+			Action:     r.Action,
+			Protocol:   r.Protocol,
+			Port:       r.Port,
+			Source:     r.Source,
+			SourceKind: r.SourceKind,
+			SourceRef:  r.SourceRef,
+			Stack:      r.Stack,
+			Priority:   r.Priority,
+			Enabled:    r.Enabled,
+			Origin:     r.Origin,
+			Comment:    r.Comment,
 		})
+		if r.Enabled && (r.SourceKind == "geoip" || r.SourceKind == "geoip_not") && r.SourceRef != "" {
+			geoCodes[strings.ToLower(strings.TrimSpace(r.SourceRef))] = struct{}{}
+		}
+	}
+
+	var geoAssets []wsproto.GeoAssetRef
+	if len(geoCodes) > 0 {
+		geoAssets = s.lookupFirewallGeoAssets(ctx, geoCodes)
 	}
 
 	s.mu.RLock()
@@ -672,7 +691,30 @@ func (s *Service) buildFirewallApplyPayload(ctx context.Context, nodeUUID string
 		SSHWhitelistEnabled: srv.SSHWhitelistEnabled,
 		SSHWhitelistCIDRs:   cidrs,
 		Rules:               specs,
+		GeoAssets:           geoAssets,
 	}, nil
+}
+
+func (s *Service) lookupFirewallGeoAssets(ctx context.Context, codes map[string]struct{}) []wsproto.GeoAssetRef {
+	var raw string
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key = 'geodata_manifest'`).Scan(&raw); err != nil || raw == "" {
+		return nil
+	}
+	var m struct {
+		Assets []wsproto.GeoAssetRef `json:"assets"`
+	}
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil
+	}
+	var out []wsproto.GeoAssetRef
+	for _, a := range m.Assets {
+		if a.Kind == "geoip_srs" {
+			if _, ok := codes[strings.ToLower(strings.TrimSpace(a.Code))]; ok {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 // PushFirewallApply compiles the node's firewall policy, SSH config, and Tab 1 rules and pushes firewall.apply via WSS.
@@ -1209,9 +1251,9 @@ func (s *Service) effectiveSSHCIDRs(ctx context.Context, nodeUUID string) ([]str
 	return out, rows.Err()
 }
 
-func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]string, []string, string, int, bool, error) {
+func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]string, []string, string, string, string, int, bool, error) {
 	if req.Action != "allow" && req.Action != "deny" {
-		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "action must be allow or deny").
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "action must be allow or deny").
 			WithField("action").
 			WithAllowedValues("allow", "deny")
 	}
@@ -1224,18 +1266,18 @@ func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]
 	case "both":
 		protos = []string{"tcp", "udp"}
 	default:
-		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "protocol must be tcp, udp, or both").
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "protocol must be tcp, udp, or both").
 			WithField("protocol").
 			WithAllowedValues("tcp", "udp", "both")
 	}
 
 	port := strings.TrimSpace(req.Port)
 	if err := validatePortExpr(port); err != nil {
-		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("port")
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("port")
 	}
 	// Hard Red Line: SSH port rules MUST be managed exclusively under Tab 2 (/api/v1/firewall/ssh).
 	if port == strconv.Itoa(sshPort) && containsString(protos, "tcp") {
-		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "SSH port rules must be managed exclusively under Tab 2 (/api/v1/firewall/ssh)").
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "SSH port rules must be managed exclusively under Tab 2 (/api/v1/firewall/ssh)").
 			WithField("port")
 	}
 
@@ -1248,26 +1290,49 @@ func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]
 	case "dual", "both":
 		stacks = []string{"v4", "v6"}
 	default:
-		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "stack must be v4, v6, or dual").
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "stack must be v4, v6, or dual").
 			WithField("stack").
 			WithAllowedValues("v4", "v6", "dual")
 	}
 
+	srcKind := strings.ToLower(strings.TrimSpace(req.SourceKind))
+	srcRef := strings.ToLower(strings.TrimSpace(req.SourceRef))
 	normSource := ""
-	if strings.TrimSpace(req.Source) != "" {
-		if len(stacks) > 1 {
-			return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "dual stack cannot be combined with a single-family source IP/CIDR").
-				WithField("stack").
-				WithSuggestion("choose v4 or v6 matching your source CIDR, or leave source empty for dual-stack")
+	if srcKind == "" {
+		if strings.TrimSpace(req.Source) != "" {
+			srcKind = "cidr"
+		} else {
+			srcKind = "any"
 		}
-		cidr, stack, err := NormalizeCIDR(req.Source)
-		if err != nil {
-			return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("source")
+	}
+	switch srcKind {
+	case "any":
+		srcRef = ""
+	case "cidr":
+		srcRef = ""
+		if strings.TrimSpace(req.Source) != "" {
+			if len(stacks) > 1 {
+				return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "dual stack cannot be combined with a single-family source IP/CIDR").
+					WithField("stack").
+					WithSuggestion("choose v4 or v6 matching your source CIDR, or leave source empty for dual-stack")
+			}
+			cidr, stack, err := NormalizeCIDR(req.Source)
+			if err != nil {
+				return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, err.Error()).WithField("source")
+			}
+			if stack != stacks[0] {
+				return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "source IP/CIDR stack does not match rule stack").WithField("source")
+			}
+			normSource = cidr
+		} else {
+			srcKind = "any"
 		}
-		if stack != stacks[0] {
-			return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "source IP/CIDR stack does not match rule stack").WithField("source")
+	case "geoip", "geoip_not":
+		if srcRef == "" {
+			return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "source_ref (geoip code) is required for geoip firewall rules").WithField("source_ref")
 		}
-		normSource = cidr
+	default:
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "source_kind must be any, cidr, geoip, or geoip_not").WithField("source_kind")
 	}
 
 	priority := req.Priority
@@ -1275,18 +1340,18 @@ func validateFirewallRuleRequest(req UpsertFirewallRuleRequest, sshPort int) ([]
 		priority = 100
 	}
 	if priority < 2 || priority > 9999 {
-		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "priority must be 2..9999 (priority 1 is reserved for SSH protection)").WithField("priority")
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "priority must be 2..9999 (priority 1 is reserved for SSH protection)").WithField("priority")
 	}
 
 	if len([]rune(strings.TrimSpace(req.Comment))) > 120 {
-		return nil, nil, "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "comment must be <= 120 characters").WithField("comment")
+		return nil, nil, "", "", "", 0, false, apierr.BadRequest(apierr.CodeValidationFailed, "comment must be <= 120 characters").WithField("comment")
 	}
 
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	return protos, stacks, normSource, priority, enabled, nil
+	return protos, stacks, normSource, srcKind, srcRef, priority, enabled, nil
 }
 
 func validatePortExpr(port string) error {

@@ -36,6 +36,7 @@ type Route struct {
 	Enabled           bool             `json:"enabled"`
 	SystemManaged     bool             `json:"system_managed,omitempty"`
 	SystemKind        string           `json:"system_kind,omitempty"`
+	GroupID           string           `json:"group_id,omitempty"`
 	UserIDs           []string         `json:"user_ids,omitempty"`
 	UserNames         []string         `json:"user_names,omitempty"`
 	NodeUUIDs         []string         `json:"node_uuids"`
@@ -104,16 +105,34 @@ type GrantCheckResult struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
+// RouteTraceHop represents one visual hop along the topology canvas during multi-hop path simulation.
+type RouteTraceHop struct {
+	HopIndex         int    `json:"hop_index"`
+	Kind             string `json:"kind"` // firewall | inbound | router | rule | outbound | server | external | direct | block
+	NodeUUID         string `json:"node_uuid,omitempty"`
+	NodeName         string `json:"node_name,omitempty"`
+	InboundID        string `json:"inbound_id,omitempty"`
+	VirtualInboundID *int64 `json:"virtual_inbound_id,omitempty"`
+	GroupID          string `json:"group_id,omitempty"`
+	RouteID          string `json:"route_id,omitempty"`
+	OutboundID       string `json:"outbound_id,omitempty"`
+	OutboundTag      string `json:"outbound_tag,omitempty"`
+	Label            string `json:"label"`
+	Status           string `json:"status"` // ok | hit | warn | blocked
+}
+
 // RouteTestResult is returned by POST /api/v1/routes/test.
 type RouteTestResult struct {
 	FinalOutbound    string            `json:"final_outbound"`
 	MatchedRouteID   string            `json:"matched_route_id,omitempty"`
 	MatchedRouteName string            `json:"matched_route_name,omitempty"`
+	MatchedGroupID   string            `json:"matched_group_id,omitempty"`
 	TargetDomain     string            `json:"target_domain,omitempty"`
 	ResolvedIPs      []string          `json:"resolved_ips,omitempty"`
 	GrantCheck       GrantCheckResult  `json:"grant_check"`
 	Warnings         []string          `json:"warnings,omitempty"`
 	Trace            []RouteTraceEntry `json:"trace"`
+	TraceHops        []RouteTraceHop   `json:"trace_hops,omitempty"`
 }
 
 func isBuiltinOutboundTag(tag string) bool {
@@ -364,10 +383,12 @@ func (s *Service) ListRoutes(ctx context.Context, nodeUUID string) ([]Route, err
 			SELECT r.id, r.name, r.priority, r.enabled, r.domains_json, r.ips_json, r.ports,
 			       r.network, r.protocols_json, r.sources_json, r.target_outbound_tag,
 			       r.failover_policy, r.backup_outbound_tag, r.system_managed, r.system_kind,
-			       r.user_ids_json, r.created_at, r.updated_at
+			       r.user_ids_json, COALESCE(r.group_id, ''), r.created_at, r.updated_at
 			FROM routes r
-			WHERE r.system_managed = 1
+			WHERE r.group_id IS NULL AND (
+			      r.system_managed = 1
 			   OR EXISTS (SELECT 1 FROM route_nodes rn WHERE rn.route_id = r.id AND rn.node_uuid = ?)
+			)
 			ORDER BY r.priority ASC, r.created_at ASC
 		`, strings.TrimSpace(nodeUUID))
 	} else {
@@ -375,8 +396,9 @@ func (s *Service) ListRoutes(ctx context.Context, nodeUUID string) ([]Route, err
 			SELECT id, name, priority, enabled, domains_json, ips_json, ports,
 			       network, protocols_json, sources_json, target_outbound_tag,
 			       failover_policy, backup_outbound_tag, system_managed, system_kind,
-			       user_ids_json, created_at, updated_at
+			       user_ids_json, COALESCE(group_id, ''), created_at, updated_at
 			FROM routes
+			WHERE group_id IS NULL
 			ORDER BY priority ASC, created_at ASC
 		`)
 	}
@@ -411,7 +433,7 @@ func (s *Service) GetRoute(ctx context.Context, id string) (*Route, error) {
 		SELECT id, name, priority, enabled, domains_json, ips_json, ports,
 		       network, protocols_json, sources_json, target_outbound_tag,
 		       failover_policy, backup_outbound_tag, system_managed, system_kind,
-		       user_ids_json, created_at, updated_at
+		       user_ids_json, COALESCE(group_id, ''), created_at, updated_at
 		FROM routes WHERE id = ?
 	`, id)
 	rt, err := scanRouteRow(row)
@@ -437,7 +459,7 @@ func scanRouteRow(sc rowScanner) (Route, error) {
 		&rt.ID, &rt.Name, &rt.Priority, &enabled, &domJSON, &ipJSON, &rt.Ports,
 		&rt.Network, &protoJSON, &srcJSON, &rt.TargetOutboundTag,
 		&rt.FailoverPolicy, &rt.BackupOutboundTag, &sysManaged, &rt.SystemKind,
-		&userIDsJSON, &rt.CreatedAt, &rt.UpdatedAt,
+		&userIDsJSON, &rt.GroupID, &rt.CreatedAt, &rt.UpdatedAt,
 	)
 	if err != nil {
 		return Route{}, err
@@ -893,9 +915,17 @@ func (s *Service) TestRoute(ctx context.Context, req RouteTestRequest) (RouteTes
 		}
 	}
 
+	// Evaluate in exact snapshot order:
+	// 1. System-managed routes (priority < 0)
+	// 2. If (req.InboundID, req.VirtualInboundID) is bound 1:1 to a RouteGroup, evaluate Global Base (if inherited) -> Group Rules -> Group Final.
+	// 3. Otherwise evaluate legacy flat routes on node_uuid.
 	routes, err := s.ListRoutes(ctx, req.NodeUUID)
 	if err != nil {
 		return RouteTestResult{}, err
+	}
+	var boundGroup *RouteGroup
+	if req.InboundID != "" {
+		boundGroup, _ = s.findBoundRouteGroup(ctx, req.InboundID, req.VirtualInboundID)
 	}
 
 	netProto := strings.ToLower(strings.TrimSpace(req.Network))
@@ -910,7 +940,27 @@ func (s *Service) TestRoute(ctx context.Context, req RouteTestRequest) (RouteTes
 		}
 	}
 
+	evalList := make([]Route, 0, len(routes))
 	for _, rt := range routes {
+		if rt.SystemManaged {
+			evalList = append(evalList, rt)
+		}
+	}
+	if boundGroup != nil {
+		res.MatchedGroupID = boundGroup.ID
+		if boundGroup.InheritGlobalBase {
+			evalList = append(evalList, s.loadGlobalBaseRules(ctx)...)
+		}
+		evalList = append(evalList, boundGroup.Rules...)
+	} else {
+		for _, rt := range routes {
+			if !rt.SystemManaged {
+				evalList = append(evalList, rt)
+			}
+		}
+	}
+
+	for _, rt := range evalList {
 		if !rt.Enabled {
 			continue
 		}
@@ -929,8 +979,248 @@ func (s *Service) TestRoute(ctx context.Context, req RouteTestRequest) (RouteTes
 			res.MatchedRouteName = rt.Name
 		}
 	}
+	if res.MatchedRouteID == "" && boundGroup != nil && strings.TrimSpace(boundGroup.FinalOutboundTag) != "" {
+		res.FinalOutbound = boundGroup.FinalOutboundTag
+	}
 
+	// Build multi-hop visual TraceHops for the infinite canvas simulator.
+	res.TraceHops = s.buildMultiHopTrace(ctx, req, &res, boundGroup, targetDomain, targetAddrs, port, netProto, sniffProto, srcAddr)
 	return res, nil
+}
+
+func (s *Service) buildMultiHopTrace(
+	ctx context.Context,
+	req RouteTestRequest,
+	res *RouteTestResult,
+	firstGroup *RouteGroup,
+	targetDomain string,
+	targetAddrs []netip.Addr,
+	port int,
+	netProto string,
+	sniffProto string,
+	srcAddr netip.Addr,
+) []RouteTraceHop {
+	hops := make([]RouteTraceHop, 0, 8)
+	hopIdx := 0
+	addHop := func(h RouteTraceHop) {
+		hopIdx++
+		h.HopIndex = hopIdx
+		hops = append(hops, h)
+	}
+
+	curNode := req.NodeUUID
+	curInbID := req.InboundID
+	curVID := req.VirtualInboundID
+	curGroup := firstGroup
+	curOutboundTag := res.FinalOutbound
+	curMatchedRouteID := res.MatchedRouteID
+	curMatchedRouteName := res.MatchedRouteName
+
+	visited := make(map[string]struct{})
+	for depth := 0; depth < 6; depth++ {
+		if curNode == "" {
+			break
+		}
+		visitKey := fmt.Sprintf("%s|%s|%v", curNode, curInbID, curVID)
+		if _, dup := visited[visitKey]; dup {
+			break
+		}
+		visited[visitKey] = struct{}{}
+
+		srv, _ := s.loadServer(ctx, curNode)
+		srvName := curNode
+		if srv != nil {
+			srvName = srv.Name
+		}
+
+		if curInbID != "" {
+			if inb, err := s.GetInbound(ctx, curInbID); err == nil {
+				// On first hop, check firewall exposure status.
+				if depth == 0 {
+					if inb.FirewallAllow {
+						fwLabel := "防火墙已放行"
+						if inb.FirewallPublic {
+							fwLabel = "所有互联网放行"
+						} else if len(inb.FirewallGeoRules) > 0 {
+							fwLabel = fmt.Sprintf("GeoData (%s:%s)", inb.FirewallGeoRules[0].Mode, inb.FirewallGeoRules[0].Code)
+						} else if len(inb.FirewallAllowExternalInbounds) > 0 || len(inb.FirewallLinkedOutbounds) > 0 {
+							fwLabel = "白名单放行"
+						}
+						addHop(RouteTraceHop{
+							Kind:      "firewall",
+							NodeUUID:  curNode,
+							NodeName:  srvName,
+							InboundID: inb.ID,
+							Label:     fwLabel,
+							Status:    "ok",
+						})
+					} else {
+						addHop(RouteTraceHop{
+							Kind:      "firewall",
+							NodeUUID:  curNode,
+							NodeName:  srvName,
+							InboundID: inb.ID,
+							Label:     "端口未配置防火墙入站放行",
+							Status:    "warn",
+						})
+					}
+				}
+				inbLabel := fmt.Sprintf("%s :%d (%s)", inb.Name, inb.Port, strings.ToUpper(inb.Protocol))
+				if curVID != nil {
+					for _, v := range inb.VirtualInbounds {
+						if v.ID == *curVID {
+							inbLabel += " [" + v.Name + "]"
+							break
+						}
+					}
+				}
+				addHop(RouteTraceHop{
+					Kind:             "inbound",
+					NodeUUID:         curNode,
+					NodeName:         srvName,
+					InboundID:        inb.ID,
+					VirtualInboundID: curVID,
+					Label:            inbLabel,
+					Status:           "hit",
+				})
+			}
+		}
+
+		// For hops beyond depth 0, re-evaluate routing on the landing node itself.
+		if depth > 0 {
+			curGroup = nil
+			curMatchedRouteID = ""
+			curMatchedRouteName = ""
+			curOutboundTag = "direct"
+			if curInbID != "" {
+				curGroup, _ = s.findBoundRouteGroup(ctx, curInbID, curVID)
+			}
+			var eval []Route
+			if curGroup != nil {
+				if curGroup.InheritGlobalBase {
+					eval = append(eval, s.loadGlobalBaseRules(ctx)...)
+				}
+				eval = append(eval, curGroup.Rules...)
+			} else if nodeRoutes, rerr := s.ListRoutes(ctx, curNode); rerr == nil {
+				eval = nodeRoutes
+			}
+			for _, rt := range eval {
+				if !rt.Enabled {
+					continue
+				}
+				if ok, _ := s.evaluateRouteRule(ctx, rt, curInbID, curVID, targetDomain, targetAddrs, port, netProto, sniffProto, srcAddr); ok {
+					curOutboundTag = rt.TargetOutboundTag
+					curMatchedRouteID = rt.ID
+					curMatchedRouteName = rt.Name
+					break
+				}
+			}
+			if curMatchedRouteID == "" && curGroup != nil && curGroup.FinalOutboundTag != "" {
+				curOutboundTag = curGroup.FinalOutboundTag
+			}
+		}
+
+		if curGroup != nil {
+			addHop(RouteTraceHop{
+				Kind:     "router",
+				NodeUUID: curNode,
+				NodeName: srvName,
+				GroupID:  curGroup.ID,
+				RouteID:  curMatchedRouteID,
+				Label:    curGroup.Name,
+				Status:   "hit",
+			})
+		}
+		if curMatchedRouteID != "" {
+			addHop(RouteTraceHop{
+				Kind:        "rule",
+				NodeUUID:    curNode,
+				NodeName:    srvName,
+				GroupID:     func() string { if curGroup != nil { return curGroup.ID }; return "" }(),
+				RouteID:     curMatchedRouteID,
+				OutboundTag: curOutboundTag,
+				Label:       curMatchedRouteName,
+				Status:      "hit",
+			})
+		}
+
+		lowerOut := strings.ToLower(strings.TrimSpace(curOutboundTag))
+		if lowerOut == "" || lowerOut == "direct" {
+			addHop(RouteTraceHop{Kind: "direct", NodeUUID: curNode, NodeName: srvName, OutboundTag: "direct", Label: srvName + " → Direct 直连", Status: "ok"})
+			break
+		}
+		if lowerOut == "block" {
+			addHop(RouteTraceHop{Kind: "block", NodeUUID: curNode, NodeName: srvName, OutboundTag: "block", Label: "Block 阻断", Status: "blocked"})
+			break
+		}
+
+		// Resolve outbound on curNode by tag; follow via_outbound chain and managed source_inbound_id!
+		ob, err := s.findOutboundByNodeAndTag(ctx, curNode, curOutboundTag)
+		if err != nil || ob == nil {
+			addHop(RouteTraceHop{Kind: "outbound", NodeUUID: curNode, NodeName: srvName, OutboundTag: curOutboundTag, Label: curOutboundTag, Status: "hit"})
+			break
+		}
+
+		// Record upstream via_outbound hops (root-first) when chained.
+		if ob.ViaOutboundID != "" {
+			if chainSpecs, _, cerr := s.resolveOutboundChainSpecs(ctx, ob.ViaOutboundID); cerr == nil {
+				for _, hopSpec := range chainSpecs {
+					addHop(RouteTraceHop{
+						Kind:        "external",
+						OutboundID:  hopSpec.ID,
+						OutboundTag: hopSpec.Tag,
+						Label:       fmt.Sprintf("前置跳 %s (%s:%d)", hopSpec.Tag, hopSpec.Address, hopSpec.Port),
+						Status:      "hit",
+					})
+				}
+			}
+		}
+
+		if ob.SourceInboundID != "" {
+			if nextInb, ierr := s.GetInbound(ctx, ob.SourceInboundID); ierr == nil && nextInb.SourceType == InboundSourceManaged && nextInb.NodeUUID != "" {
+				addHop(RouteTraceHop{
+					Kind:        "outbound",
+					NodeUUID:    curNode,
+					NodeName:    srvName,
+					OutboundID:  ob.ID,
+					OutboundTag: ob.Tag,
+					InboundID:   nextInb.ID,
+					Label:       fmt.Sprintf("出站 %s (%s)", ob.Tag, strings.ToUpper(ob.Protocol)),
+					Status:      "hit",
+				})
+				curNode = nextInb.NodeUUID
+				curInbID = nextInb.ID
+				curVID = nil
+				continue
+			}
+		}
+
+		addHop(RouteTraceHop{
+			Kind:        "external",
+			NodeUUID:    curNode,
+			NodeName:    srvName,
+			OutboundID:  ob.ID,
+			OutboundTag: ob.Tag,
+			Label:       fmt.Sprintf("%s (%s · %s:%d)", ob.Tag, strings.ToUpper(ob.Protocol), ob.Address, ob.Port),
+			Status:      "hit",
+		})
+		break
+	}
+	return hops
+}
+
+func (s *Service) findOutboundByNodeAndTag(ctx context.Context, nodeUUID, tag string) (*Outbound, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT o.id FROM outbounds o
+		JOIN outbound_nodes onode ON onode.outbound_id = o.id
+		WHERE onode.node_uuid = ? AND lower(o.tag) = lower(?) AND o.enabled = 1
+		LIMIT 1
+	`, nodeUUID, tag).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetOutbound(ctx, id)
 }
 
 func (s *Service) evaluateRouteRule(

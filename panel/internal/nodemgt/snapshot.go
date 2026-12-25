@@ -205,19 +205,138 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		addOutboundWithChain(&outbounds[i], 0)
 	}
 
-	// 3. Compile enabled Routes for nodeUUID, translating virtual_inbound sources into exact auth_users.
+	// 3. Compile enabled Routes for nodeUUID:
+	//    Band 1 (prio < 0): System-managed routes (panel lockdown)
+	//    Band 2 (prio 1..99999): Bound 1:1 RouteGroups (Global Base if inherited -> Group Rules -> Group Final)
+	//    Band 3 (prio 100000+): Legacy flat routes (group_id IS NULL)
 	routes, err := s.ListRoutes(ctx, nodeUUID)
 	if err != nil {
 		return payload, err
 	}
 	geoRefsSeen := make(map[string]struct{})
+	collectRouteGeoAssets := func(domains, ips []string) {
+		for _, d := range domains {
+			if dr, err := georule.ParseDomainRule(d); err == nil && dr.Kind == georule.DomainKindGeosite {
+				if _, seenDat := geoRefsSeen["geosite_dat"]; !seenDat {
+					geoRefsSeen["geosite_dat"] = struct{}{}
+					if a, ok := s.findManifestAsset(ctx, "geosite_dat", "geosite"); ok {
+						payload.GeoAssets = append(payload.GeoAssets, a)
+					}
+				}
+				key := "geosite_srs:" + dr.Value
+				if _, seen := geoRefsSeen[key]; !seen {
+					geoRefsSeen[key] = struct{}{}
+					if a, ok := s.findManifestAsset(ctx, "geosite_srs", dr.Value); ok {
+						payload.GeoAssets = append(payload.GeoAssets, a)
+					}
+				}
+			}
+		}
+		for _, ip := range ips {
+			if ir, err := georule.ParseIPRule(ip); err == nil && (ir.Kind == georule.IPKindGeoIP || ir.Kind == georule.IPKindGeoIPPrivate) {
+				if _, seenDat := geoRefsSeen["geoip_dat"]; !seenDat {
+					geoRefsSeen["geoip_dat"] = struct{}{}
+					if a, ok := s.findManifestAsset(ctx, "geoip_dat", "geoip"); ok {
+						payload.GeoAssets = append(payload.GeoAssets, a)
+					}
+				}
+				key := "geoip_srs:" + ir.Value
+				if _, seen := geoRefsSeen[key]; !seen {
+					geoRefsSeen[key] = struct{}{}
+					if a, ok := s.findManifestAsset(ctx, "geoip_srs", ir.Value); ok {
+						payload.GeoAssets = append(payload.GeoAssets, a)
+					}
+				}
+			}
+		}
+	}
+
+	// Band 2: Compile 1:1 bound RouteGroups for every enabled physical/virtual inbound on this node.
+	globalBaseRules := s.loadGlobalBaseRules(ctx)
+	groupSeq := 1
+	emitGroupForSource := func(inbID string, vid int64, isVirtual bool) {
+		var vidPtr *int64
+		if isVirtual {
+			v := vid
+			vidPtr = &v
+		}
+		grp, gerr := s.findBoundRouteGroup(ctx, inbID, vidPtr)
+		if gerr != nil || grp == nil {
+			return
+		}
+		tag, ok := inboundTagByID[inbID]
+		if !ok {
+			return
+		}
+		authUsers := dedupStrings(authUsersBySource[sourceKey{inboundID: inbID, vid: vid}])
+		if len(authUsers) == 0 && (isVirtual || inboundHasVirtuals[inbID]) {
+			return
+		}
+		emitRule := func(rt Route) {
+			if !rt.Enabled {
+				return
+			}
+			spec := wsproto.ProxyRouteSpec{
+				ID:             fmt.Sprintf("rg:%s:%s:%d:%s", grp.ID, inbID, vid, rt.ID),
+				Priority:       groupSeq,
+				InboundTags:    []string{tag},
+				AuthUsers:      authUsers,
+				Domains:        rt.Domains,
+				IPs:            rt.IPs,
+				Ports:          rt.Ports,
+				Network:        rt.Network,
+				Protocols:      rt.Protocols,
+				Sources:        rt.SourceCIDRs,
+				OutboundTag:    rt.TargetOutboundTag,
+				FailoverPolicy: rt.FailoverPolicy,
+				BackupOutbound: rt.BackupOutboundTag,
+			}
+			groupSeq++
+			payload.Routes = append(payload.Routes, spec)
+			collectRouteGeoAssets(rt.Domains, rt.IPs)
+		}
+		if grp.InheritGlobalBase {
+			for _, gr := range globalBaseRules {
+				emitRule(gr)
+			}
+		}
+		for _, gr := range grp.Rules {
+			emitRule(gr)
+		}
+		finalTag := strings.TrimSpace(grp.FinalOutboundTag)
+		if finalTag == "" {
+			finalTag = "direct"
+		}
+		payload.Routes = append(payload.Routes, wsproto.ProxyRouteSpec{
+			ID:          fmt.Sprintf("rg:%s:%s:%d:final", grp.ID, inbID, vid),
+			Priority:    groupSeq,
+			InboundTags: []string{tag},
+			AuthUsers:   authUsers,
+			OutboundTag: finalTag,
+		})
+		groupSeq++
+	}
+	for _, inb := range inbounds {
+		if !inb.Enabled {
+			continue
+		}
+		emitGroupForSource(inb.ID, 0, false)
+		for _, v := range inb.VirtualInbounds {
+			emitGroupForSource(inb.ID, v.ID, true)
+		}
+	}
+
 	for _, rt := range routes {
 		if !rt.Enabled {
 			continue
 		}
+		prio := rt.Priority
+		if !rt.SystemManaged && groupSeq > 1 {
+			prio = 100000 + rt.Priority
+		}
 		spec := wsproto.ProxyRouteSpec{
 			ID:             rt.ID,
-			Priority:       rt.Priority,
+			Priority:       prio,
 			Domains:        rt.Domains,
 			IPs:            rt.IPs,
 			Ports:          rt.Ports,
@@ -288,40 +407,7 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		}
 
 		// Collect referenced geo assets from manifest (both sing-box .srs and xray .dat).
-		for _, d := range rt.Domains {
-			if dr, err := georule.ParseDomainRule(d); err == nil && dr.Kind == georule.DomainKindGeosite {
-				if _, seenDat := geoRefsSeen["geosite_dat"]; !seenDat {
-					geoRefsSeen["geosite_dat"] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geosite_dat", "geosite"); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
-					}
-				}
-				key := "geosite_srs:" + dr.Value
-				if _, seen := geoRefsSeen[key]; !seen {
-					geoRefsSeen[key] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geosite_srs", dr.Value); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
-					}
-				}
-			}
-		}
-		for _, ip := range rt.IPs {
-			if ir, err := georule.ParseIPRule(ip); err == nil && (ir.Kind == georule.IPKindGeoIP || ir.Kind == georule.IPKindGeoIPPrivate) {
-				if _, seenDat := geoRefsSeen["geoip_dat"]; !seenDat {
-					geoRefsSeen["geoip_dat"] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geoip_dat", "geoip"); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
-					}
-				}
-				key := "geoip_srs:" + ir.Value
-				if _, seen := geoRefsSeen[key]; !seen {
-					geoRefsSeen[key] = struct{}{}
-					if a, ok := s.findManifestAsset(ctx, "geoip_srs", ir.Value); ok {
-						payload.GeoAssets = append(payload.GeoAssets, a)
-					}
-				}
-			}
-		}
+		collectRouteGeoAssets(rt.Domains, rt.IPs)
 	}
 
 	// 4. Compile enabled Decoy sites for nodeUUID (ZERO CF credentials included!).

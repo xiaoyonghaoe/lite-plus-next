@@ -31,6 +31,12 @@ type PolicyAwareBackend interface {
 	ApplySSHTempPolicy(ctx context.Context, req wsproto.FirewallSSHTempPayload, sshPort int) error
 }
 
+// GeoPolicyBackend is optionally implemented by backends supporting nftables dynamic GeoIP sets.
+type GeoPolicyBackend interface {
+	ApplyPolicyWithScript(ctx context.Context, p wsproto.FirewallApplyPayload, nftScript string) error
+	SupportsGeoIP(ctx context.Context) bool
+}
+
 // ConnectivityProbe checks whether the Agent can still reach the Panel after a firewall change.
 type ConnectivityProbe func(ctx context.Context) error
 
@@ -123,14 +129,22 @@ func (m *Manager) Apply(ctx context.Context, raw wsproto.FirewallApplyPayload) (
 		}
 	}
 
-	script := RenderNFTablesScript(norm)
+	geoSets, err := loadGeoSets(ctx, m.layout.GeodataDir(), norm, nil)
+	if err != nil {
+		return wsproto.GenericAckResponse{}, fmt.Errorf("load firewall geoip sets: %w", err)
+	}
+	script := RenderNFTablesScriptWithGeoSets(norm, geoSets)
 
 	m.mu.Lock()
 	prevPolicy := m.activePolicy
 	prevScript := m.activeScript
 	m.mu.Unlock()
 
-	if pb, ok := m.backend.(PolicyAwareBackend); ok {
+	if gb, ok := m.backend.(GeoPolicyBackend); ok {
+		if err := gb.ApplyPolicyWithScript(ctx, norm, script); err != nil {
+			return wsproto.GenericAckResponse{}, fmt.Errorf("apply firewall rules: %w", err)
+		}
+	} else if pb, ok := m.backend.(PolicyAwareBackend); ok {
 		if err := pb.ApplyPolicy(ctx, norm); err != nil {
 			return wsproto.GenericAckResponse{}, fmt.Errorf("apply firewall rules: %w", err)
 		}
@@ -145,7 +159,9 @@ func (m *Manager) Apply(ctx context.Context, raw wsproto.FirewallApplyPayload) (
 		cancel()
 		if probeErr != nil {
 			m.logger.Error("firewall watchdog connectivity probe failed, rolling back immediately", "err", probeErr)
-			if pb, ok := m.backend.(PolicyAwareBackend); ok {
+			if gb, ok := m.backend.(GeoPolicyBackend); ok && prevPolicy != nil && prevScript != "" {
+				_ = gb.ApplyPolicyWithScript(context.Background(), *prevPolicy, prevScript)
+			} else if pb, ok := m.backend.(PolicyAwareBackend); ok {
 				if prevPolicy != nil {
 					_ = pb.ApplyPolicy(context.Background(), *prevPolicy)
 				} else {
@@ -247,7 +263,9 @@ func (m *Manager) CheckAndHeal(ctx context.Context) bool {
 
 	m.logger.Warn("firewall table tampered or flushed externally, self-healing")
 	var healErr error
-	if pb, ok := m.backend.(PolicyAwareBackend); ok && pol != nil {
+	if gb, ok := m.backend.(GeoPolicyBackend); ok && pol != nil && script != "" {
+		healErr = gb.ApplyPolicyWithScript(ctx, *pol, script)
+	} else if pb, ok := m.backend.(PolicyAwareBackend); ok && pol != nil {
 		healErr = pb.ApplyPolicy(ctx, *pol)
 	} else {
 		healErr = m.backend.ApplyNFT(ctx, script)
@@ -302,6 +320,15 @@ func (m *Manager) Capabilities(ctx context.Context) (supported bool, version int
 	return ok, ver
 }
 
+// GeoIPSupported reports whether the active firewall backend supports nftables dynamic GeoIP sets.
+func (m *Manager) GeoIPSupported(ctx context.Context) bool {
+	if gb, ok := m.backend.(GeoPolicyBackend); ok {
+		return gb.SupportsGeoIP(ctx)
+	}
+	kind, _ := m.backend.Detect(ctx)
+	return kind == BackendNFTables
+}
+
 func (m *Manager) loadSavedSnapshot() {
 	raw, err := os.ReadFile(m.layout.FirewallSnapshotPath())
 	if err != nil || len(raw) == 0 {
@@ -312,5 +339,9 @@ func (m *Manager) loadSavedSnapshot() {
 		return
 	}
 	m.activePolicy = &p
-	m.activeScript = RenderNFTablesScript(p)
+	if bootRaw, berr := os.ReadFile(m.layout.FirewallBootPath()); berr == nil && len(bootRaw) > 0 {
+		m.activeScript = string(bootRaw)
+	} else {
+		m.activeScript = RenderNFTablesScript(p)
+	}
 }

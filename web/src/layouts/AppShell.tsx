@@ -14,6 +14,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Network,
   Palette,
   Radio,
   Server,
@@ -63,6 +64,8 @@ function renderNavIcon(key: ViewKey): ReactNode {
       return <LayoutDashboard className={cls} />;
     case 'servers':
       return <Server className={cls} />;
+    case 'topology':
+      return <Network className={cls} />;
     case 'inbounds':
       return <ArrowDownToLine className={cls} />;
     case 'outbounds':
@@ -561,7 +564,14 @@ export function AppShell({ me, children }: AppShellProps) {
           </div>
         </header>
 
-        <main className="flex-1 min-w-0 px-3 py-3 sm:px-5 sm:py-5 lg:px-6 lg:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6 w-full space-y-4 sm:space-y-5">
+        <main
+          className={cn(
+            'flex-1 min-w-0 w-full',
+            activeItem.key === 'topology'
+              ? 'p-0 pb-14 lg:pb-0 flex flex-col overflow-hidden h-[calc(100vh-3.5rem)]'
+              : 'px-3 py-3 sm:px-5 sm:py-5 lg:px-6 lg:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-6 space-y-4 sm:space-y-5',
+          )}
+        >
           {children}
         </main>
       </div>

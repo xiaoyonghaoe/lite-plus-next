@@ -173,6 +173,11 @@ export interface InboundLinkedOutbound {
   nodes: InboundLinkedRelayNode[];
 }
 
+export interface FirewallGeoRule {
+  mode: 'include' | 'exclude';
+  code: string;
+}
+
 export interface InboundItem {
   id: string;
   source_type?: 'managed' | 'external';
@@ -197,6 +202,7 @@ export interface InboundItem {
   firewall_public?: boolean;
   firewall_allow_nodes: string[];
   firewall_allow_external_inbounds?: string[];
+  firewall_geo_rules?: FirewallGeoRule[];
   firewall_linked_outbounds?: InboundLinkedOutbound[];
   max_conns_per_ip: number;
   settings: InboundSettings;
@@ -357,10 +363,26 @@ export interface GeoDataSourceConfig {
   catalog?: GeoCatalogEntry[];
 }
 
+export interface RouteTraceHop {
+  hop_index: number;
+  kind: 'firewall' | 'inbound' | 'router' | 'rule' | 'outbound' | 'server' | 'external' | 'direct' | 'block' | string;
+  node_uuid?: string;
+  node_name?: string;
+  inbound_id?: string;
+  virtual_inbound_id?: number | null;
+  group_id?: string;
+  route_id?: string;
+  outbound_id?: string;
+  outbound_tag?: string;
+  label: string;
+  status: 'ok' | 'hit' | 'warn' | 'blocked' | string;
+}
+
 export interface RouteHitTestResult {
   final_outbound: string;
   matched_rule_id: string | null;
   matched_rule_name: string | null;
+  matched_group_id?: string | null;
   dns_ips: string[];
   user_authorized: boolean | null;
   warnings: string[];
@@ -371,6 +393,7 @@ export interface RouteHitTestResult {
     matched: boolean;
     reason: string;
   }>;
+  trace_hops?: RouteTraceHop[];
 }
 
 export interface UserExtraLinkItem {
@@ -908,4 +931,198 @@ export interface ProbeThemesListResponse {
   probe_url: string;
   market_url?: string;
   theme_options?: Record<string, unknown>;
+}
+
+// ============================================================================
+// Infinite Topology Canvas & Virtual Route Groups (1:1 Binding)
+// ============================================================================
+export interface RouteGroupRule {
+  id: string;
+  name: string;
+  priority: number;
+  enabled: boolean;
+  domains: string[];
+  ips: string[];
+  ports?: string;
+  network?: string;
+  protocols: string[];
+  sources?: string[];
+  target_outbound_tag: string;
+  failover_policy: 'none' | 'failover';
+  backup_outbound_tag?: string;
+}
+
+export interface RouteGroup {
+  id: string;
+  name: string;
+  description?: string;
+  inherit_global_base: boolean;
+  final_outbound_tag: string;
+  is_global_base: boolean;
+  bindings: RouteSourceRef[];
+  rules: RouteGroupRule[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RouteGroupRuleInput {
+  id?: string;
+  name: string;
+  priority?: number;
+  enabled?: boolean;
+  domains?: string[];
+  ips?: string[];
+  ports?: string;
+  network?: string;
+  protocols?: string[];
+  sources?: string[];
+  target_outbound_tag: string;
+  failover_policy?: 'none' | 'failover';
+  backup_outbound_tag?: string;
+}
+
+export interface RouteGroupInput {
+  name: string;
+  description?: string;
+  inherit_global_base?: boolean;
+  final_outbound_tag?: string;
+  is_global_base?: boolean;
+  bindings?: RouteSourceRef[];
+  rules?: RouteGroupRuleInput[];
+}
+
+export interface TopologyServerSummary {
+  uuid: string;
+  name: string;
+  region: string;
+  ipv4?: string;
+  ipv6?: string;
+  online: boolean;
+  ssh_port: number;
+  ssh_whitelist_enabled: boolean;
+  default_deny: boolean;
+  block_ping: boolean;
+  protection_enabled: boolean;
+  firewall_supported: boolean;
+  firewall_geoip_supported: boolean;
+}
+
+export interface TopologyInboundItem extends InboundItem {
+  physical_user_count: number;
+  virtual_user_counts: Record<string, number>;
+  bound_group_id?: string;
+  virtual_group_ids?: Record<string, string>;
+}
+
+export interface TopologyManualFirewallRule {
+  id: string;
+  node_uuid: string;
+  origin: string;
+  action: 'allow' | 'deny';
+  protocol: 'tcp' | 'udp';
+  port: string;
+  source: string;
+  source_kind: 'any' | 'cidr' | 'geoip' | 'geoip_not' | string;
+  source_ref: string;
+  stack: 'v4' | 'v6';
+  priority: number;
+  enabled: boolean;
+  comment: string;
+}
+
+export interface TopologyUserSummary {
+  id: string;
+  username: string;
+  status: 'active' | 'disabled' | 'expired';
+  grants: RouteSourceRef[];
+}
+
+export interface TopologyLayout {
+  view_key: string;
+  viewport: { x?: number; y?: number; zoom?: number };
+  positions: Record<string, { x: number; y: number }>;
+  ui_prefs: Record<string, unknown>;
+  updated_at?: string;
+}
+
+export interface TopologyGeoCatalogItem {
+  type: 'geosite' | 'geoip';
+  code: string;
+  category: string;
+  description: string;
+}
+
+export interface TopologyGraphSnapshot {
+  servers: TopologyServerSummary[];
+  inbounds: TopologyInboundItem[];
+  external_inbounds: InboundItem[];
+  manual_firewall_rules: TopologyManualFirewallRule[];
+  outbounds: OutboundItem[];
+  route_groups: RouteGroup[];
+  legacy_routes: RouteItem[];
+  geo_catalog: {
+    geosites: TopologyGeoCatalogItem[];
+    geoips: TopologyGeoCatalogItem[];
+    manifest?: { version?: string; built_at?: string };
+  };
+  users: TopologyUserSummary[];
+  layout: TopologyLayout;
+}
+
+export interface TopologyOperation {
+  kind:
+    | 'set_inbound_firewall'
+    | 'set_host_policy'
+    | 'link_relay_to_landing'
+    | 'unlink_outbound_firewall'
+    | 'set_outbound_chain'
+    | 'bind_route_group'
+    | 'set_direct_outbound'
+    | 'upsert_route_group'
+    | 'delete_route_group'
+    | 'create_manual_fw_rule'
+    | 'delete_manual_fw_rule';
+  inbound_id?: string;
+  firewall_public?: boolean;
+  firewall_geo_rules?: FirewallGeoRule[];
+  firewall_allow_external_inbounds?: string[];
+  firewall_allow_nodes?: string[];
+  node_uuid?: string;
+  default_deny?: boolean;
+  block_ping?: boolean;
+  relay_node_uuid?: string;
+  landing_inbound_id?: string;
+  outbound_id?: string;
+  outbound_tag?: string;
+  via_outbound_id?: string;
+  firewall_auto_allow?: boolean;
+  source?: RouteSourceRef;
+  group_id?: string;
+  target_outbound_tag?: string;
+  route_group?: RouteGroupInput;
+  rule_id?: string;
+  action?: 'allow' | 'deny';
+  protocol?: 'tcp' | 'udp';
+  port?: string;
+  source_cidr?: string;
+  source_kind?: 'any' | 'cidr' | 'geoip' | 'geoip_not';
+  source_ref?: string;
+  stack?: 'v4' | 'v6';
+  comment?: string;
+}
+
+export interface TopologyDiffItem {
+  index: number;
+  kind: string;
+  summary: string;
+  detail?: string;
+  affected_nodes?: string[];
+}
+
+export interface TopologyApplyResult {
+  dry_run: boolean;
+  applied_count: number;
+  changes: TopologyDiffItem[];
+  affected_nodes: string[];
+  warnings?: string[];
 }

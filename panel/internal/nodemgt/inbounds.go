@@ -12,8 +12,16 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
+
+// FirewallGeoRule binds a dynamic GeoData IP set (from geo-rules catalog) to an inbound's firewall policy.
+// Mode is "include" (allow only matching GeoIP) or "exclude" (drop matching GeoIP and allow remaining public traffic).
+type FirewallGeoRule struct {
+	Mode string `json:"mode"` // include | exclude
+	Code string `json:"code"` // dynamic geoip code from geodata catalog (e.g. "cn", "lan", "telegram")
+}
 
 const (
 	InboundSourceManaged  = "managed"
@@ -70,6 +78,7 @@ type Inbound struct {
 	FirewallPublic                bool                    `json:"firewall_public"`
 	FirewallAllowNodes            []string                `json:"firewall_allow_nodes"`
 	FirewallAllowExternalInbounds []string                `json:"firewall_allow_external_inbounds"`
+	FirewallGeoRules              []FirewallGeoRule       `json:"firewall_geo_rules"`
 	FirewallLinkedOutbounds       []InboundLinkedOutbound `json:"firewall_linked_outbounds"`
 	MaxConnsPerIP                 int                     `json:"max_conns_per_ip"`
 	Settings                      InboundSettings         `json:"settings"`
@@ -105,10 +114,11 @@ type InboundInput struct {
 	ShareStrategy                 string          `json:"share_strategy,omitempty"`
 	PublicHost                    string          `json:"public_host,omitempty"`
 	PublicPort                    int             `json:"public_port,omitempty"`
-	FirewallAllow                 *bool           `json:"firewall_allow,omitempty"`  // legacy tri-state compat
-	FirewallPublic                *bool           `json:"firewall_public,omitempty"` // tri-state: nil=keep, true=open public, false=close public
-	FirewallAllowNodes            []string        `json:"firewall_allow_nodes,omitempty"`
-	FirewallAllowExternalInbounds []string        `json:"firewall_allow_external_inbounds,omitempty"`
+	FirewallAllow                 *bool              `json:"firewall_allow,omitempty"`  // legacy tri-state compat
+	FirewallPublic                *bool              `json:"firewall_public,omitempty"` // tri-state: nil=keep, true=open public, false=close public
+	FirewallAllowNodes            []string           `json:"firewall_allow_nodes,omitempty"`
+	FirewallAllowExternalInbounds []string           `json:"firewall_allow_external_inbounds,omitempty"`
+	FirewallGeoRules              *[]FirewallGeoRule `json:"firewall_geo_rules,omitempty"`
 	MaxConnsPerIP                 *int            `json:"max_conns_per_ip,omitempty"`
 	Settings                      InboundSettings `json:"settings"`
 	SSServerKey                   string          `json:"ss_server_key,omitempty"`     // optional custom SS-2022 server key (base64 16B/32B)
@@ -168,7 +178,7 @@ func (s *Service) ListInbounds(ctx context.Context, nodeUUID, protocol string) (
 		SELECT id, source_type, node_uuid, name, enabled, sort_index, protocol, core, listen, stack, port,
 		       transport, security, cert_id, flow, share_strategy, public_host, public_port,
 		       firewall_allow, firewall_public, firewall_allow_nodes_json, firewall_allow_external_inbounds_json,
-		       max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
+		       firewall_geo_rules_json, max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
 		FROM inbounds`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -212,7 +222,7 @@ func (s *Service) GetInbound(ctx context.Context, id string) (*Inbound, error) {
 		SELECT id, source_type, node_uuid, name, enabled, sort_index, protocol, core, listen, stack, port,
 		       transport, security, cert_id, flow, share_strategy, public_host, public_port,
 		       firewall_allow, firewall_public, firewall_allow_nodes_json, firewall_allow_external_inbounds_json,
-		       max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
+		       firewall_geo_rules_json, max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
 		FROM inbounds WHERE id = ?
 	`, id)
 	inb, err := s.scanInboundRow(row)
@@ -242,13 +252,13 @@ func (s *Service) scanInboundRow(sc rowScanner) (Inbound, error) {
 	var inb Inbound
 	var enabledInt, fwAllowInt, fwPublicInt int
 	var nodeUUID, certID sql.NullString
-	var fwNodesJSON, fwExtJSON, settingsJSON, secretsEnc string
+	var fwNodesJSON, fwExtJSON, fwGeoJSON, settingsJSON, secretsEnc string
 	err := sc.Scan(
 		&inb.ID, &inb.SourceType, &nodeUUID, &inb.Name, &enabledInt, &inb.SortIndex, &inb.Protocol, &inb.Core,
 		&inb.Listen, &inb.Stack, &inb.Port, &inb.Transport, &inb.Security, &certID, &inb.Flow,
 		&inb.ShareStrategy, &inb.PublicHost, &inb.PublicPort,
 		&fwAllowInt, &fwPublicInt, &fwNodesJSON, &fwExtJSON,
-		&inb.MaxConnsPerIP, &settingsJSON, &secretsEnc, &inb.CreatedAt, &inb.UpdatedAt,
+		&fwGeoJSON, &inb.MaxConnsPerIP, &settingsJSON, &secretsEnc, &inb.CreatedAt, &inb.UpdatedAt,
 	)
 	if err != nil {
 		return Inbound{}, err
@@ -272,6 +282,10 @@ func (s *Service) scanInboundRow(sc rowScanner) (Inbound, error) {
 	_ = json.Unmarshal([]byte(fwExtJSON), &inb.FirewallAllowExternalInbounds)
 	if inb.FirewallAllowExternalInbounds == nil {
 		inb.FirewallAllowExternalInbounds = []string{}
+	}
+	_ = json.Unmarshal([]byte(fwGeoJSON), &inb.FirewallGeoRules)
+	if inb.FirewallGeoRules == nil {
+		inb.FirewallGeoRules = []FirewallGeoRule{}
 	}
 	inb.FirewallLinkedOutbounds = []InboundLinkedOutbound{}
 	_ = json.Unmarshal([]byte(settingsJSON), &inb.Settings)
@@ -332,17 +346,33 @@ func (s *Service) CreateInbound(ctx context.Context, in InboundInput) (*Inbound,
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
+	var geoRules []FirewallGeoRule
+	if in.FirewallGeoRules != nil {
+		var gerr error
+		geoRules, gerr = s.validateFirewallGeoRules(ctx, *in.FirewallGeoRules)
+		if gerr != nil {
+			return nil, nil, gerr
+		}
+	} else {
+		geoRules = []FirewallGeoRule{}
+	}
+
 	fwPublic := false
 	if in.FirewallPublic != nil {
 		fwPublic = *in.FirewallPublic
 	} else if in.FirewallAllow != nil && *in.FirewallAllow {
-		fwPublic = len(in.FirewallAllowNodes) == 0 && len(in.FirewallAllowExternalInbounds) == 0
+		fwPublic = len(in.FirewallAllowNodes) == 0 && len(in.FirewallAllowExternalInbounds) == 0 && len(geoRules) == 0
 	}
-	fwAllow := fwPublic || len(in.FirewallAllowNodes) > 0 || len(in.FirewallAllowExternalInbounds) > 0
+	fwAllow := fwPublic || len(in.FirewallAllowNodes) > 0 || len(in.FirewallAllowExternalInbounds) > 0 || len(geoRules) > 0
 	// Pre-check firewall capability when enabling linkage on an active inbound.
 	if fwAllow && enabled {
 		if err := checkServerFirewallCapability(srv); err != nil {
 			return nil, nil, err
+		}
+		if len(geoRules) > 0 {
+			if err := checkServerFirewallGeoIPCapability(srv); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 
@@ -396,6 +426,7 @@ func (s *Service) CreateInbound(ctx context.Context, in InboundInput) (*Inbound,
 
 	fwNodesJSON, _ := json.Marshal(in.FirewallAllowNodes)
 	fwExtJSON, _ := json.Marshal(in.FirewallAllowExternalInbounds)
+	fwGeoJSON, _ := json.Marshal(geoRules)
 	settingsJSON, _ := json.Marshal(in.Settings)
 	var certSQL sql.NullString
 	if in.CertID != "" {
@@ -408,12 +439,12 @@ func (s *Service) CreateInbound(ctx context.Context, in InboundInput) (*Inbound,
 			id, source_type, node_uuid, name, enabled, sort_index, protocol, core, listen, stack, port,
 			transport, security, cert_id, flow, share_strategy, public_host, public_port,
 			firewall_allow, firewall_public, firewall_allow_nodes_json, firewall_allow_external_inbounds_json,
-			max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
-		) VALUES(?, 'managed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			firewall_geo_rules_json, max_conns_per_ip, settings_json, secrets_enc, created_at, updated_at
+		) VALUES(?, 'managed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, in.NodeUUID, in.Name, boolToInt(enabled), sortIndex, in.Protocol, in.Core, in.Listen, in.Stack, in.Port,
 		in.Transport, in.Security, certSQL, derefStr(in.Flow), in.ShareStrategy, in.PublicHost, in.PublicPort,
 		boolToInt(fwAllow), boolToInt(fwPublic), string(fwNodesJSON), string(fwExtJSON),
-		maxConns, string(settingsJSON), secretsEnc, nowStr, nowStr)
+		string(fwGeoJSON), maxConns, string(settingsJSON), secretsEnc, nowStr, nowStr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("insert inbound: %w", err)
 	}
@@ -503,6 +534,49 @@ func (s *Service) nextInboundSortIndex(ctx context.Context, explicit *int) int {
 		return int(maxSort.Int64) + 1
 	}
 	return 1
+}
+
+func (s *Service) validateFirewallGeoRules(ctx context.Context, raw []FirewallGeoRule) ([]FirewallGeoRule, error) {
+	if len(raw) == 0 {
+		return []FirewallGeoRule{}, nil
+	}
+	catalog, _ := s.GetGeoCatalog(ctx)
+	known := make(map[string]struct{}, len(catalog.GeoIPs))
+	for _, g := range catalog.GeoIPs {
+		known[strings.ToLower(strings.TrimSpace(g.Code))] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]FirewallGeoRule, 0, len(raw))
+	for _, item := range raw {
+		mode := strings.ToLower(strings.TrimSpace(item.Mode))
+		if mode != "include" && mode != "exclude" {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("invalid firewall_geo_rules mode %q (must be include or exclude)", item.Mode)).
+				WithField("firewall_geo_rules")
+		}
+		code := strings.ToLower(strings.TrimSpace(item.Code))
+		if code == "" {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, "firewall_geo_rules code cannot be empty").
+				WithField("firewall_geo_rules")
+		}
+		if _, err := georule.ParseIPRule("geoip:" + code); err != nil {
+			return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("invalid geoip code %q: %v", code, err)).
+				WithField("firewall_geo_rules")
+		}
+		if len(known) > 0 {
+			if _, ok := known[code]; !ok {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("geoip code %q not found in geodata catalog", code)).
+					WithField("firewall_geo_rules").
+					WithSuggestion("sync geodata catalog or pick an available geoip code")
+			}
+		}
+		key := mode + ":" + code
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, FirewallGeoRule{Mode: mode, Code: code})
+	}
+	return out, nil
 }
 
 func (s *Service) validateExternalInboundRefs(ctx context.Context, ids []string) error {
@@ -624,6 +698,18 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 		return nil, nil, err
 	}
 
+	nextGeoRules := existing.FirewallGeoRules
+	if in.FirewallGeoRules != nil {
+		var gerr error
+		nextGeoRules, gerr = s.validateFirewallGeoRules(ctx, *in.FirewallGeoRules)
+		if gerr != nil {
+			return nil, nil, gerr
+		}
+	}
+	if nextGeoRules == nil {
+		nextGeoRules = []FirewallGeoRule{}
+	}
+
 	linkedOutbounds := s.listFirewallLinkedOutbounds(ctx, id)
 	hasActiveLinkedOutbounds := hasAnyActiveLinkedOutbound(linkedOutbounds)
 
@@ -638,12 +724,13 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 			// Legacy unlink clears manual allow nodes (outbound-linked rules are ALWAYS preserved until outbound is deleted!).
 			in.FirewallAllowNodes = []string{}
 			in.FirewallAllowExternalInbounds = []string{}
+			nextGeoRules = []FirewallGeoRule{}
 		} else {
-			nextFWPublic = len(in.FirewallAllowNodes) == 0 && len(in.FirewallAllowExternalInbounds) == 0
+			nextFWPublic = len(in.FirewallAllowNodes) == 0 && len(in.FirewallAllowExternalInbounds) == 0 && len(nextGeoRules) == 0
 		}
 	}
 
-	nextFWAllow := nextFWPublic || len(in.FirewallAllowNodes) > 0 || len(in.FirewallAllowExternalInbounds) > 0 || hasActiveLinkedOutbounds
+	nextFWAllow := nextFWPublic || len(in.FirewallAllowNodes) > 0 || len(in.FirewallAllowExternalInbounds) > 0 || len(nextGeoRules) > 0 || hasActiveLinkedOutbounds
 
 	nextEnabled := existing.Enabled
 	if in.Enabled != nil {
@@ -678,6 +765,11 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 	if nextFWAllow && nextEnabled {
 		if err := checkServerFirewallCapability(srv); err != nil {
 			return nil, nil, err
+		}
+		if len(nextGeoRules) > 0 {
+			if err := checkServerFirewallGeoIPCapability(srv); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 
@@ -723,6 +815,7 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 
 	fwNodesJSON, _ := json.Marshal(in.FirewallAllowNodes)
 	fwExtJSON, _ := json.Marshal(in.FirewallAllowExternalInbounds)
+	fwGeoJSON, _ := json.Marshal(nextGeoRules)
 	settingsJSON, _ := json.Marshal(in.Settings)
 	var certSQL sql.NullString
 	if in.CertID != "" {
@@ -742,13 +835,13 @@ func (s *Service) UpdateInbound(ctx context.Context, id string, in InboundInput)
 		    listen = ?, stack = ?, port = ?, transport = ?, security = ?, cert_id = ?, flow = ?,
 		    share_strategy = ?, public_host = ?, public_port = ?,
 		    firewall_allow = ?, firewall_public = ?, firewall_allow_nodes_json = ?, firewall_allow_external_inbounds_json = ?,
-		    max_conns_per_ip = ?, settings_json = ?, secrets_enc = ?, updated_at = ?
+		    firewall_geo_rules_json = ?, max_conns_per_ip = ?, settings_json = ?, secrets_enc = ?, updated_at = ?
 		WHERE id = ?
 	`, in.NodeUUID, in.Name, boolToInt(nextEnabled), sortIndex, in.Protocol, in.Core,
 		in.Listen, in.Stack, in.Port, in.Transport, in.Security, certSQL, derefStr(in.Flow),
 		in.ShareStrategy, in.PublicHost, in.PublicPort,
 		boolToInt(nextFWAllow), boolToInt(nextFWPublic), string(fwNodesJSON), string(fwExtJSON),
-		nextMaxConns, string(settingsJSON), secretsEnc, nowStr, id)
+		string(fwGeoJSON), nextMaxConns, string(settingsJSON), secretsEnc, nowStr, id)
 	if err != nil {
 		return nil, nil, fmt.Errorf("update inbound: %w", err)
 	}

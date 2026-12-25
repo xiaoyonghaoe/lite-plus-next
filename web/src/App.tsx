@@ -19,6 +19,9 @@ const DashboardPage = lazy(() =>
 const ServersPage = lazy(() =>
   import('./pages/ServersPage').then((m) => ({ default: m.ServersPage })),
 );
+const TopologyPage = lazy(() =>
+  import('./pages/TopologyPage').then((m) => ({ default: m.TopologyPage })),
+);
 const InboundsPage = lazy(() =>
   import('./pages/InboundsPage').then((m) => ({ default: m.InboundsPage })),
 );
@@ -114,6 +117,7 @@ function RootGate() {
               <Routes>
                 <Route path="/dashboard" element={<DashboardPage />} />
                 <Route path="/servers" element={<ServersPage />} />
+                <Route path="/topology" element={<TopologyPage />} />
                 <Route path="/inbounds" element={<InboundsPage />} />
                 <Route path="/outbounds" element={<OutboundsPage />} />
                 <Route path="/routes" element={<RoutesPage />} />

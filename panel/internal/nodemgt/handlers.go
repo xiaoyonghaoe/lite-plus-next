@@ -85,6 +85,18 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("PUT /api/v1/routes/{id}", operateScoped(s.handleUpdateRoute(deps.Audit)))
 	mux.Handle("DELETE /api/v1/routes/{id}", operateScoped(s.handleDeleteRoute(deps.Audit)))
 
+	// Virtual Route Groups (1:1 Inbound/Virtual-Inbound Binding) & Infinite Topology Canvas
+	mux.Handle("GET /api/v1/route-groups", readScoped(s.handleListRouteGroups))
+	mux.Handle("POST /api/v1/route-groups", operateScoped(s.handleCreateRouteGroup(deps.Audit)))
+	mux.Handle("GET /api/v1/route-groups/{id}", readScoped(s.handleGetRouteGroup))
+	mux.Handle("PUT /api/v1/route-groups/{id}", operateScoped(s.handleUpdateRouteGroup(deps.Audit)))
+	mux.Handle("DELETE /api/v1/route-groups/{id}", operateScoped(s.handleDeleteRouteGroup(deps.Audit)))
+	mux.Handle("POST /api/v1/route-groups/bind", operateScoped(s.handleBindRouteGroupSource(deps.Audit)))
+
+	mux.Handle("GET /api/v1/topology/graph", readScoped(s.handleGetTopologyGraph))
+	mux.Handle("PUT /api/v1/topology/layout", operateScoped(s.handleSaveTopologyLayout))
+	mux.Handle("POST /api/v1/topology/apply", operateScoped(s.handleApplyTopologyBatch(deps.Audit)))
+
 	mux.Handle("GET /api/v1/geodata/config", readScoped(s.handleGetGeoConfig))
 	mux.Handle("PUT /api/v1/geodata/config", operateScoped(s.handleUpdateGeoConfig(deps.Audit)))
 	mux.Handle("GET /api/v1/geodata/catalog", readScoped(s.handleGetGeoCatalog))

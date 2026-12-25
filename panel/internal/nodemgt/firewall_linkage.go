@@ -35,6 +35,23 @@ func checkServerFirewallCapability(srv *serverRecord) error {
 	return nil
 }
 
+func checkServerFirewallGeoIPCapability(srv *serverRecord) error {
+	if srv == nil || !srv.Online {
+		return nil
+	}
+	var caps wsproto.AgentCaps
+	if srv.CapabilitiesJSON != "" && srv.CapabilitiesJSON != "{}" {
+		_ = json.Unmarshal([]byte(srv.CapabilitiesJSON), &caps)
+	}
+	if !caps.FirewallGeoIP {
+		return apierr.BadRequest(apierr.CodeFirewallCapabilityRequired,
+			fmt.Sprintf("server %q does not support nftables GeoIP firewall sets (firewall_geoip=false)", srv.Name)).
+			WithField("firewall_geo_rules").
+			WithSuggestion("upgrade lite-agent and ensure Linux nftables is active on this server")
+	}
+	return nil
+}
+
 // firewallTriggerChanged checks whether any parameter in Spec 2.2.A.2 changed.
 // Note: changing only inbound Name does NOT trigger firewall recomputation.
 func firewallTriggerChanged(oldInb, newInb *Inbound) bool {
@@ -57,6 +74,14 @@ func firewallTriggerChanged(oldInb, newInb *Inbound) bool {
 	}
 	if !sameStringSlice(oldInb.FirewallAllowExternalInbounds, newInb.FirewallAllowExternalInbounds) {
 		return true
+	}
+	if len(oldInb.FirewallGeoRules) != len(newInb.FirewallGeoRules) {
+		return true
+	}
+	for i := range oldInb.FirewallGeoRules {
+		if oldInb.FirewallGeoRules[i] != newInb.FirewallGeoRules[i] {
+			return true
+		}
 	}
 	return false
 }
@@ -221,15 +246,32 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 		}
 	}
 	hasAnyWhitelist := hasActiveOutbound || len(externalSources) > 0 || len(legacyAllowNodes) > 0
-	effectiveFWAllow := inb.FirewallPublic || hasAnyWhitelist
+	hasGeoRules := len(inb.FirewallGeoRules) > 0
+	hasIncludeGeo := false
+	hasExcludeGeo := false
+	for _, gr := range inb.FirewallGeoRules {
+		if gr.Mode == "include" {
+			hasIncludeGeo = true
+		} else if gr.Mode == "exclude" {
+			hasExcludeGeo = true
+		}
+	}
+	effectiveFWAllow := inb.FirewallPublic || hasAnyWhitelist || hasGeoRules
 
-	insertRule := func(origin, outboundID, sourceInboundID, action, proto, source, stack, comment string) error {
+	insertRule := func(origin, outboundID, sourceInboundID, action, proto, source, sourceKind, sourceRef, stack, comment string) error {
 		rid, err := crypto.NewUUIDv4()
 		if err != nil {
 			return err
 		}
 		if len(comment) > 120 {
 			comment = comment[:120]
+		}
+		if sourceKind == "" {
+			if source != "" {
+				sourceKind = "cidr"
+			} else {
+				sourceKind = "any"
+			}
 		}
 		var outSQL, srcInbSQL sql.NullString
 		if outboundID != "" {
@@ -241,10 +283,10 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO firewall_rules(
 				id, node_uuid, origin, inbound_id, outbound_id, source_inbound_id,
-				action, protocol, port, source, stack, priority, enabled, comment, created_at, updated_at
-			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				action, protocol, port, source, source_kind, source_ref, stack, priority, enabled, comment, created_at, updated_at
+			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, rid, inb.NodeUUID, origin, inb.ID, outSQL, srcInbSQL,
-			action, proto, portStr, source, stack, nextPrio(), boolToInt(inb.Enabled), comment, nowStr, nowStr)
+			action, proto, portStr, source, sourceKind, sourceRef, stack, nextPrio(), boolToInt(inb.Enabled), comment, nowStr, nowStr)
 		return err
 	}
 
@@ -280,7 +322,7 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 						seenOutboundKey[dedupKey] = struct{}{}
 						seenGenericCIDR[cidr] = struct{}{}
 						comment := fmt.Sprintf("出站 %s → 入站 %s · %s/%s · %s [%s]", ob.Tag, inb.Name, portStr, proto, stack, rn.Name)
-						if err := insertRule("outbound", ob.OutboundID, "", "allow", proto, cidr, stack, comment); err != nil {
+						if err := insertRule("outbound", ob.OutboundID, "", "allow", proto, cidr, "cidr", "", stack, comment); err != nil {
 							return err
 						}
 					}
@@ -300,7 +342,7 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 						seenExtCIDR[cidr] = struct{}{}
 						seenGenericCIDR[cidr] = struct{}{}
 						comment := fmt.Sprintf("入站 %s ← 外部入站 %s · %s/%s · %s", inb.Name, ext.Name, portStr, proto, stack)
-						if err := insertRule("inbound", "", ext.ID, "allow", proto, cidr, stack, comment); err != nil {
+						if err := insertRule("inbound", "", ext.ID, "allow", proto, cidr, "cidr", "", stack, comment); err != nil {
 							return err
 						}
 					}
@@ -321,20 +363,38 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 					}
 					seenGenericCIDR[cidr] = struct{}{}
 					comment := fmt.Sprintf("入站 %s · %s · %s/%s · %s [%s]", inb.Name, inb.Protocol, portStr, proto, stack, an.Name)
-					if err := insertRule("inbound", "", "", "allow", proto, cidr, stack, comment); err != nil {
+					if err := insertRule("inbound", "", "", "allow", proto, cidr, "cidr", "", stack, comment); err != nil {
 						return err
 					}
 				}
 
-				// 4. Tail rule: public allow-all OR catch-all [deny-others].
+				// 4. Dynamic GeoData rules (strictly AFTER explicit whitelists so whitelisted relays are never dropped).
+				for _, gr := range inb.FirewallGeoRules {
+					if gr.Mode == "include" {
+						comment := fmt.Sprintf("入站 %s · GeoIP放行 geoip:%s · %s/%s · %s", inb.Name, gr.Code, portStr, proto, stack)
+						if err := insertRule("inbound", "", "", "allow", proto, "", "geoip", gr.Code, stack, comment); err != nil {
+							return err
+						}
+					}
+				}
+				for _, gr := range inb.FirewallGeoRules {
+					if gr.Mode == "exclude" {
+						comment := fmt.Sprintf("入站 %s · GeoIP排除 !geoip:%s · %s/%s · %s", inb.Name, gr.Code, portStr, proto, stack)
+						if err := insertRule("inbound", "", "", "allow", proto, "", "geoip_not", gr.Code, stack, comment); err != nil {
+							return err
+						}
+					}
+				}
+
+				// 5. Tail rule: public allow-all OR catch-all [deny-others] (skipped if geoip_not already emits catch-all accept).
 				if inb.FirewallPublic {
 					comment := fmt.Sprintf("入站 %s · %s · %s/%s · %s", inb.Name, inb.Protocol, portStr, proto, stack)
-					if err := insertRule("inbound", "", "", "allow", proto, "", stack, comment); err != nil {
+					if err := insertRule("inbound", "", "", "allow", proto, "", "any", "", stack, comment); err != nil {
 						return err
 					}
-				} else if hasAnyWhitelist {
+				} else if !hasExcludeGeo && (hasAnyWhitelist || hasIncludeGeo) {
 					denyComment := fmt.Sprintf("入站 %s · %s · %s/%s · %s [deny-others]", inb.Name, inb.Protocol, portStr, proto, stack)
-					if err := insertRule("inbound", "", "", "deny", proto, "", stack, denyComment); err != nil {
+					if err := insertRule("inbound", "", "", "deny", proto, "", "any", "", stack, denyComment); err != nil {
 						return err
 					}
 				}
@@ -531,7 +591,7 @@ func (s *Service) buildFirewallApplyPayload(ctx context.Context, nodeUUID string
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, action, protocol, port, source, stack, priority, enabled, origin, comment
+		SELECT id, action, protocol, port, source, source_kind, source_ref, stack, priority, enabled, origin, comment
 		FROM firewall_rules WHERE node_uuid = ?
 		ORDER BY priority ASC, created_at ASC
 	`, nodeUUID)
@@ -540,14 +600,24 @@ func (s *Service) buildFirewallApplyPayload(ctx context.Context, nodeUUID string
 	}
 	defer rows.Close()
 
+	geoRefsSeen := make(map[string]struct{})
 	for rows.Next() {
 		var r wsproto.FirewallRuleSpec
 		var en int
-		if err := rows.Scan(&r.ID, &r.Action, &r.Protocol, &r.Port, &r.Source, &r.Stack, &r.Priority, &en, &r.Origin, &r.Comment); err != nil {
+		if err := rows.Scan(&r.ID, &r.Action, &r.Protocol, &r.Port, &r.Source, &r.SourceKind, &r.SourceRef, &r.Stack, &r.Priority, &en, &r.Origin, &r.Comment); err != nil {
 			return p, err
 		}
 		r.Enabled = en == 1
 		p.Rules = append(p.Rules, r)
+		if r.Enabled && (r.SourceKind == "geoip" || r.SourceKind == "geoip_not") && r.SourceRef != "" {
+			code := strings.ToLower(strings.TrimSpace(r.SourceRef))
+			if _, dup := geoRefsSeen[code]; !dup {
+				geoRefsSeen[code] = struct{}{}
+				if asset, ok := s.findManifestAsset(ctx, "geoip_srs", code); ok {
+					p.GeoAssets = append(p.GeoAssets, asset)
+				}
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return p, err

@@ -3,6 +3,7 @@ import type { PillVariant } from '../components/ui/Pill';
 export type ViewKey =
   | 'dashboard'
   | 'servers'
+  | 'topology'
   | 'inbounds'
   | 'outbounds'
   | 'routes'
@@ -65,6 +66,18 @@ export const NAV_GROUPS: NavGroupDef[] = [
   {
     title: '代理与节点',
     items: [
+      {
+        key: 'topology',
+        path: '/topology',
+        label: '网络拓扑画布',
+        pageTitle: '网络拓扑画布',
+        badgeText: '无限画布 · 防火墙与路由联动',
+        badgeVariant: 'primary',
+        sidebarBadge: 'Canvas',
+        sidebarBadgeVariant: 'primary',
+        ownerWorker: 'panel/internal/nodemgt + web/src/pages/TopologyPage',
+        apiPrefix: '/api/v1/topology · /api/v1/route-groups',
+      },
       {
         key: 'inbounds',
         path: '/inbounds',

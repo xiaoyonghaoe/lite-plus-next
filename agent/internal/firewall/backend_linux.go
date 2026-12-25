@@ -113,8 +113,22 @@ func (b *PlatformBackend) ApplyNFT(ctx context.Context, script string) error {
 // ApplyPolicy applies the normalized firewall payload via nftables when available,
 // or falls back to iptables-restore / ip6tables-restore on legacy Linux kernels without nft.
 func (b *PlatformBackend) ApplyPolicy(ctx context.Context, p wsproto.FirewallApplyPayload) error {
+	return b.ApplyPolicyWithScript(ctx, p, RenderNFTablesScript(p))
+}
+
+// SupportsGeoIP reports whether Linux nftables is active and capable of loading dynamic GeoIP interval sets.
+func (b *PlatformBackend) SupportsGeoIP(_ context.Context) bool {
+	return b.useNFT()
+}
+
+// ApplyPolicyWithScript applies pre-rendered nftables script (including GeoIP sets) when nft is available,
+// or falls back to iptables-restore / ip6tables-restore (rejecting GeoIP rules cleanly if nft is absent).
+func (b *PlatformBackend) ApplyPolicyWithScript(ctx context.Context, p wsproto.FirewallApplyPayload, nftScript string) error {
 	if b.useNFT() {
-		return b.ApplyNFT(ctx, RenderNFTablesScript(p))
+		return b.ApplyNFT(ctx, nftScript)
+	}
+	if PayloadUsesGeoIP(p) {
+		return fmt.Errorf("geoip firewall rules require Linux nftables backend (nft not available on host)")
 	}
 	if !commandExists("iptables-restore") {
 		return fmt.Errorf("neither nft nor iptables-restore is available on host")

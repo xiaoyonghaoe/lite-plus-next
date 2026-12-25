@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -13,6 +14,12 @@ import (
 // (hook input priority -150) suitable for live application and non-root boot loading
 // at /opt/lite-plus-agent/firewall-boot.nft.
 func RenderNFTablesScript(p wsproto.FirewallApplyPayload) string {
+	return RenderNFTablesScriptWithGeoSets(p, nil)
+}
+
+// RenderNFTablesScriptWithGeoSets renders `table inet liteplus` including dynamic nftables
+// interval sets (`set geoip_<code>_4` / `set geoip_<code>_6`) for all referenced geodata codes.
+func RenderNFTablesScriptWithGeoSets(p wsproto.FirewallApplyPayload, geoSets map[string]GeoSetData) string {
 	var b strings.Builder
 	b.WriteString("#!/usr/sbin/nft -f\n")
 	b.WriteString("# Managed by lite-agent (non-root CAP_NET_ADMIN)\n")
@@ -29,6 +36,14 @@ func RenderNFTablesScript(p wsproto.FirewallApplyPayload) string {
 	b.WriteString("        type ipv6_addr\n")
 	b.WriteString("        flags interval, timeout\n")
 	b.WriteString("    }\n\n")
+
+	// Dynamic geodata-driven interval sets (only materialized for codes referenced by enabled rules).
+	for _, code := range CollectReferencedGeoCodes(p) {
+		ident := georule.SanitizeGeoSetIdent(code)
+		gs := geoSets[code]
+		writeNFTGeoSet(&b, "geoip_"+ident+"_4", "ipv4_addr", gs.V4)
+		writeNFTGeoSet(&b, "geoip_"+ident+"_6", "ipv6_addr", gs.V6)
+	}
 
 	b.WriteString(fmt.Sprintf("    chain %s {\n", ChainName))
 	b.WriteString(fmt.Sprintf("        type filter hook input priority %d; policy accept;\n", ChainPriority))
@@ -81,9 +96,10 @@ func RenderNFTablesScript(p wsproto.FirewallApplyPayload) string {
 		if !r.Enabled {
 			continue
 		}
-		line := formatNFTRuleLine(r)
-		if line != "" {
-			b.WriteString("        " + line + "\n")
+		for _, line := range formatNFTRuleLines(r) {
+			if line != "" {
+				b.WriteString("        " + line + "\n")
+			}
 		}
 	}
 
@@ -100,39 +116,81 @@ func RenderNFTablesScript(p wsproto.FirewallApplyPayload) string {
 	return b.String()
 }
 
-func formatNFTRuleLine(r wsproto.FirewallRuleSpec) string {
-	var parts []string
-	if r.Stack == "v4" {
-		if r.Source != "" {
-			parts = append(parts, "ip saddr "+r.Source)
-		} else {
-			parts = append(parts, "meta nfproto ipv4")
-		}
+func writeNFTGeoSet(b *strings.Builder, name, addrType string, elements []string) {
+	b.WriteString(fmt.Sprintf("    set %s {\n", name))
+	b.WriteString(fmt.Sprintf("        type %s\n", addrType))
+	b.WriteString("        flags interval\n")
+	b.WriteString("        auto-merge\n")
+	if len(elements) > 0 {
+		b.WriteString("        elements = { ")
+		b.WriteString(strings.Join(elements, ", "))
+		b.WriteString(" }\n")
+	}
+	b.WriteString("    }\n")
+}
+
+func formatNFTRuleLines(r wsproto.FirewallRuleSpec) []string {
+	portExpr := strings.TrimSpace(r.Port)
+	var l4Part string
+	if portExpr != "" && portExpr != "*" {
+		l4Part = fmt.Sprintf("%s dport %s", r.Protocol, portExpr)
 	} else {
-		if r.Source != "" {
-			parts = append(parts, "ip6 saddr "+r.Source)
-		} else {
-			parts = append(parts, "meta nfproto ipv6")
-		}
+		l4Part = "meta l4proto " + r.Protocol
 	}
 
-	portExpr := strings.TrimSpace(r.Port)
-	if portExpr != "" && portExpr != "*" {
-		parts = append(parts, fmt.Sprintf("%s dport %s", r.Protocol, portExpr))
-	} else {
-		parts = append(parts, "meta l4proto "+r.Protocol)
+	commentSuffix := ""
+	if r.Comment != "" {
+		safeComment := strings.ReplaceAll(r.Comment, `"`, `'`)
+		commentSuffix = fmt.Sprintf(` comment %q`, safeComment)
 	}
 
 	verdict := "accept"
 	if r.Action == "deny" {
 		verdict = "drop"
 	}
-	parts = append(parts, verdict)
-	if r.Comment != "" {
-		safeComment := strings.ReplaceAll(r.Comment, `"`, `'`)
-		parts = append(parts, fmt.Sprintf(`comment %q`, safeComment))
+
+	kind := strings.ToLower(strings.TrimSpace(r.SourceKind))
+	if kind == "geoip" || kind == "geoip_not" {
+		ident := georule.SanitizeGeoSetIdent(r.SourceRef)
+		addrMatch := fmt.Sprintf("ip saddr @geoip_%s_4", ident)
+		protoMatch := "meta nfproto ipv4"
+		if r.Stack == "v6" {
+			addrMatch = fmt.Sprintf("ip6 saddr @geoip_%s_6", ident)
+			protoMatch = "meta nfproto ipv6"
+		}
+		if kind == "geoip" {
+			return []string{fmt.Sprintf("%s %s %s%s", addrMatch, l4Part, verdict, commentSuffix)}
+		}
+		// kind == "geoip_not": avoid kernel-version-sensitive `!= @interval_set` by emitting
+		// deterministic positive-match drop/accept followed by catch-all accept/drop.
+		// Whitelist allow rules have lower priority numbers and therefore match BEFORE this rule.
+		if r.Action == "allow" {
+			return []string{
+				fmt.Sprintf("%s %s drop%s", addrMatch, l4Part, commentSuffix),
+				fmt.Sprintf("%s %s accept%s", protoMatch, l4Part, commentSuffix),
+			}
+		}
+		return []string{
+			fmt.Sprintf("%s %s accept%s", addrMatch, l4Part, commentSuffix),
+			fmt.Sprintf("%s %s drop%s", protoMatch, l4Part, commentSuffix),
+		}
 	}
-	return strings.Join(parts, " ")
+
+	var srcPart string
+	if r.Stack == "v4" {
+		if r.Source != "" {
+			srcPart = "ip saddr " + r.Source
+		} else {
+			srcPart = "meta nfproto ipv4"
+		}
+	} else {
+		if r.Source != "" {
+			srcPart = "ip6 saddr " + r.Source
+		} else {
+			srcPart = "meta nfproto ipv6"
+		}
+	}
+	return []string{fmt.Sprintf("%s %s %s%s", srcPart, l4Part, verdict, commentSuffix)}
 }
 
 // BuildSSHTempNFTCommands builds the exact nftables set commands for firewall.ssh_temp.

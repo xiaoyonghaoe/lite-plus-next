@@ -41,14 +41,21 @@ import type {
   RealityScanTargetResult,
   RealitySniCatalog,
   RenewalPlanResponse,
+  RouteGroup,
+  RouteGroupInput,
   RouteHitTestResult,
   RouteItem,
   RouteSourceRef,
+  RouteTraceHop,
   ServerInstallCommandResponse,
   ServerItem,
   SshTempGrant,
   SshWhitelistEntry,
   StatsOverviewResponse,
+  TopologyApplyResult,
+  TopologyGraphSnapshot,
+  TopologyLayout,
+  TopologyOperation,
   TracerouteProbeResult,
   VirtualInboundItem,
 } from './types';
@@ -152,6 +159,7 @@ interface BackendRouteTestResult {
   final_outbound: string;
   matched_route_id?: string;
   matched_route_name?: string;
+  matched_group_id?: string;
   resolved_ips?: string[];
   grant_check?: { checked: boolean; allowed: boolean; reason?: string };
   warnings?: string[];
@@ -162,6 +170,7 @@ interface BackendRouteTestResult {
     matched: boolean;
     reason: string;
   }>;
+  trace_hops?: RouteTraceHop[];
 }
 
 interface BackendGeoDataConfig {
@@ -1173,6 +1182,7 @@ export function useRouteHitTestMutation() {
         final_outbound: res.final_outbound,
         matched_rule_id: res.matched_route_id ?? null,
         matched_rule_name: res.matched_route_name ?? null,
+        matched_group_id: res.matched_group_id ?? null,
         dns_ips: res.resolved_ips ?? [],
         user_authorized: res.grant_check?.checked ? res.grant_check.allowed : null,
         warnings: res.warnings ?? [],
@@ -1183,6 +1193,7 @@ export function useRouteHitTestMutation() {
           matched: t.matched,
           reason: t.reason,
         })),
+        trace_hops: res.trace_hops ?? [],
       };
     },
   });
@@ -2783,5 +2794,99 @@ export function useSaveProbeThemeSettingsMutation() {
         },
       ),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['probe', 'themes'] }),
+  });
+}
+
+// ============================================================================
+// Infinite Topology Canvas & Virtual Route Groups
+// ============================================================================
+export function useTopologyGraph(viewKey = 'default') {
+  return useQuery({
+    queryKey: ['topology', 'graph', viewKey],
+    queryFn: () =>
+      apiRequest<TopologyGraphSnapshot>(
+        `/api/v1/topology/graph?view_key=${encodeURIComponent(viewKey)}`,
+      ),
+    retry: false,
+  });
+}
+
+export function useSaveTopologyLayoutMutation() {
+  return useMutation({
+    mutationFn: (layout: TopologyLayout) =>
+      apiRequest<TopologyLayout>('/api/v1/topology/layout', {
+        method: 'PUT',
+        body: layout,
+      }),
+  });
+}
+
+export function useApplyTopologyBatchMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { dry_run: boolean; operations: TopologyOperation[] }) =>
+      apiRequest<TopologyApplyResult>('/api/v1/topology/apply', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: (res) => {
+      if (!res.dry_run) {
+        void qc.invalidateQueries({ queryKey: ['topology'] });
+        void qc.invalidateQueries({ queryKey: ['inbounds'] });
+        void qc.invalidateQueries({ queryKey: ['outbounds'] });
+        void qc.invalidateQueries({ queryKey: ['routes'] });
+        void qc.invalidateQueries({ queryKey: ['route-groups'] });
+        void qc.invalidateQueries({ queryKey: ['firewall'] });
+      }
+    },
+  });
+}
+
+export function useRouteGroups() {
+  return useQuery({
+    queryKey: ['route-groups'],
+    queryFn: async () =>
+      unwrapList(await apiRequest<RouteGroup[] | ListWrap<RouteGroup>>('/api/v1/route-groups')),
+    retry: false,
+  });
+}
+
+export function useUpsertRouteGroupMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: string; input: RouteGroupInput }) =>
+      id
+        ? apiRequest<RouteGroup>(`/api/v1/route-groups/${id}`, { method: 'PUT', body: input })
+        : apiRequest<RouteGroup>('/api/v1/route-groups', { method: 'POST', body: input }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['route-groups'] });
+      void qc.invalidateQueries({ queryKey: ['topology'] });
+      void qc.invalidateQueries({ queryKey: ['routes'] });
+    },
+  });
+}
+
+export function useDeleteRouteGroupMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<{ ok: boolean }>(`/api/v1/route-groups/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['route-groups'] });
+      void qc.invalidateQueries({ queryKey: ['topology'] });
+      void qc.invalidateQueries({ queryKey: ['routes'] });
+    },
+  });
+}
+
+export function useBindRouteGroupMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { source: RouteSourceRef; group_id: string }) =>
+      apiRequest<{ ok: boolean }>('/api/v1/route-groups/bind', { method: 'POST', body: payload }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['route-groups'] });
+      void qc.invalidateQueries({ queryKey: ['topology'] });
+    },
   });
 }

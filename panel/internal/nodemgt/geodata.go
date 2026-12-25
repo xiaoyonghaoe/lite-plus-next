@@ -374,6 +374,23 @@ func (s *Service) SyncGeoManifest(ctx context.Context) (*GeoManifest, bool, erro
 				_ = s.PushNodeSnapshot(ctx, nid)
 			}
 		}
+		// Push updated firewall rulesets to nodes using dynamic GeoIP firewall sets.
+		if fwRows, fwErr := s.db.QueryContext(ctx, `
+			SELECT DISTINCT node_uuid FROM firewall_rules
+			WHERE enabled = 1 AND source_kind IN ('geoip', 'geoip_not')
+		`); fwErr == nil {
+			var fwNodes []string
+			for fwRows.Next() {
+				var nid string
+				if fwRows.Scan(&nid) == nil && nid != "" {
+					fwNodes = append(fwNodes, nid)
+				}
+			}
+			_ = fwRows.Close()
+			for _, nid := range fwNodes {
+				_ = s.pushFirewallApply(ctx, nid)
+			}
+		}
 	}
 	return &manifest, changed, nil
 }

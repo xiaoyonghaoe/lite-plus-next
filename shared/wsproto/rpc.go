@@ -108,6 +108,7 @@ type AgentCaps struct {
 	RemoteProtocol  int  `json:"remote_protocol"`
 	Firewall        bool `json:"firewall"`
 	FirewallVersion int  `json:"firewall_version"`
+	FirewallGeoIP   bool `json:"firewall_geoip,omitempty"`
 	Protection      bool `json:"protection"`
 	DualStackListen bool `json:"dual_stack_listen"`
 }
@@ -321,16 +322,18 @@ type ProxyRealityProbeResponse struct {
 }
 
 type FirewallRuleSpec struct {
-	ID       string `json:"id"`
-	Action   string `json:"action"`   // allow | deny
-	Protocol string `json:"protocol"` // tcp | udp
-	Port     string `json:"port"`
-	Source   string `json:"source,omitempty"`
-	Stack    string `json:"stack"` // v4 | v6
-	Priority int    `json:"priority"`
-	Enabled  bool   `json:"enabled"`
-	Origin   string `json:"origin"` // web | imported | inbound | file | host
-	Comment  string `json:"comment,omitempty"`
+	ID         string `json:"id"`
+	Action     string `json:"action"`   // allow | deny
+	Protocol   string `json:"protocol"` // tcp | udp
+	Port       string `json:"port"`
+	Source     string `json:"source,omitempty"`
+	SourceKind string `json:"source_kind,omitempty"` // "" | any | cidr | geoip | geoip_not
+	SourceRef  string `json:"source_ref,omitempty"`  // dynamic geodata geoip code (e.g. "cn", "lan", "telegram")
+	Stack      string `json:"stack"`                 // v4 | v6
+	Priority   int    `json:"priority"`
+	Enabled    bool   `json:"enabled"`
+	Origin     string `json:"origin"` // web | imported | inbound | outbound | file | host
+	Comment    string `json:"comment,omitempty"`
 }
 
 type FirewallApplyPayload struct {
@@ -343,6 +346,7 @@ type FirewallApplyPayload struct {
 	SSHWhitelistEnabled bool               `json:"ssh_whitelist_enabled"`
 	SSHWhitelistCIDRs   []string           `json:"ssh_whitelist_cidrs,omitempty"`
 	Rules               []FirewallRuleSpec `json:"rules"`
+	GeoAssets           []GeoAssetRef      `json:"geo_assets,omitempty"`
 }
 
 type FirewallSnapshotResponse struct {

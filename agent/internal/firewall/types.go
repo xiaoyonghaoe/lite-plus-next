@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -136,12 +137,39 @@ func ValidateAndNormalizePayload(p wsproto.FirewallApplyPayload) (wsproto.Firewa
 		if r.Priority <= 0 || r.Priority > 9999 {
 			r.Priority = 100
 		}
-		if strings.TrimSpace(r.Source) != "" {
-			norm, err := normalizeCIDRForStack(r.Source, r.Stack)
-			if err != nil {
-				return out, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("rule source %q mismatches stack %s: %v", r.Source, r.Stack, err))
+		r.SourceKind = strings.ToLower(strings.TrimSpace(r.SourceKind))
+		if r.SourceKind == "" {
+			if strings.TrimSpace(r.Source) != "" {
+				r.SourceKind = "cidr"
+			} else {
+				r.SourceKind = "any"
 			}
-			r.Source = norm
+		}
+		switch r.SourceKind {
+		case "any":
+			r.Source = ""
+			r.SourceRef = ""
+		case "cidr":
+			r.SourceRef = ""
+			if strings.TrimSpace(r.Source) != "" {
+				norm, err := normalizeCIDRForStack(r.Source, r.Stack)
+				if err != nil {
+					return out, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("rule source %q mismatches stack %s: %v", r.Source, r.Stack, err))
+				}
+				r.Source = norm
+			}
+		case "geoip", "geoip_not":
+			ref := strings.ToLower(strings.TrimSpace(r.SourceRef))
+			if ref == "" {
+				return out, apierr.BadRequest(apierr.CodeValidationFailed, "geoip firewall rule requires non-empty source_ref")
+			}
+			if _, err := georule.ParseIPRule("geoip:" + ref); err != nil {
+				return out, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("invalid geoip source_ref %q: %v", r.SourceRef, err))
+			}
+			r.Source = ""
+			r.SourceRef = ref
+		default:
+			return out, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("invalid rule source_kind %q", r.SourceKind))
 		}
 		if r.Protocol == "both" {
 			rTCP := r

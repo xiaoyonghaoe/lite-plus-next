@@ -159,6 +159,7 @@ func NewAgentRuntime(cfg wsclient.Config, dataDir string) (*AgentRuntime, error)
 				RemoteProtocol:  2,
 				Firewall:        fwOK,
 				FirewallVersion: fwVer,
+				FirewallGeoIP:   fwMgr.GeoIPSupported(ctx),
 				Protection:      protMgr.Available(),
 				DualStackListen: proxyMgr.DualStackOverlap(),
 			}

@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -16,17 +18,39 @@ import (
 const (
 	CoreSingBox = "sing-box"
 	CoreXray    = "xray"
+	CoreMTProto = "mtproto"
 
 	DecoyHTTPSFallbackAddr = "127.0.0.1:8443"
 	DecoyHTTPFallbackAddr  = "127.0.0.1:8080"
 )
 
-// CompileOptions supplies local runtime context (paths, dual-stack socket overlap support)
+// CrossCoreBridge describes one internal 127.0.0.1 SOCKS5 bridge linking a caller core
+// to an outbound hosted natively in TargetCore (exempt from stats & quotas via __bridge_in_ / __relay:).
+type CrossCoreBridge struct {
+	TargetCore  string // CoreSingBox | CoreXray
+	OutboundTag string
+	InboundTag  string
+	Port        int
+	Username    string
+	Password    string
+}
+
+// BridgePlan holds on-demand loopback bridges computed for a single proxy snapshot apply.
+type BridgePlan struct {
+	XrayToSingBox         map[string]*CrossCoreBridge
+	SingBoxToXray         map[string]*CrossCoreBridge
+	MTProtoOutbounds      map[string]*CrossCoreBridge
+	SingBoxBridgeInbounds []*CrossCoreBridge
+	XrayBridgeInbounds    []*CrossCoreBridge
+}
+
+// CompileOptions supplies local runtime context (paths, dual-stack socket overlap support, cross-core bridges)
 // to the sing-box and xray-core JSON compilers.
 type CompileOptions struct {
 	CertsDir            string
 	GeodataDir          string
 	DualStackCanOverlap bool
+	BridgePlan          *BridgePlan
 }
 
 // DetectDualStackOverlap probes whether binding a wildcard IPv6 socket ("::")
@@ -147,30 +171,44 @@ func ValidateSnapshot(p wsproto.ProxyConfigApplyPayload) error {
 		}
 	}
 
-	outboundProto := make(map[string]string, len(p.Outbounds))
+	outboundByTag := make(map[string]wsproto.ProxyOutboundSpec, len(p.Outbounds))
 	for _, ob := range p.Outbounds {
-		outboundProto[ob.Tag] = strings.ToLower(strings.TrimSpace(ob.Protocol))
+		outboundByTag[ob.Tag] = ob
 	}
-
-	for _, rt := range p.Routes {
-		obProto := outboundProto[rt.OutboundTag]
-		if !isSingBoxOnlyProtocol(obProto) {
+	// Detect cycles in multi-hop outbound via_outbound_tag chains.
+	for _, ob := range p.Outbounds {
+		if strings.TrimSpace(ob.ViaOutboundTag) == "" {
 			continue
 		}
-		for _, inbTag := range rt.InboundTags {
-			if inboundCore[inbTag] == CoreXray {
-				return apierr.Conflict(apierr.CodeCrossCoreRouteConflict,
-					fmt.Sprintf("xray inbound %q cannot route to sing-box-only outbound %q (%s)", inbTag, rt.OutboundTag, obProto)).
-					WithSuggestion("Switch the source inbound core to sing-box")
+		visited := map[string]struct{}{ob.Tag: {}}
+		cur := strings.TrimSpace(ob.ViaOutboundTag)
+		for hops := 1; cur != ""; hops++ {
+			if hops > 8 {
+				return apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("outbound %q via_outbound chain exceeds max depth", ob.Tag))
 			}
+			if _, seen := visited[cur]; seen {
+				return apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("cyclic via_outbound_tag detected starting from outbound %q", ob.Tag))
+			}
+			visited[cur] = struct{}{}
+			next, ok := outboundByTag[cur]
+			if !ok {
+				break
+			}
+			cur = strings.TrimSpace(next.ViaOutboundTag)
 		}
 	}
+	_ = inboundCore
 	return nil
 }
 
 func effectiveCore(inb wsproto.ProxyInboundSpec) string {
 	proto := strings.ToLower(strings.TrimSpace(inb.Protocol))
-	if isSingBoxOnlyProtocol(proto) {
+	if proto == "mtproto" {
+		return CoreMTProto
+	}
+	if isSingBoxOnlyInboundProtocol(proto) {
 		return CoreSingBox
 	}
 	c := strings.ToLower(strings.TrimSpace(inb.Core))
@@ -180,7 +218,7 @@ func effectiveCore(inb wsproto.ProxyInboundSpec) string {
 	return CoreXray
 }
 
-func isSingBoxOnlyProtocol(proto string) bool {
+func isSingBoxOnlyInboundProtocol(proto string) bool {
 	switch proto {
 	case "hysteria2", "tuic", "anytls":
 		return true
@@ -189,16 +227,275 @@ func isSingBoxOnlyProtocol(proto string) bool {
 	}
 }
 
+// isSingBoxOnlyOutbound reports whether an outbound protocol cannot be compiled natively in xray-core.
+// Note: hysteria2 is now natively supported in xray-core v26 (zero bridge required).
+func isSingBoxOnlyOutbound(ob wsproto.ProxyOutboundSpec) bool {
+	switch strings.ToLower(strings.TrimSpace(ob.Protocol)) {
+	case "tuic", "anytls":
+		return true
+	default:
+		return false
+	}
+}
+
+// isXrayOnlyOutbound reports whether an outbound transport cannot be compiled natively in sing-box.
+func isXrayOnlyOutbound(ob wsproto.ProxyOutboundSpec) bool {
+	tr := strings.ToLower(strings.TrimSpace(strSetting(ob.Settings, "transport")))
+	return tr == "xhttp" || tr == "splithttp"
+}
+
+func allocateLoopbackPort() (int, error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || addr.Port <= 0 {
+		return 0, fmt.Errorf("failed to allocate loopback bridge port")
+	}
+	return addr.Port, nil
+}
+
+func randomBridgeHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// PlanCrossCoreBridges computes minimal on-demand 127.0.0.1 SOCKS5 bridges ONLY when:
+//  1. An Xray route or Xray outbound chain references a sing-box-only outbound (anytls / tuic);
+//  2. A sing-box route or sing-box outbound chain references an Xray-only outbound (xhttp);
+//  3. An MTProto inbound specifies a custom mtproto_outbound_tag.
+//
+// Xray inbound -> Hysteria2 outbound uses native Xray Hysteria2 and creates ZERO bridges.
+func PlanCrossCoreBridges(p wsproto.ProxyConfigApplyPayload) (*BridgePlan, error) {
+	plan := &BridgePlan{
+		XrayToSingBox:    make(map[string]*CrossCoreBridge),
+		SingBoxToXray:    make(map[string]*CrossCoreBridge),
+		MTProtoOutbounds: make(map[string]*CrossCoreBridge),
+	}
+
+	obByTag := make(map[string]wsproto.ProxyOutboundSpec, len(p.Outbounds))
+	for _, ob := range p.Outbounds {
+		if ob.Tag != "" && ob.Tag != "direct" && ob.Tag != "block" {
+			obByTag[ob.Tag] = ob
+		}
+	}
+
+	xrayInboundTags := make(map[string]struct{})
+	singInboundTags := make(map[string]struct{})
+	var mtprotoTargets []string
+	for _, inb := range p.Inbounds {
+		switch effectiveCore(inb) {
+		case CoreXray:
+			xrayInboundTags[inb.Tag] = struct{}{}
+		case CoreSingBox:
+			singInboundTags[inb.Tag] = struct{}{}
+		case CoreMTProto:
+			if target := strings.TrimSpace(strSetting(inb.Settings, "mtproto_outbound_tag")); target != "" && target != "direct" && target != "block" {
+				if _, exists := obByTag[target]; exists {
+					mtprotoTargets = append(mtprotoTargets, target)
+				}
+			}
+		}
+	}
+
+	xrayNeeded := make(map[string]struct{})
+	singNeeded := make(map[string]struct{})
+
+	markRouteTag := func(tag string, forXray, forSing bool) {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || tag == "direct" || tag == "block" {
+			return
+		}
+		if _, ok := obByTag[tag]; !ok {
+			return
+		}
+		if forXray {
+			xrayNeeded[tag] = struct{}{}
+		}
+		if forSing {
+			singNeeded[tag] = struct{}{}
+		}
+	}
+
+	for _, rt := range p.Routes {
+		appliesXray := false
+		appliesSing := false
+		if len(rt.InboundTags) == 0 {
+			appliesXray = len(xrayInboundTags) > 0
+			appliesSing = len(singInboundTags) > 0
+		} else {
+			for _, t := range rt.InboundTags {
+				if _, ok := xrayInboundTags[t]; ok {
+					appliesXray = true
+				}
+				if _, ok := singInboundTags[t]; ok {
+					appliesSing = true
+				}
+			}
+		}
+		markRouteTag(rt.OutboundTag, appliesXray, appliesSing)
+		if strings.EqualFold(rt.FailoverPolicy, "failover") && rt.BackupOutbound != "" {
+			markRouteTag(rt.BackupOutbound, appliesXray, appliesSing)
+		}
+	}
+
+	// Register MTProto outbound targets into whichever core natively supports them.
+	mtprotoBridgeHost := make(map[string]string) // tag -> TargetCore
+	for _, tag := range mtprotoTargets {
+		ob := obByTag[tag]
+		if isXrayOnlyOutbound(ob) {
+			mtprotoBridgeHost[tag] = CoreXray
+			xrayNeeded[tag] = struct{}{}
+		} else {
+			mtprotoBridgeHost[tag] = CoreSingBox
+			singNeeded[tag] = struct{}{}
+		}
+	}
+
+	// Fixed-point closure across multi-hop via_outbound_tag chains & cross-core bridges.
+	xrayBridgeTags := make(map[string]struct{}) // hosted in sing-box, dialed by xray
+	singBridgeTags := make(map[string]struct{}) // hosted in xray, dialed by sing-box
+	for iter := 0; iter < 12; iter++ {
+		changed := false
+		// Expand Xray needs
+		for tag := range xrayNeeded {
+			ob, ok := obByTag[tag]
+			if !ok {
+				continue
+			}
+			if isSingBoxOnlyOutbound(ob) {
+				if _, exists := xrayBridgeTags[tag]; !exists {
+					xrayBridgeTags[tag] = struct{}{}
+					changed = true
+				}
+				if _, exists := singNeeded[tag]; !exists {
+					singNeeded[tag] = struct{}{}
+					changed = true
+				}
+			} else if ob.ViaOutboundTag != "" {
+				if _, exists := xrayNeeded[ob.ViaOutboundTag]; !exists {
+					if _, valid := obByTag[ob.ViaOutboundTag]; valid {
+						xrayNeeded[ob.ViaOutboundTag] = struct{}{}
+						changed = true
+					}
+				}
+			}
+		}
+		// Expand sing-box needs
+		for tag := range singNeeded {
+			ob, ok := obByTag[tag]
+			if !ok {
+				continue
+			}
+			if isXrayOnlyOutbound(ob) {
+				if _, exists := singBridgeTags[tag]; !exists {
+					singBridgeTags[tag] = struct{}{}
+					changed = true
+				}
+				if _, exists := xrayNeeded[tag]; !exists {
+					xrayNeeded[tag] = struct{}{}
+					changed = true
+				}
+			} else if ob.ViaOutboundTag != "" {
+				if _, exists := singNeeded[ob.ViaOutboundTag]; !exists {
+					if _, valid := obByTag[ob.ViaOutboundTag]; valid {
+						singNeeded[ob.ViaOutboundTag] = struct{}{}
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	// Materialize unique loopback bridges per (TargetCore, OutboundTag).
+	created := make(map[string]*CrossCoreBridge) // "<core>:<tag>" -> bridge
+	ensureBridge := func(targetCore, tag string) (*CrossCoreBridge, error) {
+		key := targetCore + ":" + tag
+		if b, ok := created[key]; ok {
+			return b, nil
+		}
+		port, err := allocateLoopbackPort()
+		if err != nil {
+			return nil, err
+		}
+		b := &CrossCoreBridge{
+			TargetCore:  targetCore,
+			OutboundTag: tag,
+			InboundTag:  wsproto.InternalBridgeInboundPrefix + sanitizeCode(tag) + "_" + randomBridgeHex(3),
+			Port:        port,
+			Username:    wsproto.InternalRelayAuthPrefix + "bridge_" + randomBridgeHex(4),
+			Password:    randomBridgeHex(12),
+		}
+		created[key] = b
+		if targetCore == CoreSingBox {
+			plan.SingBoxBridgeInbounds = append(plan.SingBoxBridgeInbounds, b)
+		} else {
+			plan.XrayBridgeInbounds = append(plan.XrayBridgeInbounds, b)
+		}
+		return b, nil
+	}
+
+	sortedKeys := func(m map[string]struct{}) []string {
+		out := make([]string, 0, len(m))
+		for k := range m {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	for _, tag := range sortedKeys(xrayBridgeTags) {
+		b, err := ensureBridge(CoreSingBox, tag)
+		if err != nil {
+			return nil, err
+		}
+		plan.XrayToSingBox[tag] = b
+	}
+	for _, tag := range sortedKeys(singBridgeTags) {
+		b, err := ensureBridge(CoreXray, tag)
+		if err != nil {
+			return nil, err
+		}
+		plan.SingBoxToXray[tag] = b
+	}
+	mtKeys := make([]string, 0, len(mtprotoBridgeHost))
+	for k := range mtprotoBridgeHost {
+		mtKeys = append(mtKeys, k)
+	}
+	sort.Strings(mtKeys)
+	for _, tag := range mtKeys {
+		b, err := ensureBridge(mtprotoBridgeHost[tag], tag)
+		if err != nil {
+			return nil, err
+		}
+		plan.MTProtoOutbounds[tag] = b
+	}
+
+	return plan, nil
+}
+
 func validateInboundProtocol(inb wsproto.ProxyInboundSpec, core, proto string) error {
 	if inb.Port < 1 || inb.Port > 65535 {
 		return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("invalid port %d for inbound %q", inb.Port, inb.Tag))
 	}
 	switch proto {
-	case "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "http", "socks":
+	case "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "http", "socks", "mtproto":
 	default:
 		return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("unsupported protocol %q", proto))
 	}
-	if isSingBoxOnlyProtocol(proto) && strings.ToLower(strings.TrimSpace(inb.Core)) == CoreXray {
+	if proto == "mtproto" {
+		if strings.ToLower(strings.TrimSpace(inb.Core)) != "" && strings.ToLower(strings.TrimSpace(inb.Core)) != CoreMTProto {
+			return apierr.BadRequest(apierr.CodeValidationFailed, "protocol \"mtproto\" is locked to mtproto core")
+		}
+		return nil
+	}
+	if isSingBoxOnlyInboundProtocol(proto) && strings.ToLower(strings.TrimSpace(inb.Core)) == CoreXray {
 		return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("protocol %q is locked to sing-box core", proto))
 	}
 	if core == CoreSingBox && strings.EqualFold(inb.Transport, "xhttp") {
@@ -278,6 +575,19 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 			}
 		}
 	}
+	if opts.BridgePlan != nil {
+		for _, b := range opts.BridgePlan.SingBoxBridgeInbounds {
+			inbounds = append(inbounds, map[string]any{
+				"type":        "socks",
+				"tag":         b.InboundTag,
+				"listen":      "127.0.0.1",
+				"listen_port": b.Port,
+				"users": []map[string]any{
+					{"username": b.Username, "password": b.Password},
+				},
+			})
+		}
+	}
 	if len(inbounds) == 0 {
 		return nil, false, nil
 	}
@@ -292,6 +602,23 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 	}
 	for _, ob := range p.Outbounds {
 		if ob.Tag == "direct" || ob.Tag == "block" {
+			continue
+		}
+		if opts.BridgePlan != nil {
+			if b, bridged := opts.BridgePlan.SingBoxToXray[ob.Tag]; bridged {
+				outbounds = append(outbounds, map[string]any{
+					"type":        "socks",
+					"tag":         ob.Tag,
+					"server":      "127.0.0.1",
+					"server_port": b.Port,
+					"username":    b.Username,
+					"password":    b.Password,
+				})
+				outboundTags[ob.Tag] = struct{}{}
+				continue
+			}
+		}
+		if isXrayOnlyOutbound(ob) {
 			continue
 		}
 		compiled, err := compileSingBoxOutbound(ob)
@@ -326,6 +653,16 @@ func CompileSingBoxConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions
 	sort.SliceStable(sortedRoutes, func(i, j int) bool { return sortedRoutes[i].Priority < sortedRoutes[j].Priority })
 
 	var rules []map[string]any
+	if opts.BridgePlan != nil {
+		for _, b := range opts.BridgePlan.SingBoxBridgeInbounds {
+			if _, ok := outboundTags[b.OutboundTag]; ok {
+				rules = append(rules, map[string]any{
+					"inbound":  []string{b.InboundTag},
+					"outbound": b.OutboundTag,
+				})
+			}
+		}
+	}
 	if len(sniffTags) > 0 {
 		// sing-box 1.13+/1.14 requires route rule action "sniff" instead of legacy inbound sniff fields.
 		rules = append(rules, map[string]any{
@@ -622,6 +959,16 @@ func applySingBoxTLS(m map[string]any, inb wsproto.ProxyInboundSpec, opts Compil
 	}
 }
 
+// CompileSingBoxOutbound compiles a single ProxyOutboundSpec into native sing-box JSON map.
+func CompileSingBoxOutbound(ob wsproto.ProxyOutboundSpec) (map[string]any, error) {
+	return compileSingBoxOutbound(ob)
+}
+
+// CompileXrayOutbound compiles a single ProxyOutboundSpec into native Xray JSON map.
+func CompileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[string]any, error) {
+	return compileXrayOutbound(ob, dialStack)
+}
+
 func compileSingBoxOutbound(ob wsproto.ProxyOutboundSpec) (map[string]any, error) {
 	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
 	if proto == "" || proto == "freedom" || proto == "direct" {
@@ -635,6 +982,9 @@ func compileSingBoxOutbound(ob wsproto.ProxyOutboundSpec) (map[string]any, error
 		"tag":         ob.Tag,
 		"server":      ob.Address,
 		"server_port": ob.Port,
+	}
+	if via := strings.TrimSpace(ob.ViaOutboundTag); via != "" {
+		m["detour"] = via
 	}
 	switch proto {
 	case "vless":
@@ -960,6 +1310,23 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 			xrayTags[inb.Tag] = append(xrayTags[inb.Tag], tag)
 		}
 	}
+	if opts.BridgePlan != nil {
+		for _, b := range opts.BridgePlan.XrayBridgeInbounds {
+			inbounds = append(inbounds, map[string]any{
+				"tag":      b.InboundTag,
+				"listen":   "127.0.0.1",
+				"port":     b.Port,
+				"protocol": "socks",
+				"settings": map[string]any{
+					"auth": "password",
+					"accounts": []map[string]any{
+						{"user": b.Username, "pass": b.Password},
+					},
+					"udp": true,
+				},
+			})
+		}
+	}
 	if len(inbounds) == 0 {
 		return nil, false, nil
 	}
@@ -983,7 +1350,28 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 		if ob.Tag == "direct" || ob.Tag == "block" {
 			continue
 		}
-		if isSingBoxOnlyProtocol(strings.ToLower(strings.TrimSpace(ob.Protocol))) {
+		if opts.BridgePlan != nil {
+			if b, bridged := opts.BridgePlan.XrayToSingBox[ob.Tag]; bridged {
+				outbounds = append(outbounds, map[string]any{
+					"tag":      ob.Tag,
+					"protocol": "socks",
+					"settings": map[string]any{
+						"servers": []map[string]any{
+							{
+								"address": "127.0.0.1",
+								"port":    b.Port,
+								"users": []map[string]any{
+									{"user": b.Username, "pass": b.Password},
+								},
+							},
+						},
+					},
+				})
+				xrayOutboundTags[ob.Tag] = struct{}{}
+				continue
+			}
+		}
+		if isSingBoxOnlyOutbound(ob) {
 			continue
 		}
 		compiled, err := compileXrayOutbound(ob, p.DialStack)
@@ -998,6 +1386,17 @@ func CompileXrayConfig(p wsproto.ProxyConfigApplyPayload, opts CompileOptions) (
 	sort.SliceStable(sortedRoutes, func(i, j int) bool { return sortedRoutes[i].Priority < sortedRoutes[j].Priority })
 
 	var rules []map[string]any
+	if opts.BridgePlan != nil {
+		for _, b := range opts.BridgePlan.XrayBridgeInbounds {
+			if _, ok := xrayOutboundTags[b.OutboundTag]; ok {
+				rules = append(rules, map[string]any{
+					"type":        "field",
+					"inboundTag":  []string{b.InboundTag},
+					"outboundTag": b.OutboundTag,
+				})
+			}
+		}
+	}
 	var balancers []map[string]any
 	observatoryTags := make(map[string]struct{})
 	for idx, rt := range sortedRoutes {
@@ -1372,6 +1771,15 @@ func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[st
 		m["settings"] = map[string]any{
 			"servers": []map[string]any{{"address": ob.Address, "port": ob.Port, "method": method, "password": pass}},
 		}
+	case "hysteria2":
+		// Native Xray-core v26 Hysteria2 outbound (zero loopback overhead).
+		m["protocol"] = "hysteria"
+		m["settings"] = map[string]any{
+			"version": 2,
+			"address": ob.Address,
+			"port":    ob.Port,
+		}
+		m["streamSettings"] = compileXrayHysteria2StreamSettings(ob)
 	case "http", "socks":
 		srv := map[string]any{"address": ob.Address, "port": ob.Port}
 		if u := strSetting(ob.Settings, "username"); u != "" {
@@ -1382,7 +1790,75 @@ func compileXrayOutbound(ob wsproto.ProxyOutboundSpec, dialStack string) (map[st
 			m["streamSettings"] = compileXrayOutboundStreamSettings(ob, false)
 		}
 	}
+	if via := strings.TrimSpace(ob.ViaOutboundTag); via != "" {
+		ss, ok := m["streamSettings"].(map[string]any)
+		if !ok || ss == nil {
+			ss = map[string]any{}
+			m["streamSettings"] = ss
+		}
+		sockopt, ok := ss["sockopt"].(map[string]any)
+		if !ok || sockopt == nil {
+			sockopt = map[string]any{}
+			ss["sockopt"] = sockopt
+		}
+		sockopt["dialerProxy"] = via
+	}
 	return m, nil
+}
+
+func compileXrayHysteria2StreamSettings(ob wsproto.ProxyOutboundSpec) map[string]any {
+	sni := strSetting(ob.Settings, "sni")
+	if sni == "" {
+		sni = ob.Address
+	}
+	alpn := splitCSV(strSetting(ob.Settings, "alpn"))
+	if len(alpn) == 0 {
+		alpn = []string{"h3"}
+	}
+	tlsCfg := map[string]any{
+		"serverName":    sni,
+		"allowInsecure": boolSetting(ob.Settings, "insecure", false),
+		"alpn":          alpn,
+	}
+	ss := map[string]any{
+		"network": "hysteria",
+		"hysteriaSettings": map[string]any{
+			"version": 2,
+			"auth":    strSetting(ob.Settings, "password"),
+		},
+		"security":    "tls",
+		"tlsSettings": tlsCfg,
+	}
+
+	finalMask := map[string]any{}
+	if obfsPass := strSetting(ob.Settings, "obfs_password"); obfsPass != "" {
+		finalMask["udp"] = []map[string]any{
+			{
+				"type": "salamander",
+				"settings": map[string]any{
+					"password": obfsPass,
+				},
+			},
+		}
+	}
+	up := intSetting(ob.Settings, "up_mbps")
+	dn := intSetting(ob.Settings, "down_mbps")
+	if up > 0 || dn > 0 {
+		qp := map[string]any{
+			"congestion": "brutal",
+		}
+		if up > 0 {
+			qp["brutalUp"] = fmt.Sprintf("%d mbps", up)
+		}
+		if dn > 0 {
+			qp["brutalDown"] = fmt.Sprintf("%d mbps", dn)
+		}
+		finalMask["quicParams"] = qp
+	}
+	if len(finalMask) > 0 {
+		ss["finalmask"] = finalMask
+	}
+	return ss
 }
 
 func compileXrayOutboundStreamSettings(ob wsproto.ProxyOutboundSpec, forceTLS bool) map[string]any {

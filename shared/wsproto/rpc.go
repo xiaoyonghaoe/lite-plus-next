@@ -176,8 +176,8 @@ type ProxyConfigApplyPayload struct {
 type ProxyInboundSpec struct {
 	ID            string                `json:"id"`
 	Tag           string                `json:"tag"`
-	Core          string                `json:"core"`     // "xray" | "sing-box"
-	Protocol      string                `json:"protocol"` // vless|vmess|trojan|shadowsocks|hysteria2|tuic|anytls|http|socks
+	Core          string                `json:"core"`     // "xray" | "sing-box" | "mtproto"
+	Protocol      string                `json:"protocol"` // vless|vmess|trojan|shadowsocks|hysteria2|tuic|anytls|http|socks|mtproto
 	Listen        string                `json:"listen"`
 	Stack         string                `json:"stack"` // ipv4 | ipv6 | dual
 	Port          int                   `json:"port"`
@@ -203,12 +203,13 @@ type ExplicitCredential struct {
 }
 
 type ProxyOutboundSpec struct {
-	ID       string         `json:"id"`
-	Tag      string         `json:"tag"`
-	Protocol string         `json:"protocol"`
-	Address  string         `json:"address"`
-	Port     int            `json:"port"`
-	Settings map[string]any `json:"settings,omitempty"`
+	ID             string         `json:"id"`
+	Tag            string         `json:"tag"`
+	Protocol       string         `json:"protocol"`
+	Address        string         `json:"address"`
+	Port           int            `json:"port"`
+	ViaOutboundTag string         `json:"via_outbound_tag,omitempty"`
+	Settings       map[string]any `json:"settings,omitempty"`
 }
 
 type ProxyRouteSpec struct {
@@ -289,9 +290,10 @@ type ProxyUserClearIPsPayload struct {
 
 // ProxyOutboundProbeRequest triggers end-to-end 204 + TCP latency measurement on Agent.
 type ProxyOutboundProbeRequest struct {
-	Outbound   ProxyOutboundSpec `json:"outbound"`
-	TestURL    string            `json:"test_url,omitempty"`
-	TimeoutSec int               `json:"timeout_sec,omitempty"`
+	Outbound   ProxyOutboundSpec   `json:"outbound"`
+	Chain      []ProxyOutboundSpec `json:"chain,omitempty"` // ordered upstream via-outbound hops (root first)
+	TestURL    string              `json:"test_url,omitempty"`
+	TimeoutSec int                 `json:"timeout_sec,omitempty"`
 }
 
 type ProxyOutboundProbeResponse struct {

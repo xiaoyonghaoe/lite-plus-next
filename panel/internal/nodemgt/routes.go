@@ -237,14 +237,20 @@ func (s *Service) validateRouteInput(ctx context.Context, in *RouteInput) error 
 		}
 	}
 
-	// Cross-core dialing guard (Spec Section 2.5.B):
-	// An xray source inbound MUST NOT route to a sing-box-only outbound protocol (anytls / hysteria2 / tuic).
+	// Verify route source inbound / virtual_inbound references exist.
+	// Note: Cross-core routing (e.g. Xray inbound -> Hysteria2/AnyTLS/TUIC outbound or sing-box inbound -> XHTTP outbound)
+	// is now fully supported via Xray native Hysteria2 outbound and on-demand loopback cross-core bridging on Agent.
 	for _, src := range in.Sources {
-		var inbCore, inbName, inbNode string
-		err := s.db.QueryRowContext(ctx, `SELECT core, name, node_uuid FROM inbounds WHERE id = ?`, src.InboundID).
-			Scan(&inbCore, &inbName, &inbNode)
+		var inbCore, inbName, inbSourceType string
+		var inbNode sql.NullString
+		err := s.db.QueryRowContext(ctx, `SELECT core, name, source_type, node_uuid FROM inbounds WHERE id = ?`, src.InboundID).
+			Scan(&inbCore, &inbName, &inbSourceType, &inbNode)
 		if err != nil {
 			return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("route source inbound %q not found", src.InboundID)).
+				WithField("route_sources")
+		}
+		if inbSourceType == InboundSourceExternal || !inbNode.Valid || inbNode.String == "" {
+			return apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("external inbound %q cannot be used as a routing rule source", inbName)).
 				WithField("route_sources")
 		}
 		if src.VirtualInboundID != nil {
@@ -256,35 +262,12 @@ func (s *Service) validateRouteInput(ctx context.Context, in *RouteInput) error 
 					WithField("route_sources")
 			}
 		}
-		if inbCore == "xray" {
-			checkCrossCore := func(tag, proto string) error {
-				if _, isSBOnly := singBoxOnlyProtocols[proto]; isSBOnly {
-					return apierr.BadRequest(apierr.CodeCrossCoreRouteConflict,
-						fmt.Sprintf("xray source inbound %q cannot route to sing-box-only outbound %q (%s)", inbName, tag, proto)).
-						WithField("target_outbound_tag").
-						WithSuggestion(fmt.Sprintf("switch inbound %q core to 'sing-box' or choose an xray-compatible outbound protocol", inbName))
-				}
-				return nil
-			}
-			if p, ok := targetProtoByNode[inbNode]; ok {
-				if err := checkCrossCore(in.TargetOutboundTag, p); err != nil {
-					return err
-				}
-			} else {
-				// Also check across all selected route nodes if source inbound node wasn't explicitly matched.
-				for _, p := range targetProtoByNode {
-					if err := checkCrossCore(in.TargetOutboundTag, p); err != nil {
-						return err
-					}
-				}
-			}
-			if p, ok := backupProtoByNode[inbNode]; ok {
-				if err := checkCrossCore(in.BackupOutboundTag, p); err != nil {
-					return err
-				}
-			}
-		}
+		_ = inbCore
+		_ = inbName
+		_ = inbNode
 	}
+	_ = targetProtoByNode
+	_ = backupProtoByNode
 
 	return nil
 }
@@ -311,13 +294,18 @@ func (s *Service) deriveRouteNodeUUIDs(ctx context.Context, in *RouteInput) ([]s
 	if len(in.Sources) > 0 {
 		nodes := make([]string, 0, len(in.Sources))
 		for _, src := range in.Sources {
-			var nid string
-			if err := s.db.QueryRowContext(ctx, `SELECT node_uuid FROM inbounds WHERE id = ?`, src.InboundID).Scan(&nid); err != nil {
+			var nid sql.NullString
+			var srcType string
+			if err := s.db.QueryRowContext(ctx, `SELECT source_type, node_uuid FROM inbounds WHERE id = ?`, src.InboundID).Scan(&srcType, &nid); err != nil {
 				return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("route source inbound %q not found", src.InboundID)).
 					WithField("route_sources")
 			}
-			if nid != "" {
-				nodes = append(nodes, nid)
+			if srcType == InboundSourceExternal {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "external inbounds cannot be used as routing rule sources").
+					WithField("route_sources")
+			}
+			if nid.Valid && nid.String != "" {
+				nodes = append(nodes, nid.String)
 			}
 		}
 		if len(nodes) > 0 {

@@ -174,6 +174,17 @@ export function UsersPage() {
     const out: GrantableOption[] = [];
     const sorted = [...inbounds].sort((a, b) => a.sort_index - b.sort_index);
     for (const inb of sorted) {
+      if (inb.source_type === 'external') {
+        out.push({
+          key: `${inb.id}::phys`,
+          inbound_id: inb.id,
+          virtual_inbound_id: null,
+          label: `${inb.name}（外部入站 · 仅订阅）`,
+          meta: `非托管 · ${inb.protocol.toUpperCase()} ${inb.public_host}:${inb.port} · 无服务端权限控制`,
+          isVirtual: false,
+        });
+        continue;
+      }
       const nodeName = inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid;
       out.push({
         key: `${inb.id}::phys`,

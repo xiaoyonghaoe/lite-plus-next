@@ -532,9 +532,9 @@ func (in *Interceptor) InterceptConn(raw net.Conn, meta ConnMeta) (*InterceptedC
 }
 
 func (in *Interceptor) authorizeLocked(userID, pubIP string, now int64) (*tokenBucket, error) {
-	// System-managed internal relay credentials are always exempt from user quotas,
-	// expiry, rate limits, and concurrent IP device limits.
-	if wsproto.IsInternalRelayUser(userID) {
+	// System-managed internal relay & cross-core bridge credentials are always exempt
+	// from user quotas, expiry, rate limits, and concurrent IP device limits.
+	if wsproto.IsInternalRelayUser(userID) || wsproto.IsInternalBridgeTag(userID) {
 		return nil, nil
 	}
 	if _, denied := in.denied[userID]; denied {
@@ -574,7 +574,7 @@ func (in *Interceptor) authorizeLocked(userID, pubIP string, now int64) (*tokenB
 
 func (in *Interceptor) registerSessionLocked(sess activeSession, userID, pubIP string, now int64) {
 	in.activeConns[sess] = activeConnEntry{sess: sess, userID: userID, ip: pubIP}
-	if pubIP != "" && userID != "" && !wsproto.IsInternalRelayUser(userID) {
+	if pubIP != "" && userID != "" && !wsproto.IsInternalRelayUser(userID) && !wsproto.IsInternalBridgeTag(userID) {
 		if in.userIPRefs[userID] == nil {
 			in.userIPRefs[userID] = make(map[string]int)
 		}
@@ -696,9 +696,9 @@ func (in *Interceptor) recordFlush(meta ConnMeta, rootDomain string, up, down in
 	if up <= 0 && down <= 0 {
 		return false
 	}
-	// Exempt system-managed internal relay traffic from user quota, traffic stats,
-	// and domain heatmaps so relayed traffic is accounted once at the entry inbound only.
-	if wsproto.IsInternalRelayUser(meta.UserID) {
+	// Exempt system-managed internal relay & cross-core bridge traffic from user quota,
+	// traffic stats, and domain heatmaps so relayed traffic is accounted once at the entry inbound only.
+	if wsproto.IsInternalRelayUser(meta.UserID) || wsproto.IsInternalBridgeTag(meta.InboundID) || wsproto.IsInternalBridgeTag(meta.UserID) {
 		return false
 	}
 

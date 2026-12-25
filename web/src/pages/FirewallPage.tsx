@@ -120,7 +120,7 @@ export function FirewallPage() {
 
   const [tab, setTab] = useState<FwTab>('rules');
   const [selectedNodeUuid, setSelectedNodeUuid] = useState<string>('');
-  const [originFilter, setOriginFilter] = useState<'all' | 'inbound' | 'manual'>('all');
+  const [originFilter, setOriginFilter] = useState<'all' | 'inbound' | 'outbound' | 'manual'>('all');
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<ManualRuleDraft>(EMPTY_RULE);
 
@@ -273,7 +273,8 @@ export function FirewallPage() {
       )
       .filter((r) => {
         if (originFilter === 'inbound') return r.origin === 'inbound';
-        if (originFilter === 'manual') return r.origin !== 'inbound';
+        if (originFilter === 'outbound') return r.origin === 'outbound';
+        if (originFilter === 'manual') return r.origin !== 'inbound' && r.origin !== 'outbound';
         return true;
       })
       .sort((a, b) => a.priority - b.priority);
@@ -328,7 +329,7 @@ export function FirewallPage() {
   };
 
   const handleToggleRuleEnabled = async (r: FirewallRuleItem, next: boolean) => {
-    if (!activeNodeUuid || r.origin === 'inbound') return;
+    if (!activeNodeUuid || r.origin === 'inbound' || r.origin === 'outbound') return;
     setErrorState(null);
     try {
       await upsertRuleMutation.mutateAsync({
@@ -793,11 +794,14 @@ export function FirewallPage() {
               <div className="grid grid-cols-2 sm:flex items-center gap-2">
                 <AppSelect
                   value={originFilter}
-                  onValueChange={(next) => setOriginFilter(next as 'all' | 'inbound' | 'manual')}
-                  className="w-full sm:w-32"
+                  onValueChange={(next) =>
+                    setOriginFilter(next as 'all' | 'inbound' | 'outbound' | 'manual')
+                  }
+                  className="w-full sm:w-36"
                   options={[
                     { value: 'all', label: '全部来源' },
                     { value: 'inbound', label: '仅入站联动' },
+                    { value: 'outbound', label: '仅出站联动' },
                     { value: 'manual', label: '仅手动规则' },
                   ]}
                 />
@@ -919,20 +923,37 @@ export function FirewallPage() {
                           <TableCell className="px-4">
                             <Switch
                               checked={r.enabled}
-                              disabled={r.origin === 'inbound'}
+                              disabled={r.origin === 'inbound' || r.origin === 'outbound'}
                               onChange={(next) => void handleToggleRuleEnabled(r, next)}
                               ariaLabel={`切换规则 #${r.priority}`}
                             />
                           </TableCell>
                           <TableCell className="px-4">
                             <Pill
-                              variant={r.origin === 'inbound' ? 'primary' : 'muted'}
+                              variant={
+                                r.origin === 'outbound'
+                                  ? 'success'
+                                  : r.origin === 'inbound'
+                                    ? 'primary'
+                                    : 'muted'
+                              }
                               className="gap-1"
                             >
-                              {r.origin === 'inbound' ? (
+                              {r.origin === 'outbound' ? (
                                 <>
                                   <Link2 className="h-3 w-3" />
-                                  <span>入站联动</span>
+                                  <span>
+                                    出站联动{r.outbound_tag ? ` · ${r.outbound_tag}` : ''}
+                                  </span>
+                                </>
+                              ) : r.origin === 'inbound' ? (
+                                <>
+                                  <Link2 className="h-3 w-3" />
+                                  <span>
+                                    {r.source_inbound_name
+                                      ? `外部入站 · ${r.source_inbound_name}`
+                                      : '入站联动'}
+                                  </span>
                                 </>
                               ) : (
                                 r.origin
@@ -964,11 +985,32 @@ export function FirewallPage() {
                             )}
                           </TableCell>
                           <TableCell className="px-4 text-right whitespace-nowrap">
-                            {r.origin === 'inbound' ? (
+                            {r.origin === 'outbound' ? (
                               <Button
                                 variant="outline"
                                 size="xs"
-                                onClick={() => navigate('/inbounds')}
+                                onClick={() =>
+                                  navigate(
+                                    r.outbound_id
+                                      ? `/outbounds?edit=${encodeURIComponent(r.outbound_id)}`
+                                      : '/outbounds',
+                                  )
+                                }
+                              >
+                                <span>去出站编辑</span>
+                                <ArrowRight className="h-3 w-3" />
+                              </Button>
+                            ) : r.origin === 'inbound' ? (
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                onClick={() =>
+                                  navigate(
+                                    r.inbound_id
+                                      ? `/inbounds?edit=${encodeURIComponent(r.inbound_id)}`
+                                      : '/inbounds',
+                                  )
+                                }
                               >
                                 <span>去入站编辑</span>
                                 <ArrowRight className="h-3 w-3" />
@@ -1037,7 +1079,7 @@ export function FirewallPage() {
                         </div>
                         <Switch
                           checked={r.enabled}
-                          disabled={r.origin === 'inbound'}
+                          disabled={r.origin === 'inbound' || r.origin === 'outbound'}
                           onChange={(next) => void handleToggleRuleEnabled(r, next)}
                           ariaLabel={`切换规则 #${r.priority}`}
                         />
@@ -1045,13 +1087,28 @@ export function FirewallPage() {
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         <Pill
-                          variant={r.origin === 'inbound' ? 'primary' : 'muted'}
+                          variant={
+                            r.origin === 'outbound'
+                              ? 'success'
+                              : r.origin === 'inbound'
+                                ? 'primary'
+                                : 'muted'
+                          }
                           className="gap-1"
                         >
-                          {r.origin === 'inbound' ? (
+                          {r.origin === 'outbound' ? (
                             <>
                               <Link2 className="h-3 w-3" />
-                              <span>入站联动</span>
+                              <span>出站联动{r.outbound_tag ? ` · ${r.outbound_tag}` : ''}</span>
+                            </>
+                          ) : r.origin === 'inbound' ? (
+                            <>
+                              <Link2 className="h-3 w-3" />
+                              <span>
+                                {r.source_inbound_name
+                                  ? `外部入站 · ${r.source_inbound_name}`
+                                  : '入站联动'}
+                              </span>
                             </>
                           ) : (
                             r.origin
@@ -1074,12 +1131,34 @@ export function FirewallPage() {
                       </div>
 
                       <div className="pt-2 border-t border-border/70">
-                        {r.origin === 'inbound' ? (
+                        {r.origin === 'outbound' ? (
                           <Button
                             variant="outline"
                             size="sm"
                             className="h-8 w-full justify-center"
-                            onClick={() => navigate('/inbounds')}
+                            onClick={() =>
+                              navigate(
+                                r.outbound_id
+                                  ? `/outbounds?edit=${encodeURIComponent(r.outbound_id)}`
+                                  : '/outbounds',
+                              )
+                            }
+                          >
+                            <span>去出站编辑</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : r.origin === 'inbound' ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 w-full justify-center"
+                            onClick={() =>
+                              navigate(
+                                r.inbound_id
+                                  ? `/inbounds?edit=${encodeURIComponent(r.inbound_id)}`
+                                  : '/inbounds',
+                              )
+                            }
                           >
                             <span>去入站编辑</span>
                             <ArrowRight className="h-3.5 w-3.5" />
@@ -1885,8 +1964,17 @@ export function FirewallPage() {
                                         <Button
                                           variant="outline"
                                           size="xs"
-                                          onClick={() => navigate('/inbounds')}
-                                          title="由入站单 IP 并发限制自动生成，不可在此编辑或删除"
+                                          onClick={() => {
+                                            const targetInboundId =
+                                              pol.inbound_id ||
+                                              (pol.id.startsWith('inb-') ? pol.id.slice(4) : '');
+                                            navigate(
+                                              targetInboundId
+                                                ? `/inbounds?edit=${encodeURIComponent(targetInboundId)}`
+                                                : '/inbounds',
+                                            );
+                                          }}
+                                          title="由入站单 IP 并发限制自动生成，点击跳转该入站编辑页面"
                                         >
                                           <span>去入站编辑</span>
                                           <ArrowRight className="h-3 w-3" />

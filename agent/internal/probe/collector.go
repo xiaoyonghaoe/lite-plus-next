@@ -161,7 +161,9 @@ func (c *Collector) Collect(ctx context.Context) wsproto.SystemMetricsPayload {
 	}
 	snap.IntervalMode = cfg.IntervalMode
 	snap.Arch = runtime.GOARCH
-	snap.OS = runtime.GOOS
+	if strings.TrimSpace(snap.OS) == "" {
+		snap.OS = runtime.GOOS
+	}
 	snap.CPUCores = runtime.NumCPU()
 	if snap.CPUPhysical <= 0 {
 		snap.CPUPhysical = snap.CPUCores
@@ -185,6 +187,46 @@ func (c *Collector) Collect(ctx context.Context) wsproto.SystemMetricsPayload {
 	snap.PublicIPv6 = c.lastIPv6
 	c.mu.RUnlock()
 	return snap
+}
+
+// ParseLinuxOSRelease extracts a human-readable distro name (e.g. "Debian GNU/Linux 13 (trixie)")
+// from /etc/os-release content so dashboards & CFSM probe themes can match OS icons accurately.
+func ParseLinuxOSRelease(raw string) string {
+	var prettyName, name, versionID, id string
+	sc := bufio.NewScanner(strings.NewReader(raw))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		v = strings.Trim(v, `"'`)
+		switch k {
+		case "PRETTY_NAME":
+			prettyName = v
+		case "NAME":
+			name = v
+		case "VERSION_ID":
+			versionID = v
+		case "ID":
+			id = v
+		}
+	}
+	if prettyName != "" {
+		return prettyName
+	}
+	if name != "" {
+		if versionID != "" {
+			return name + " " + versionID
+		}
+		return name
+	}
+	return id
 }
 
 // RefreshPublicIPs probes dual-stack public IPv4/IPv6 addresses and fires OnPublicIPChanged on change.

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ApiClientError } from './api/client';
 import { App } from './App';
 import { initTheme } from './lib/theme';
 import './styles/tokens.css';
@@ -14,6 +15,12 @@ const queryClient = new QueryClient({
     queries: {
       staleTime: 10_000,
       refetchOnWindowFocus: false,
+      retry: (failureCount, error) => {
+        if (error instanceof ApiClientError && (error.status === 401 || error.status === 403)) {
+          return false;
+        }
+        return failureCount < 2;
+      },
     },
   },
 });

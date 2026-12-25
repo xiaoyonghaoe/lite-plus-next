@@ -149,10 +149,33 @@ export interface InboundSettings {
   heartbeat?: string;
   allow_transparent?: boolean;
   accounts_user?: string;
+  mtproto_domain?: string;
+  mtproto_ad_tag?: string;
+  mtproto_outbound_tag?: string;
+  vless_encryption?: string;
+  xhttp_extra?: string;
+  insecure?: boolean;
+  egress_ips?: string[];
+  external_remark?: string;
+}
+
+export interface InboundLinkedRelayNode {
+  uuid: string;
+  name: string;
+  ipv4?: string;
+  ipv6?: string;
+}
+
+export interface InboundLinkedOutbound {
+  outbound_id: string;
+  tag: string;
+  enabled: boolean;
+  nodes: InboundLinkedRelayNode[];
 }
 
 export interface InboundItem {
   id: string;
+  source_type?: 'managed' | 'external';
   node_uuid: string;
   node_name?: string;
   name: string;
@@ -171,13 +194,18 @@ export interface InboundItem {
   public_host: string;
   public_port: number;
   firewall_allow: boolean;
+  firewall_public?: boolean;
   firewall_allow_nodes: string[];
+  firewall_allow_external_inbounds?: string[];
+  firewall_linked_outbounds?: InboundLinkedOutbound[];
   max_conns_per_ip: number;
   settings: InboundSettings;
   accounts?: InboundStaticAccount[];
   accounts_count?: number;
   has_ss_server_key?: boolean;
+  has_external_secret?: boolean;
   reality_public_key?: string;
+  mtproto_secret?: string;
   sync_status?: 'synced' | 'syncing' | 'failed' | 'offline' | 'pending';
   sync_detail?: string;
   synced_at?: string;
@@ -189,6 +217,10 @@ export interface InboundItem {
 export type InboundUpsertPayload = Partial<InboundItem> & {
   id?: string;
   ss_server_key?: string;
+  mtproto_secret?: string;
+  external_uuid?: string;
+  external_password?: string;
+  external_username?: string;
 };
 
 export interface RealityScanTargetResult extends RealityProbeResult {
@@ -233,6 +265,9 @@ export interface OutboundItem {
   address: string;
   port: number;
   source_inbound_id: string | null;
+  via_outbound_id?: string | null;
+  via_outbound_tag?: string;
+  firewall_auto_allow?: boolean;
   node_uuids: string[];
   settings: Record<string, string | number | boolean>;
   secrets?: Record<string, string | number | boolean>;
@@ -711,8 +746,13 @@ export interface FirewallNodePolicy {
 export interface FirewallRuleItem {
   id: string;
   node_uuid: string;
-  origin: 'web' | 'imported' | 'inbound' | 'file' | 'host';
+  origin: 'web' | 'imported' | 'inbound' | 'outbound' | 'file' | 'host';
   inbound_id: string | null;
+  inbound_name?: string;
+  outbound_id?: string | null;
+  outbound_tag?: string;
+  source_inbound_id?: string | null;
+  source_inbound_name?: string;
   action: 'allow' | 'deny';
   protocol: 'tcp' | 'udp';
   port: string;

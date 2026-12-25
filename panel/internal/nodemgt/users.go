@@ -671,11 +671,24 @@ func (s *Service) replaceUserGrantsTx(ctx context.Context, tx *sql.Tx, userID st
 	}
 	var nodes []string
 	for _, g := range grants {
-		var nodeUUID, protocol, settingsJSON string
-		err := tx.QueryRowContext(ctx, `SELECT node_uuid, protocol, settings_json FROM inbounds WHERE id = ?`, g.InboundID).
-			Scan(&nodeUUID, &protocol, &settingsJSON)
+		var sourceType, protocol, settingsJSON string
+		var nodeUUID sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT source_type, node_uuid, protocol, settings_json FROM inbounds WHERE id = ?`, g.InboundID).
+			Scan(&sourceType, &nodeUUID, &protocol, &settingsJSON)
 		if err != nil {
 			return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("granted inbound %q not found", g.InboundID)).WithField("grants")
+		}
+		if sourceType == InboundSourceExternal {
+			if g.VirtualInboundID != nil {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "external inbounds do not support virtual inbounds").WithField("grants")
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO user_grants(user_id, inbound_id, virtual_inbound_id, created_at)
+				VALUES(?, ?, NULL, ?)
+			`, userID, g.InboundID, nowStr); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		if g.VirtualInboundID != nil {
 			var cnt int
@@ -685,7 +698,9 @@ func (s *Service) replaceUserGrantsTx(ctx context.Context, tx *sql.Tx, userID st
 				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "granted virtual_inbound_id does not belong to inbound").WithField("grants")
 			}
 		}
-		nodes = append(nodes, nodeUUID)
+		if nodeUUID.Valid && nodeUUID.String != "" {
+			nodes = append(nodes, nodeUUID.String)
+		}
 
 		var vidSQL sql.NullInt64
 		if g.VirtualInboundID != nil {
@@ -712,7 +727,7 @@ func (s *Service) replaceUserGrantsTx(ctx context.Context, tx *sql.Tx, userID st
 		if credCount == 0 {
 			var st InboundSettings
 			_ = json.Unmarshal([]byte(settingsJSON), &st)
-			uidVal, secretVal, err := generateRandomCredentialForProtocol(protocol, st.SSMethod)
+			uidVal, secretVal, err := generateRandomCredentialForProtocol(protocol, credParamForInbound(protocol, st))
 			if err != nil {
 				return nil, err
 			}
@@ -731,9 +746,16 @@ func (s *Service) replaceUserGrantsTx(ctx context.Context, tx *sql.Tx, userID st
 	return dedupStrings(nodes), nil
 }
 
+func credParamForInbound(protocol string, st InboundSettings) string {
+	if protocol == "mtproto" {
+		return st.MTProtoDomain
+	}
+	return st.SSMethod
+}
+
 // generateRandomCredentialForProtocol uses ONLY pure CSPRNG generators from shared/crypto.
 // ZERO legacy HMAC / UUIDv5 / SS-2022 formula derivation!
-func generateRandomCredentialForProtocol(protocol, ssMethod string) (uuidVal string, secret string, err error) {
+func generateRandomCredentialForProtocol(protocol, param string) (uuidVal string, secret string, err error) {
 	switch protocol {
 	case "vless", "vmess":
 		u, err := crypto.NewUUIDv4()
@@ -746,12 +768,15 @@ func generateRandomCredentialForProtocol(protocol, ssMethod string) (uuidVal str
 		p, err := crypto.RandomBase62(22)
 		return u, p, err
 	case "shadowsocks":
-		if strings.HasPrefix(ssMethod, "2022-blake3-") {
-			k, err := crypto.RandomSS2022Key(ssMethod)
+		if strings.HasPrefix(param, "2022-blake3-") {
+			k, err := crypto.RandomSS2022Key(param)
 			return "", k, err
 		}
 		p, err := crypto.RandomBase62(22)
 		return "", p, err
+	case "mtproto":
+		sec, err := GenerateMTProtoFakeTLSSecret(param)
+		return "", sec, err
 	default: // trojan, hysteria2, anytls, http, socks
 		p, err := crypto.RandomBase62(22)
 		return "", p, err
@@ -852,10 +877,10 @@ func (s *Service) RotateUserCredentials(ctx context.Context, userID, inboundID s
 		return 0, err
 	}
 	q := `
-		SELECT c.id, c.inbound_id, c.virtual_inbound_id, i.node_uuid, i.protocol, i.settings_json
+		SELECT c.id, c.inbound_id, c.virtual_inbound_id, COALESCE(i.node_uuid, ''), i.protocol, i.settings_json
 		FROM user_inbound_credentials c
 		JOIN inbounds i ON i.id = c.inbound_id
-		WHERE c.user_id = ?`
+		WHERE c.user_id = ? AND i.source_type = 'managed'`
 	args := []any{userID}
 	if strings.TrimSpace(inboundID) != "" {
 		q += " AND c.inbound_id = ?"
@@ -900,7 +925,7 @@ func (s *Service) RotateUserCredentials(ctx context.Context, userID, inboundID s
 	for _, cr := range targets {
 		var st InboundSettings
 		_ = json.Unmarshal([]byte(cr.settingsJSON), &st)
-		uidVal, secretVal, err := generateRandomCredentialForProtocol(cr.protocol, st.SSMethod)
+		uidVal, secretVal, err := generateRandomCredentialForProtocol(cr.protocol, credParamForInbound(cr.protocol, st))
 		if err != nil {
 			return 0, err
 		}
@@ -932,7 +957,8 @@ func (s *Service) RotateUserCredentials(ctx context.Context, userID, inboundID s
 
 // RevokeUserCredential soft-disables a credential row (enabled = 0) and pushes node snapshot.
 func (s *Service) RevokeUserCredential(ctx context.Context, userID string, credID int64) error {
-	var inboundID, nodeUUID string
+	var inboundID string
+	var nodeUUID sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 		SELECT c.inbound_id, i.node_uuid FROM user_inbound_credentials c
 		JOIN inbounds i ON i.id = c.inbound_id
@@ -948,7 +974,12 @@ func (s *Service) RevokeUserCredential(ctx context.Context, userID string, credI
 		return err
 	}
 	linkedOutboundNodes := s.syncLinkedOutboundsForInbound(ctx, inboundID)
-	for _, nid := range dedupStrings(append([]string{nodeUUID}, linkedOutboundNodes...)) {
+	var pushNodes []string
+	if nodeUUID.Valid && nodeUUID.String != "" {
+		pushNodes = append(pushNodes, nodeUUID.String)
+	}
+	pushNodes = dedupStrings(append(pushNodes, linkedOutboundNodes...))
+	for _, nid := range pushNodes {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	s.notifySubDirty(ctx, []string{userID}, false)
@@ -1295,7 +1326,7 @@ func (s *Service) findUserGrantedNodes(ctx context.Context, userID string) []str
 		SELECT DISTINCT i.node_uuid
 		FROM user_grants g
 		JOIN inbounds i ON i.id = g.inbound_id
-		WHERE g.user_id = ?
+		WHERE g.user_id = ? AND i.node_uuid IS NOT NULL AND i.node_uuid != ''
 	`, userID)
 	if err != nil {
 		return nil

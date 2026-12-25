@@ -322,7 +322,7 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 		t.Fatalf("expected virtual inbound node name in mihomo output, got:\n%s", string(bodyBytes))
 	}
 
-	// 2. Browser landing page is strictly READ-ONLY (ZERO token rotation buttons!) and includes concrete nodes, 6 client schemes, execCommand fallback & QR modal.
+	// 2. Browser landing page is strictly READ-ONLY (ZERO token rotation buttons!) and includes concrete nodes, interactive client filter cards (without per-client import/direct-link buttons), execCommand fallback & QR modal.
 	reqHTML, _ := http.NewRequest(http.MethodGet, ts.URL+"/s/"+rawToken, nil)
 	reqHTML.Header.Set("User-Agent", "Mozilla/5.0")
 	reqHTML.Header.Set("Accept", "text/html")
@@ -341,18 +341,15 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 		"VLESS",
 		"REALITY",
 		"可用节点列表",
-		"clash://install-config?url=",
-		"sing-box://import-remote-profile?url=",
-		"shadowrocket://add/sub://",
-		"surge:///install-config?url=",
-		"loon://import?sub=",
-		"stash://install-config?url=",
-		"?target=mihomo",
-		"?target=sing-box",
-		"?target=v2ray",
-		"?target=surge",
-		"?target=loon",
-		"?target=stash",
+		`data-client-filter="mihomo"`,
+		`data-client-filter="sing-box"`,
+		`data-client-filter="v2ray"`,
+		`data-client-filter="surge"`,
+		`data-client-filter="loon"`,
+		`data-client-filter="stash"`,
+		`data-client-filter="telegram"`,
+		"applyNodeFilters",
+		"client-filter-reset",
 		"execCommand('copy')",
 		"已复制 ✓",
 		"qr-modal",
@@ -363,7 +360,7 @@ func TestPanelDirectServeHeadersLandingAndCFKVDebounceSync(t *testing.T) {
 			t.Fatalf("landing HTML missing required element %q", mustHave)
 		}
 	}
-	for _, forbidden := range []string{"rotate", "换链接", "/api/v1/", "<script src="} {
+	for _, forbidden := range []string{"rotate", "换链接", "/api/v1/", "<script src=", "一键导入 App", "复制直链", "clash://install-config?url="} {
 		if strings.Contains(strings.ToLower(htmlStr), strings.ToLower(forbidden)) {
 			t.Fatalf("RED LINE VIOLATION: read-only landing page must NEVER contain %q", forbidden)
 		}
@@ -533,14 +530,32 @@ func TestRenderLandingHTMLRichMultiProtocolNodesAndNoLeak(t *testing.T) {
 			Name: "外部中转节点", Protocol: "trojan", Server: "relay.example.com", Port: 443,
 			Password: "pw-tr", Transport: "ws", Security: "tls", SNI: "relay.example.com",
 		},
+		{
+			Name: "tg", Protocol: "mtproto", Server: "203.0.113.10", Port: 8444,
+			Password: "ee0123456789abcdef0123456789abcdef7777772e636c6f7564666c6172652e636f6d",
+			Transport: "tcp", Security: "faketls",
+		},
 	}
 
 	preview := sub.BuildNodesPreview(nodes)
-	if len(preview) != 4 {
-		t.Fatalf("expected 4 preview nodes, got %d", len(preview))
+	if len(preview) != 5 {
+		t.Fatalf("expected 5 preview nodes (incl. mtproto), got %d", len(preview))
 	}
 	if preview[2].Transport != "quic" || preview[2].Security != "tls" {
 		t.Fatalf("expected hysteria2 default quic/tls, got %+v", preview[2])
+	}
+	if preview[4].Protocol != "mtproto" || !strings.HasPrefix(preview[4].URI, "tg://proxy?") {
+		t.Fatalf("expected mtproto preview with tg://proxy URI, got %+v", preview[4])
+	}
+	// Verify Surge compatibility: VLESS+REALITY & MTProto excluded, AnyTLS+TLS / Hysteria2 / Trojan+WS+TLS included.
+	if strings.Contains(strings.Join(preview[0].Targets, ","), sub.TargetSurge) {
+		t.Fatalf("expected VLESS+REALITY NOT to list surge target, got %+v", preview[0].Targets)
+	}
+	if !strings.Contains(strings.Join(preview[3].Targets, ","), sub.TargetSurge) {
+		t.Fatalf("expected Trojan+WS+TLS to list surge target, got %+v", preview[3].Targets)
+	}
+	if strings.Join(preview[4].Targets, ",") != sub.TargetTelegram {
+		t.Fatalf("expected MTProto targets=[telegram], got %+v", preview[4].Targets)
 	}
 
 	htmlDoc := sub.RenderLandingHTML(sub.LandingPageData{
@@ -557,17 +572,19 @@ func TestRenderLandingHTMLRichMultiProtocolNodesAndNoLeak(t *testing.T) {
 	})
 
 	for _, want := range []string{
-		"node1", "node1 - 测试", "node1 - 测试2", "外部中转节点",
-		"VLESS", "AnyTLS", "Hysteria2", "Trojan",
-		"REALITY", "TLS", "QUIC", "WS",
-		"203.0.113.10:443", "node1.example.com:8443", "node1.example.com:9443",
-		"vless://", "anytls://", "hysteria2://", "trojan://",
-		"clash://install-config?url=",
-		"sing-box://import-remote-profile?url=",
-		"shadowrocket://add/sub://",
-		"surge:///install-config?url=",
-		"loon://import?sub=",
-		"stash://install-config?url=",
+		"node1", "node1 - 测试", "node1 - 测试2", "外部中转节点", "tg",
+		"VLESS", "AnyTLS", "Hysteria2", "Trojan", "MTProto",
+		"REALITY", "TLS", "Fake-TLS", "QUIC", "WS",
+		"203.0.113.10:443", "node1.example.com:8443", "node1.example.com:9443", "203.0.113.10:8444",
+		"vless://", "anytls://", "hysteria2://", "trojan://", "tg://proxy?",
+		`data-client-filter="mihomo"`,
+		`data-client-filter="sing-box"`,
+		`data-client-filter="v2ray"`,
+		`data-client-filter="surge"`,
+		`data-client-filter="loon"`,
+		`data-client-filter="stash"`,
+		`data-client-filter="telegram"`,
+		"打开 Telegram",
 		"execCommand('copy')",
 		"已复制 ✓",
 		"qr-modal",
@@ -577,10 +594,109 @@ func TestRenderLandingHTMLRichMultiProtocolNodesAndNoLeak(t *testing.T) {
 		}
 	}
 
-	for _, forbid := range []string{"rotate", "换链接", "/api/v1/", "<script src="} {
+	for _, forbid := range []string{"rotate", "换链接", "/api/v1/", "<script src=", "一键导入 App", "复制直链"} {
 		if strings.Contains(strings.ToLower(htmlDoc), strings.ToLower(forbid)) {
 			t.Fatalf("forbidden string %q found in read-only landing HTML", forbid)
 		}
+	}
+}
+
+func TestMTProtoGrantVisibleInLandingAndExcludedFromProxyTargets(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	kr, _ := crypto.NewKeyRing(bytes.Repeat([]byte{0x44}, crypto.MasterKeyLen))
+	cfSvc := cf.NewService(store.DB, kr, nil)
+	nodeSvc := nodemgt.NewService(store.DB, kr, nil, cfSvc)
+	subSvc := sub.NewService(store.DB, kr, cfSvc)
+	now := db.FormatUTC(time.Now().UTC())
+
+	_, _ = store.DB.Exec(`INSERT INTO servers(uuid, name, token_hash, ipv4, created_at, updated_at) VALUES('srv-1','node1','h1','203.0.113.10',?,?)`, now, now)
+
+	inbVLESS, _, err := nodeSvc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "srv-1", Name: "vless-reality", Protocol: "vless", Core: "xray", Port: 443, Security: "reality",
+		Settings: nodemgt.InboundSettings{RealityDest: "127.0.0.1:8443", SNI: "www.apple.com"},
+	})
+	if err != nil {
+		t.Fatalf("create vless inbound: %v", err)
+	}
+	inbSS, _, err := nodeSvc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "srv-1", Name: "ss-surge-ok", Protocol: "shadowsocks", Core: "sing-box", Port: 8443, Security: "none",
+	})
+	if err != nil {
+		t.Fatalf("create shadowsocks inbound: %v", err)
+	}
+	inbTG, _, err := nodeSvc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "srv-1", Name: "tg", Protocol: "mtproto", Port: 8444, Security: "none",
+		Settings: nodemgt.InboundSettings{MTProtoDomain: "www.cloudflare.com"},
+	})
+	if err != nil {
+		t.Fatalf("create mtproto inbound: %v", err)
+	}
+
+	user, _, err := nodeSvc.CreateUser(ctx, nodemgt.ProxyUserInput{
+		Username: "bob",
+		Grants: &[]nodemgt.GrantRef{
+			{InboundID: inbVLESS.ID},
+			{InboundID: inbSS.ID},
+			{InboundID: inbTG.ID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	uCtx, err := subSvc.LoadUserSubContext(ctx, user.ID, "", "")
+	if err != nil {
+		t.Fatalf("LoadUserSubContext: %v", err)
+	}
+	if len(uCtx.Nodes) != 3 {
+		t.Fatalf("expected 3 nodes (vless, shadowsocks, mtproto), got %d: %+v", len(uCtx.Nodes), uCtx.Nodes)
+	}
+
+	// Verify MTProto carries a valid ee-prefixed secret and formats tg://proxy?...
+	var foundTG bool
+	for _, n := range uCtx.Nodes {
+		if n.Protocol == "mtproto" {
+			foundTG = true
+			if !strings.HasPrefix(n.Password, "ee") || len(n.Password) < 34 {
+				t.Fatalf("expected valid ee Fake-TLS mtproto secret, got %q", n.Password)
+			}
+			uri := sub.FormatNodeShareURI(n)
+			if !strings.Contains(uri, "tg://proxy?") || !strings.Contains(uri, n.Password) {
+				t.Fatalf("unexpected tg URI: %s", uri)
+			}
+		}
+	}
+	if !foundTG {
+		t.Fatalf("expected mtproto node in LoadUserSubContext")
+	}
+
+	// Proxy clients must only receive supported nodes and never receive MTProto.
+	surgeOut := sub.CompileTarget(sub.TargetSurge, uCtx.Nodes, uCtx.Username)
+	if surgeOut.NodeCount != 1 || !strings.Contains(surgeOut.Body, "ss-surge-ok") || strings.Contains(surgeOut.Body, "vless-reality") || strings.Contains(surgeOut.Body, "tg =") {
+		t.Fatalf("unexpected Surge compiled output (count=%d):\n%s", surgeOut.NodeCount, surgeOut.Body)
+	}
+	mihomoOut := sub.CompileTarget(sub.TargetMihomo, uCtx.Nodes, uCtx.Username)
+	if mihomoOut.NodeCount != 2 || strings.Contains(mihomoOut.Body, "mtproto") {
+		t.Fatalf("unexpected Mihomo compiled output (count=%d):\n%s", mihomoOut.NodeCount, mihomoOut.Body)
+	}
+	v2rayOut := sub.CompileTarget(sub.TargetV2Ray, uCtx.Nodes, uCtx.Username)
+	if v2rayOut.NodeCount != 2 {
+		t.Fatalf("expected 2 nodes for V2Ray (excluding mtproto), got %d", v2rayOut.NodeCount)
+	}
+
+	// Landing page & KV payload must include tg with tg://proxy? and accurate client filter counts.
+	kvPayload := subSvc.BuildKVPayload(uCtx)
+	if !strings.Contains(kvPayload.LandingHTML, "tg://proxy?") || !strings.Contains(kvPayload.LandingHTML, "打开 Telegram") {
+		t.Fatalf("expected landing HTML to show tg://proxy? and 打开 Telegram")
+	}
+	if !strings.Contains(kvPayload.LandingHTML, `data-client-filter="surge"`) || !strings.Contains(kvPayload.LandingHTML, "支持 1 节点") {
+		t.Fatalf("expected landing HTML to show Surge supporting 1 node")
 	}
 }
 

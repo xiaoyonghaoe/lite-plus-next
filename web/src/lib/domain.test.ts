@@ -268,21 +268,60 @@ describe('Inbound 9-protocol dynamic pruning, fallback rules, and port conflicts
   });
 });
 
-describe('Cross-core route conflict validation and built-in geo catalog', () => {
-  it('blocks Xray source inbounds routing to sing-box-only outbound protocols', () => {
-    const conflict = checkCrossCoreRouteConflict(
+describe('Cross-core route bridging and built-in geo catalog', () => {
+  it('flags transparent bridge for Xray->AnyTLS and sing-box->XHTTP without blocking Xray->Hysteria2', () => {
+    const bridgeAnytls = checkCrossCoreRouteConflict(
       [{ inbound_id: 'i1', inbound_name: 'US-VLESS', core: 'xray' }],
       { tag: 'jp-anytls', protocol: 'anytls' },
     );
-    expect(conflict.hasConflict).toBe(true);
-    expect(conflict.conflictingInbounds).toEqual(['US-VLESS']);
+    expect(bridgeAnytls.hasConflict).toBe(false);
+    expect(bridgeAnytls.needsBridge).toBe(true);
+    expect(bridgeAnytls.conflictingInbounds).toEqual(['US-VLESS']);
+
+    const nativeHy2 = checkCrossCoreRouteConflict(
+      [{ inbound_id: 'i1', inbound_name: 'US-XHTTP', core: 'xray' }],
+      { tag: 'tw-hy2', protocol: 'hysteria2' },
+    );
+    expect(nativeHy2.hasConflict).toBe(false);
+    expect(nativeHy2.needsBridge).toBe(false);
+
+    const bridgeXhttp = checkCrossCoreRouteConflict(
+      [{ inbound_id: 'i2', inbound_name: 'US-SB', core: 'sing-box' }],
+      { tag: 'hk-xhttp', protocol: 'vless', transport: 'xhttp' },
+    );
+    expect(bridgeXhttp.hasConflict).toBe(false);
+    expect(bridgeXhttp.needsBridge).toBe(true);
 
     const ok = checkCrossCoreRouteConflict(
       [{ inbound_id: 'i2', inbound_name: 'US-SB', core: 'sing-box' }],
       { tag: 'jp-anytls', protocol: 'anytls' },
     );
     expect(ok.hasConflict).toBe(false);
+    expect(ok.needsBridge).toBe(false);
     expect(BUILTIN_GEO_RULES.length).toBe(27); // 23 geosite + 4 geoip
+  });
+
+  it('allows REALITY with XHTTP on Xray (with empty flow) and supports MTProto core', () => {
+    const xhttpReality = evaluateInboundCapabilities({
+      protocol: 'vless',
+      core: 'xray',
+      transport: 'xhttp',
+      security: 'reality',
+    });
+    expect(xhttpReality.supportedSecurities).toContain('reality');
+    expect(xhttpReality.showFlowField).toBe(false);
+    expect(xhttpReality.defaultFlow).toBe('');
+    expect(xhttpReality.forceSniffRouteOnly).toBe(true);
+
+    const mtp = evaluateInboundCapabilities({
+      protocol: 'mtproto',
+      core: 'mtproto',
+      transport: 'tcp',
+      security: 'none',
+    });
+    expect(mtp.supportedCores).toEqual(['mtproto']);
+    expect(mtp.showSecurityTab).toBe(false);
+    expect(mtp.showTransportTab).toBe(false);
   });
 });
 

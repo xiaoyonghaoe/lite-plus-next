@@ -671,7 +671,20 @@ export function useDeleteInboundMutation() {
       apiRequest<{ ok: boolean }>(`/api/v1/inbounds/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['inbounds'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['inbounds'] });
+      void qc.invalidateQueries({ queryKey: ['firewall'] });
+    },
+  });
+}
+
+export function useParseInboundUriMutation() {
+  return useMutation({
+    mutationFn: (uri: string) =>
+      apiRequest<InboundUpsertPayload>('/api/v1/inbounds/parse-uri', {
+        method: 'POST',
+        body: { uri },
+      }),
   });
 }
 
@@ -889,7 +902,11 @@ export function useUpsertOutboundMutation() {
             method: 'POST',
             body: payload,
           }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['outbounds'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['outbounds'] });
+      void qc.invalidateQueries({ queryKey: ['inbounds'] });
+      void qc.invalidateQueries({ queryKey: ['firewall'] });
+    },
   });
 }
 
@@ -900,7 +917,11 @@ export function useDeleteOutboundMutation() {
       apiRequest<{ ok: boolean }>(`/api/v1/outbounds/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['outbounds'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['outbounds'] });
+      void qc.invalidateQueries({ queryKey: ['inbounds'] });
+      void qc.invalidateQueries({ queryKey: ['firewall'] });
+    },
   });
 }
 

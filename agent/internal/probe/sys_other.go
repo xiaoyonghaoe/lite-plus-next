@@ -14,7 +14,15 @@ var processStart = time.Now()
 func collectPlatformMetrics(_ *Collector, _ Config) wsproto.SystemMetricsPayload {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
+	osName := runtime.GOOS
+	switch osName {
+	case "darwin":
+		osName = "macOS"
+	case "windows":
+		osName = "Windows"
+	}
 	return wsproto.SystemMetricsPayload{
+		OS:          osName,
 		CPUModel:    runtime.GOOS + "-" + runtime.GOARCH,
 		CPUPhysical: runtime.NumCPU(),
 		MemUsed:     memStats.Alloc,

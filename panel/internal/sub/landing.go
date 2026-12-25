@@ -1,11 +1,9 @@
 package sub
 
 import (
-	"encoding/base64"
 	"fmt"
 	"html"
 	"math"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -13,13 +11,14 @@ import (
 // KVSubNodePreview is the concrete per-node preview exported in KVSubPayload and rendered
 // on both Panel-direct and CF Pages read-only subscription landing pages.
 type KVSubNodePreview struct {
-	Name      string `json:"name"`
-	Protocol  string `json:"protocol"`
-	Security  string `json:"security"`
-	Transport string `json:"transport"`
-	Address   string `json:"address"`
-	Port      int    `json:"port"`
-	URI       string `json:"uri"`
+	Name      string   `json:"name"`
+	Protocol  string   `json:"protocol"`
+	Security  string   `json:"security"`
+	Transport string   `json:"transport"`
+	Address   string   `json:"address"`
+	Port      int      `json:"port"`
+	URI       string   `json:"uri"`
+	Targets   []string `json:"targets,omitempty"`
 }
 
 // LandingPageData holds strictly read-only summary and concrete node data for the browser HTML landing page.
@@ -38,7 +37,7 @@ type LandingPageData struct {
 }
 
 // BuildNodesPreview projects normalized SubNodes into concrete KVSubNodePreview items
-// (preserving physical inbounds, Chinese virtual inbounds, and extra links with share URIs).
+// (preserving physical inbounds, Chinese virtual inbounds, MTProto links, and extra links with share URIs).
 func BuildNodesPreview(nodes []SubNode) []KVSubNodePreview {
 	out := make([]KVSubNodePreview, 0, len(nodes))
 	for _, n := range nodes {
@@ -60,6 +59,13 @@ func BuildNodesPreview(nodes []SubNode) []KVSubNodePreview {
 			if sec == "" {
 				sec = "tls"
 			}
+		case "mtproto":
+			if tr == "" {
+				tr = "tcp"
+			}
+			if sec == "" {
+				sec = "faketls"
+			}
 		default:
 			if tr == "" {
 				tr = "tcp"
@@ -76,56 +82,53 @@ func BuildNodesPreview(nodes []SubNode) []KVSubNodePreview {
 			Address:   n.Server,
 			Port:      n.Port,
 			URI:       FormatNodeShareURI(n),
+			Targets:   SupportedLandingTargetsForNode(n),
 		})
 	}
 	return out
 }
 
 type landingClientDef struct {
-	Label        string
-	Desc         string
-	Target       string
-	SchemePrefix string
-	Base64URL    bool
+	Label  string
+	Desc   string
+	Target string
 }
 
-var sixLandingClients = []landingClientDef{
+var landingClients = []landingClientDef{
 	{
-		Label:        "Mihomo / Clash Verge",
-		Desc:         "Clash Verge Rev · FlClash · Mihomo Party",
-		Target:       TargetMihomo,
-		SchemePrefix: "clash://install-config?url=",
+		Label:  "Mihomo / Clash Verge",
+		Desc:   "Clash Verge Rev · FlClash · Mihomo Party",
+		Target: TargetMihomo,
 	},
 	{
-		Label:        "sing-box / Hiddify",
-		Desc:         "SFA · SFI · SFM · Karing · Hiddify",
-		Target:       TargetSingBox,
-		SchemePrefix: "sing-box://import-remote-profile?url=",
+		Label:  "sing-box / Hiddify",
+		Desc:   "SFA · SFI · SFM · Karing · Hiddify",
+		Target: TargetSingBox,
 	},
 	{
-		Label:        "Shadowrocket / V2Ray",
-		Desc:         "Shadowrocket · v2rayN · v2rayNG · Streisand",
-		Target:       TargetV2Ray,
-		SchemePrefix: "shadowrocket://add/sub://",
-		Base64URL:    true,
+		Label:  "Shadowrocket / V2Ray",
+		Desc:   "Shadowrocket · v2rayN · v2rayNG · Streisand",
+		Target: TargetV2Ray,
 	},
 	{
-		Label:        "Surge",
-		Desc:         "Surge iOS · Surge macOS",
-		Target:       TargetSurge,
-		SchemePrefix: "surge:///install-config?url=",
+		Label:  "Surge",
+		Desc:   "Surge iOS · Surge macOS",
+		Target: TargetSurge,
 	},
 	{
-		Label:        "Loon",
-		Desc:         "Loon iOS · Loon tvOS",
-		Target:       TargetLoon,
-		SchemePrefix: "loon://import?sub=",
+		Label:  "Loon",
+		Desc:   "Loon iOS · Loon tvOS",
+		Target: TargetLoon,
 	},
 	{
-		Label:        "Stash",
-		Desc:         "Stash iOS · Stash macOS",
-		Target:       TargetStash,
-		SchemePrefix: "stash://install-config?url=",
+		Label:  "Stash",
+		Desc:   "Stash iOS · Stash macOS",
+		Target: TargetStash,
+	},
+	{
+		Label:  "Telegram",
+		Desc:   "Telegram 客户端内置 MTProto 代理",
+		Target: TargetTelegram,
 	},
 }
 
@@ -227,40 +230,40 @@ func RenderLandingHTML(d LandingPageData) string {
 	userEsc := html.EscapeString(defaultStr(d.Username, "Subscriber"))
 	uEsc := html.EscapeString(d.UniversalURL)
 
+	// Compute per-client supported node counts using exact backend compatibility targets.
+	nodeTargets := make([][]string, len(d.Nodes))
+	targetCounts := make(map[string]int, len(landingClients))
+	for i, n := range d.Nodes {
+		ts := n.Targets
+		if len(ts) == 0 {
+			ts = SupportedLandingTargetsForNode(SubNode{
+				Protocol:  n.Protocol,
+				Security:  n.Security,
+				Transport: n.Transport,
+			})
+		}
+		nodeTargets[i] = ts
+		for _, t := range ts {
+			targetCounts[t]++
+		}
+	}
+
 	var clientCards strings.Builder
-	for _, c := range sixLandingClients {
-		targetURL := d.UniversalURL + "?target=" + c.Target
-		var importHref string
-		if c.Base64URL {
-			importHref = c.SchemePrefix + base64.StdEncoding.EncodeToString([]byte(targetURL))
-		} else {
-			importHref = c.SchemePrefix + url.QueryEscape(targetURL)
-		}
-		modeAttr := "urlencode"
-		if c.Base64URL {
-			modeAttr = "base64"
-		}
+	for _, c := range landingClients {
+		cnt := targetCounts[c.Target]
 		clientCards.WriteString(fmt.Sprintf(`
-      <article class="client-card">
+      <button type="button" class="client-card" data-client-filter="%s" data-client-label="%s" aria-pressed="false">
         <div class="client-head">
           <div class="client-name">%s</div>
-          <span class="mono-pill">%s</span>
+          <span class="mono-pill">支持 %d 节点</span>
         </div>
         <p class="client-desc">%s</p>
-        <div class="client-actions">
-          <a class="btn btn-primary" href="%s" data-import-prefix="%s" data-import-target="%s" data-import-mode="%s">一键导入 App</a>
-          <button type="button" class="btn btn-outline" data-copy="%s" data-copy-target="%s">复制直链</button>
-        </div>
-      </article>`,
+      </button>`,
+			html.EscapeString(c.Target),
 			html.EscapeString(c.Label),
-			html.EscapeString(c.Target),
+			html.EscapeString(c.Label),
+			cnt,
 			html.EscapeString(c.Desc),
-			html.EscapeString(importHref),
-			html.EscapeString(c.SchemePrefix),
-			html.EscapeString(c.Target),
-			modeAttr,
-			html.EscapeString(targetURL),
-			html.EscapeString(c.Target),
 		))
 	}
 
@@ -268,12 +271,13 @@ func RenderLandingHTML(d LandingPageData) string {
 	if len(d.Nodes) == 0 {
 		nodeRows.WriteString(`<div class="empty-nodes">当前账号暂无已授权的可用节点，请联系管理员分配节点权限。</div>`)
 	} else {
-		for _, n := range d.Nodes {
+		for idx, n := range d.Nodes {
 			protoLabel, protoClass := formatProtocolBadge(n.Protocol)
 			secBadge := formatSecurityBadge(n.Security)
 			trBadge := formatTransportBadge(n.Transport)
 			hostPort := formatHostPort(n.Address, n.Port)
 			searchText := strings.ToLower(n.Name + " " + protoLabel + " " + n.Security + " " + n.Transport + " " + hostPort)
+			targetsAttr := strings.Join(nodeTargets[idx], ",")
 
 			var secHTML string
 			if secBadge != "" {
@@ -284,8 +288,15 @@ func RenderLandingHTML(d LandingPageData) string {
 				trHTML = fmt.Sprintf(`<span class="badge badge-tr">%s</span>`, html.EscapeString(trBadge))
 			}
 
+			var openTgBtn string
+			copyLabel := "复制 URI"
+			if strings.EqualFold(n.Protocol, "mtproto") && strings.HasPrefix(n.URI, "tg://") {
+				openTgBtn = fmt.Sprintf(`<a class="btn btn-primary btn-sm" href="%s">打开 Telegram</a>`, html.EscapeString(n.URI))
+				copyLabel = "复制链接"
+			}
+
 			nodeRows.WriteString(fmt.Sprintf(`
-        <div class="node-row" data-search="%s">
+        <div class="node-row" data-search="%s" data-targets="%s">
           <div class="node-main">
             <div class="node-title-line">
               <span class="node-name">%s</span>
@@ -294,22 +305,26 @@ func RenderLandingHTML(d LandingPageData) string {
             <div class="node-addr">%s</div>
           </div>
           <div class="node-actions">
-            <button type="button" class="btn btn-outline btn-sm" data-copy="%s">复制 URI</button>
+            %s<button type="button" class="btn btn-outline btn-sm" data-copy="%s">%s</button>
             <button type="button" class="btn btn-ghost btn-sm" data-qr="%s" data-qr-title="%s">二维码</button>
           </div>
         </div>`,
 				html.EscapeString(searchText),
+				html.EscapeString(targetsAttr),
 				html.EscapeString(n.Name),
 				protoClass,
 				html.EscapeString(protoLabel),
 				secHTML,
 				trHTML,
 				html.EscapeString(hostPort),
+				openTgBtn,
 				html.EscapeString(n.URI),
+				copyLabel,
 				html.EscapeString(n.URI),
 				html.EscapeString(n.Name),
 			))
 		}
+		nodeRows.WriteString(`<div id="nodes-filter-empty" class="empty-nodes" style="display:none">当前筛选条件下暂无该客户端支持的节点（再次点击已选客户端卡片可查看全部）</div>`)
 	}
 
 	quotaLabel := formatQuotaBytesZH(d.QuotaBytes)
@@ -397,14 +412,17 @@ body{margin:0;background:var(--background);color:var(--foreground);font-family:s
 .btn-ghost:hover{border-color:var(--primary);color:var(--primary)}
 .btn-sm{padding:6px 10px;font-size:12px;border-radius:8px}
 .btn-copied{background:var(--success-soft)!important;border-color:var(--success)!important;color:var(--success)!important}
-.clients-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:12px}
-.client-card{border:1px solid var(--card-border);border-radius:12px;padding:14px;background:var(--content);display:flex;flex-direction:column;justify-content:space-between;gap:10px}
-.client-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.client-name{font-size:14px;font-weight:700}
-.mono-pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);color:var(--muted-foreground);font-family:ui-monospace,monospace}
+.clients-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.client-card{appearance:none;width:100%%;text-align:left;font-family:inherit;color:inherit;border:1px solid var(--card-border);border-radius:12px;padding:13px 14px;background:var(--content);display:flex;flex-direction:column;justify-content:space-between;gap:6px;cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s}
+.client-card:hover{border-color:var(--primary);background:var(--card)}
+.client-card.active{border-color:var(--primary);background:var(--primary-soft);box-shadow:0 0 0 2px var(--primary-soft)}
+.client-card.active .mono-pill{border-color:var(--primary);color:var(--primary);background:var(--card)}
+.client-head{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%%}
+.client-name{font-size:13.5px;font-weight:700}
+.mono-pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);color:var(--muted-foreground);font-family:ui-monospace,monospace;white-space:nowrap}
 .client-desc{margin:0;font-size:12px;color:var(--muted-foreground)}
-.client-actions{display:flex;gap:8px;flex-wrap:wrap}
-.client-actions .btn{flex:1;padding:7px 10px;font-size:12px}
+.filter-reset-btn{display:none;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid var(--primary);background:var(--primary-soft);color:var(--primary);font-size:11.5px;font-weight:600;cursor:pointer}
+.filter-reset-btn.show{display:inline-flex}
 .search-input{padding:7px 11px;border-radius:9px;border:1px solid var(--border);background:var(--content);color:var(--foreground);font-size:12.5px;min-width:200px;outline:none}
 .search-input:focus{border-color:var(--primary)}
 .nodes-list{display:flex;flex-direction:column;gap:8px}
@@ -426,6 +444,8 @@ body{margin:0;background:var(--background);color:var(--foreground);font-family:s
 .dark .proto-trojan{color:#fbbf24}
 .proto-ss{background:rgba(14,165,233,0.14);color:#0284c7}
 .dark .proto-ss{color:#38bdf8}
+.proto-tg{background:rgba(38,165,228,0.16);color:#0284c7}
+.dark .proto-tg{color:#38bdf8}
 .proto-other{background:var(--primary-soft);color:var(--primary)}
 .badge-sec{background:var(--success-soft);color:var(--success)}
 .badge-tr{background:var(--card);border:1px solid var(--border);color:var(--muted-foreground);font-weight:600}
@@ -514,8 +534,8 @@ body{margin:0;background:var(--background);color:var(--foreground);font-family:s
 
   <section class="card">
     <div class="section-head">
-      <h2 class="section-title">客户端快速导入</h2>
-      <span class="section-hint">支持 6 大主流代理客户端一键导入或复制专属直链</span>
+      <h2 class="section-title">客户端支持筛选</h2>
+      <span class="section-hint">点击客户端查看其实际支持的节点，再次点击恢复展示全部</span>
     </div>
     <div class="clients-grid">%s
     </div>
@@ -523,7 +543,10 @@ body{margin:0;background:var(--background);color:var(--foreground);font-family:s
 
   <section class="card">
     <div class="section-head">
-      <h2 class="section-title">可用节点列表 <span class="chip chip-primary">%d</span></h2>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <h2 class="section-title">可用节点列表 <span id="node-count-chip" class="chip chip-primary">%d</span></h2>
+        <button type="button" id="client-filter-reset" class="filter-reset-btn" aria-label="清除客户端筛选"></button>
+      </div>
       <input id="node-filter" class="search-input" type="search" placeholder="筛选节点名称 / 协议 / 地址..." aria-label="筛选节点">
     </div>
     <div id="nodes-list" class="nodes-list">%s
@@ -587,16 +610,6 @@ body{margin:0;background:var(--background);color:var(--foreground);font-family:s
     var qrUni = document.getElementById('btn-qr-universal');
     if (copyUni) copyUni.setAttribute('data-copy', absBase);
     if (qrUni) qrUni.setAttribute('data-qr', absBase);
-    document.querySelectorAll('[data-copy-target]').forEach(function (el) {
-      el.setAttribute('data-copy', absBase + '?target=' + el.getAttribute('data-copy-target'));
-    });
-    document.querySelectorAll('[data-import-target]').forEach(function (el) {
-      var tUrl = absBase + '?target=' + el.getAttribute('data-import-target');
-      var prefix = el.getAttribute('data-import-prefix') || '';
-      var mode = el.getAttribute('data-import-mode') || 'urlencode';
-      var payload = mode === 'base64' ? btoa(tUrl) : encodeURIComponent(tUrl);
-      el.setAttribute('href', prefix + payload);
-    });
   }
 
   // Safe clipboard copy with automatic hidden <textarea> + document.execCommand('copy') fallback
@@ -656,16 +669,70 @@ body{margin:0;background:var(--background);color:var(--foreground);font-family:s
     }
   });
 
-  // Local node list filter
+  // Interactive client compatibility filter + search box filter
   var filterInput = document.getElementById('node-filter');
-  if (filterInput) {
-    filterInput.addEventListener('input', function () {
-      var q = (filterInput.value || '').trim().toLowerCase();
-      document.querySelectorAll('#nodes-list .node-row').forEach(function (row) {
-        var hay = row.getAttribute('data-search') || '';
-        row.style.display = (!q || hay.indexOf(q) !== -1) ? '' : 'none';
-      });
+  var countChip = document.getElementById('node-count-chip');
+  var resetBtn = document.getElementById('client-filter-reset');
+  var emptyHint = document.getElementById('nodes-filter-empty');
+  var activeClient = '';
+  var activeClientLabel = '';
+
+  function applyNodeFilters() {
+    var q = filterInput ? (filterInput.value || '').trim().toLowerCase() : '';
+    var rows = document.querySelectorAll('#nodes-list .node-row');
+    var visible = 0;
+    rows.forEach(function (row) {
+      var hay = row.getAttribute('data-search') || '';
+      var targets = (row.getAttribute('data-targets') || '').split(',');
+      var matchSearch = !q || hay.indexOf(q) !== -1;
+      var matchClient = !activeClient || targets.indexOf(activeClient) !== -1;
+      var show = matchSearch && matchClient;
+      row.style.display = show ? '' : 'none';
+      if (show) visible++;
     });
+    if (countChip) {
+      countChip.textContent = (activeClient || q) ? (visible + ' / ' + rows.length) : String(rows.length);
+    }
+    if (resetBtn) {
+      if (activeClient) {
+        resetBtn.textContent = activeClientLabel + ' · 点击显示全部 ×';
+        resetBtn.classList.add('show');
+      } else {
+        resetBtn.classList.remove('show');
+      }
+    }
+    if (emptyHint) {
+      emptyHint.style.display = (rows.length > 0 && visible === 0) ? '' : 'none';
+    }
+    document.querySelectorAll('[data-client-filter]').forEach(function (card) {
+      var isOn = activeClient && card.getAttribute('data-client-filter') === activeClient;
+      card.classList.toggle('active', !!isOn);
+      card.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+    });
+  }
+
+  document.querySelectorAll('[data-client-filter]').forEach(function (card) {
+    card.addEventListener('click', function () {
+      var target = card.getAttribute('data-client-filter') || '';
+      if (activeClient === target) {
+        activeClient = '';
+        activeClientLabel = '';
+      } else {
+        activeClient = target;
+        activeClientLabel = card.getAttribute('data-client-label') || target;
+      }
+      applyNodeFilters();
+    });
+  });
+  if (resetBtn) {
+    resetBtn.addEventListener('click', function () {
+      activeClient = '';
+      activeClientLabel = '';
+      applyNodeFilters();
+    });
+  }
+  if (filterInput) {
+    filterInput.addEventListener('input', applyNodeFilters);
   }
 
   // Self-contained ISO/IEC 18004 QR Code Generator (Byte mode, ECC Level L, Versions 1..15, up to 520 bytes)
@@ -941,6 +1008,8 @@ func formatProtocolBadge(proto string) (string, string) {
 		return "HTTP", "proto-other"
 	case "socks", "socks5":
 		return "SOCKS5", "proto-other"
+	case "mtproto":
+		return "MTProto", "proto-tg"
 	default:
 		if proto == "" {
 			return "PROXY", "proto-other"
@@ -955,6 +1024,8 @@ func formatSecurityBadge(sec string) string {
 		return "REALITY"
 	case "tls":
 		return "TLS"
+	case "faketls":
+		return "Fake-TLS"
 	default:
 		return ""
 	}

@@ -231,7 +231,10 @@ export function DecoyPage() {
   const certs = useMemo(() => certsQuery.data ?? [], [certsQuery.data]);
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const cfCreds = useMemo(() => cfCredsQuery.data ?? [], [cfCredsQuery.data]);
-  const inbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
+  const inbounds = useMemo(
+    () => (inboundsQuery.data ?? []).filter((i) => i.source_type !== 'external'),
+    [inboundsQuery.data],
+  );
 
   const templateLabelMap = useMemo(() => {
     const m = new Map<string, string>(Object.entries(TEMPLATE_LABELS));

@@ -12,9 +12,10 @@ export type ProxyProtocol =
   | 'tuic'
   | 'anytls'
   | 'http'
-  | 'socks';
+  | 'socks'
+  | 'mtproto';
 
-export type ProxyCore = 'xray' | 'sing-box';
+export type ProxyCore = 'xray' | 'sing-box' | 'mtproto' | 'external';
 export type AddressStack = 'ipv4' | 'ipv6' | 'dual';
 export type InboundTransport = 'tcp' | 'ws' | 'grpc' | 'httpupgrade' | 'xhttp' | 'quic';
 export type InboundSecurity = 'none' | 'tls' | 'reality';
@@ -50,6 +51,7 @@ export const ALL_PROTOCOLS: readonly ProxyProtocol[] = [
   'tuic',
   'http',
   'socks',
+  'mtproto',
 ];
 
 export const SS_2022_MULTIUSER_CIPHERS = [
@@ -83,6 +85,9 @@ export const DEFAULT_REALITY_SCAN_TARGETS = [
 ] as const;
 
 export function getSupportedCores(protocol: ProxyProtocol): readonly ProxyCore[] {
+  if (protocol === 'mtproto') {
+    return ['mtproto'];
+  }
   if (protocol === 'anytls' || protocol === 'hysteria2' || protocol === 'tuic') {
     return ['sing-box'];
   }
@@ -90,6 +95,9 @@ export function getSupportedCores(protocol: ProxyProtocol): readonly ProxyCore[]
 }
 
 export function getDefaultCore(protocol: ProxyProtocol): ProxyCore {
+  if (protocol === 'mtproto') {
+    return 'mtproto';
+  }
   if (protocol === 'anytls' || protocol === 'hysteria2' || protocol === 'tuic') {
     return 'sing-box';
   }
@@ -114,11 +122,15 @@ export function getSupportedTransports(
 export function getSupportedSecurities(
   protocol: ProxyProtocol,
   transport: InboundTransport,
+  core: ProxyCore = 'xray',
 ): readonly InboundSecurity[] {
   switch (protocol) {
     case 'vless':
     case 'vmess':
-      return transport === 'tcp' ? ['none', 'tls', 'reality'] : ['none', 'tls'];
+      return transport === 'tcp' ||
+        (core === 'xray' && (transport === 'xhttp' || transport === 'grpc'))
+        ? ['none', 'tls', 'reality']
+        : ['none', 'tls'];
     case 'trojan':
       return ['tls'];
     case 'anytls':
@@ -130,6 +142,7 @@ export function getSupportedSecurities(
       return ['none', 'tls'];
     case 'shadowsocks':
     case 'socks':
+    case 'mtproto':
       return ['none'];
   }
 }
@@ -153,7 +166,7 @@ export function evaluateInboundCapabilities(input: InboundCapabilityInput): Inbo
   const transport: InboundTransport = supportedTransports.includes(input.transport)
     ? input.transport
     : (supportedTransports[0] ?? 'tcp');
-  const supportedSecurities = getSupportedSecurities(input.protocol, transport);
+  const supportedSecurities = getSupportedSecurities(input.protocol, transport, core);
   const security: InboundSecurity = supportedSecurities.includes(input.security)
     ? input.security
     : (supportedSecurities[0] ?? 'none');
@@ -199,7 +212,11 @@ export function evaluateInboundCapabilities(input: InboundCapabilityInput): Inbo
         ? '127.0.0.1:8080（本机明文 HTTP 伪装站）'
         : '';
 
-  const showSecurityTab = !(input.protocol === 'shadowsocks' || input.protocol === 'socks');
+  const showSecurityTab = !(
+    input.protocol === 'shadowsocks' ||
+    input.protocol === 'socks' ||
+    input.protocol === 'mtproto'
+  );
 
   const showUdpFragment =
     core === 'sing-box' &&

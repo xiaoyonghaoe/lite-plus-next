@@ -1,6 +1,7 @@
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { toast } from 'sonner';
+import { ApiClientError } from '@/api/client';
 import { formatApiError } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { Pill, type PillVariant } from './Pill';
@@ -21,9 +22,15 @@ export function FeedbackBanner({
   onDismiss?: () => void;
   durationMs?: number;
 }) {
-  const hasMessage = Boolean(error || success);
-  const isErr = Boolean(error);
-  const text = isErr ? formatApiError(error) : (success ?? '');
+  // Global 401 handler already clears stale cache and redirects to /login;
+  // suppress transient AUTH_REQUIRED toasts from lingering across login transitions.
+  const effectiveError =
+    error instanceof ApiClientError && error.status === 401 && error.code === 'AUTH_REQUIRED'
+      ? null
+      : error;
+  const hasMessage = Boolean(effectiveError || success);
+  const isErr = Boolean(effectiveError);
+  const text = isErr ? formatApiError(effectiveError) : (success ?? '');
   const messageKey = hasMessage ? `${isErr ? 'e' : 's'}:${text}` : '';
 
   const lastShownKeyRef = useRef<string>('');

@@ -34,34 +34,41 @@ var allowedOutboundProtocolSet = map[string]struct{}{
 	"socks":       {},
 }
 
-// Outbound represents a simple single-hop proxy outbound (NO via_outbound / forward chains).
+// Outbound represents a proxy outbound supporting optional multi-hop chained dialing via via_outbound_id.
 type Outbound struct {
-	ID              string         `json:"id"`
-	Tag             string         `json:"tag"`
-	Protocol        string         `json:"protocol"`
-	Address         string         `json:"address"`
-	Port            int            `json:"port"`
-	SourceInboundID string         `json:"source_inbound_id,omitempty"`
-	NodeUUIDs       []string       `json:"node_uuids"`
-	Settings        map[string]any `json:"settings"`
-	Enabled         bool           `json:"enabled"`
-	CreatedAt       string         `json:"created_at"`
-	UpdatedAt       string         `json:"updated_at"`
+	ID                string         `json:"id"`
+	Tag               string         `json:"tag"`
+	Protocol          string         `json:"protocol"`
+	Address           string         `json:"address"`
+	Port              int            `json:"port"`
+	SourceInboundID   string         `json:"source_inbound_id,omitempty"`
+	ViaOutboundID     string         `json:"via_outbound_id,omitempty"`
+	ViaOutboundTag    string         `json:"via_outbound_tag,omitempty"`
+	FirewallAutoAllow bool           `json:"firewall_auto_allow"`
+	NodeUUIDs         []string       `json:"node_uuids"`
+	Settings          map[string]any `json:"settings"`
+	Enabled           bool           `json:"enabled"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
 }
 
-// OutboundInput creates or updates a single-hop outbound.
+// OutboundInput creates or updates an outbound (single-hop or chained via via_outbound_id).
 type OutboundInput struct {
-	Tag             string         `json:"tag"`
-	Protocol        string         `json:"protocol"`
-	Address         string         `json:"address"`
-	Port            int            `json:"port"`
-	SourceInboundID string         `json:"source_inbound_id,omitempty"`
-	NodeUUIDs       []string       `json:"node_uuids"`
-	Settings        map[string]any `json:"settings,omitempty"`
-	Secrets         map[string]any `json:"secrets,omitempty"` // password, uuid, ss_password, etc.
-	Enabled         *bool          `json:"enabled,omitempty"`
-	DryRun          bool           `json:"dry_run,omitempty"`
+	Tag               string         `json:"tag"`
+	Protocol          string         `json:"protocol"`
+	Address           string         `json:"address"`
+	Port              int            `json:"port"`
+	SourceInboundID   string         `json:"source_inbound_id,omitempty"`
+	ViaOutboundID     *string        `json:"via_outbound_id,omitempty"`
+	FirewallAutoAllow *bool          `json:"firewall_auto_allow,omitempty"`
+	NodeUUIDs         []string       `json:"node_uuids"`
+	Settings          map[string]any `json:"settings,omitempty"`
+	Secrets           map[string]any `json:"secrets,omitempty"` // password, uuid, ss_password, etc.
+	Enabled           *bool          `json:"enabled,omitempty"`
+	DryRun            bool           `json:"dry_run,omitempty"`
 }
+
+const maxOutboundChainDepth = 5
 
 // OutboundProbeNodeResult is one row of the standardized parallel multi-node outbound probe matrix (Spec 7.2).
 type OutboundProbeNodeResult struct {
@@ -110,14 +117,28 @@ func (s *Service) validateOutboundInput(ctx context.Context, in *OutboundInput, 
 			WithField("protocol").WithAllowedValues(allowedOutboundProtocols...)
 	}
 
-	// Hard product-subtraction red line: strictly forbid via_outbound / forward chains!
-	if in.Settings != nil {
-		if _, hasVia := in.Settings["via_outbound"]; hasVia {
+	// Validate optional multi-hop chained dialing (via_outbound_id): DAG cycle detection + max hop depth.
+	viaID := ""
+	if in.ViaOutboundID != nil {
+		viaID = strings.TrimSpace(*in.ViaOutboundID)
+	}
+	if viaID != "" {
+		if in.Protocol == "freedom" {
 			return apierr.BadRequest(apierr.CodeValidationFailed,
-				"via_outbound / multi-hop forward chains are forbidden in Lite-Plus Next").
-				WithField("settings.via_outbound").
-				WithSuggestion("use single-hop outbounds paired with virtual inbounds and route rules")
+				"freedom (direct) outbound cannot chain through via_outbound_id").
+				WithField("via_outbound_id")
 		}
+		if excludeID != "" && viaID == excludeID {
+			return apierr.BadRequest(apierr.CodeValidationFailed,
+				"outbound cannot reference itself as via_outbound_id").
+				WithField("via_outbound_id")
+		}
+		if err := s.validateOutboundChainDAG(ctx, excludeID, viaID); err != nil {
+			return err
+		}
+	}
+	if in.Settings != nil {
+		delete(in.Settings, "via_outbound")
 	}
 
 	if in.Protocol != "freedom" {
@@ -160,18 +181,22 @@ func (s *Service) ListOutbounds(ctx context.Context, nodeUUID string) ([]Outboun
 	if strings.TrimSpace(nodeUUID) != "" {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id,
+			       o.via_outbound_id, COALESCE(v.tag, ''), o.firewall_auto_allow,
 			       o.settings_json, o.enabled, o.created_at, o.updated_at
 			FROM outbounds o
 			JOIN outbound_nodes onode ON onode.outbound_id = o.id
+			LEFT JOIN outbounds v ON v.id = o.via_outbound_id
 			WHERE onode.node_uuid = ?
 			ORDER BY o.created_at DESC
 		`, strings.TrimSpace(nodeUUID))
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, tag, protocol, address, port, source_inbound_id,
-			       settings_json, enabled, created_at, updated_at
-			FROM outbounds
-			ORDER BY created_at DESC
+			SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id,
+			       o.via_outbound_id, COALESCE(v.tag, ''), o.firewall_auto_allow,
+			       o.settings_json, o.enabled, o.created_at, o.updated_at
+			FROM outbounds o
+			LEFT JOIN outbounds v ON v.id = o.via_outbound_id
+			ORDER BY o.created_at DESC
 		`)
 	}
 	if err != nil {
@@ -198,9 +223,12 @@ func (s *Service) ListOutbounds(ctx context.Context, nodeUUID string) ([]Outboun
 
 func (s *Service) GetOutbound(ctx context.Context, id string) (*Outbound, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, tag, protocol, address, port, source_inbound_id,
-		       settings_json, enabled, created_at, updated_at
-		FROM outbounds WHERE id = ?
+		SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id,
+		       o.via_outbound_id, COALESCE(v.tag, ''), o.firewall_auto_allow,
+		       o.settings_json, o.enabled, o.created_at, o.updated_at
+		FROM outbounds o
+		LEFT JOIN outbounds v ON v.id = o.via_outbound_id
+		WHERE o.id = ?
 	`, id)
 	ob, err := scanOutboundRow(row)
 	if err != nil {
@@ -215,10 +243,11 @@ func (s *Service) GetOutbound(ctx context.Context, id string) (*Outbound, error)
 
 func scanOutboundRow(sc rowScanner) (Outbound, error) {
 	var ob Outbound
-	var srcInb sql.NullString
+	var srcInb, viaID sql.NullString
 	var settingsJSON string
-	var enabled int
+	var fwAuto, enabled int
 	err := sc.Scan(&ob.ID, &ob.Tag, &ob.Protocol, &ob.Address, &ob.Port, &srcInb,
+		&viaID, &ob.ViaOutboundTag, &fwAuto,
 		&settingsJSON, &enabled, &ob.CreatedAt, &ob.UpdatedAt)
 	if err != nil {
 		return Outbound{}, err
@@ -226,6 +255,10 @@ func scanOutboundRow(sc rowScanner) (Outbound, error) {
 	if srcInb.Valid {
 		ob.SourceInboundID = srcInb.String
 	}
+	if viaID.Valid {
+		ob.ViaOutboundID = viaID.String
+	}
+	ob.FirewallAutoAllow = fwAuto == 1
 	ob.Enabled = enabled == 1
 	ob.Settings = make(map[string]any)
 	_ = json.Unmarshal([]byte(settingsJSON), &ob.Settings)
@@ -257,6 +290,34 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
+	fwAutoAllow := false
+	if in.FirewallAutoAllow != nil {
+		fwAutoAllow = *in.FirewallAutoAllow
+	}
+	srcInboundID := strings.TrimSpace(in.SourceInboundID)
+	if fwAutoAllow {
+		if srcInboundID == "" || in.Protocol == "freedom" {
+			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed,
+				"firewall_auto_allow requires importing a managed landing inbound (source_inbound_id)").
+				WithField("firewall_auto_allow")
+		}
+		srcInb, serr := s.GetInbound(ctx, srcInboundID)
+		if serr != nil {
+			return nil, nil, serr
+		}
+		if srcInb.SourceType != InboundSourceManaged || srcInb.NodeUUID == "" {
+			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed,
+				"firewall_auto_allow is only supported when source_inbound_id is a managed inbound").
+				WithField("firewall_auto_allow")
+		}
+		if enabled && srcInb.Enabled {
+			if landingSrv, lerr := s.loadServer(ctx, srcInb.NodeUUID); lerr == nil {
+				if cerr := checkServerFirewallCapability(landingSrv); cerr != nil {
+					return nil, nil, cerr
+				}
+			}
+		}
+	}
 	if in.DryRun {
 		return nil, &DryRunResult{
 			DryRun:        true,
@@ -270,8 +331,8 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 	if err != nil {
 		return nil, nil, err
 	}
-	if strings.TrimSpace(in.SourceInboundID) != "" && in.Protocol != "freedom" {
-		s.hydrateLinkedOutboundSecrets(ctx, id, strings.TrimSpace(in.SourceInboundID), &in)
+	if srcInboundID != "" && in.Protocol != "freedom" {
+		s.hydrateLinkedOutboundSecrets(ctx, id, srcInboundID, &in)
 	}
 	settingsMap := in.Settings
 	if settingsMap == nil {
@@ -289,8 +350,12 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 	}
 
 	var srcSQL sql.NullString
-	if strings.TrimSpace(in.SourceInboundID) != "" {
-		srcSQL = sql.NullString{String: strings.TrimSpace(in.SourceInboundID), Valid: true}
+	if srcInboundID != "" {
+		srcSQL = sql.NullString{String: srcInboundID, Valid: true}
+	}
+	var viaSQL sql.NullString
+	if in.ViaOutboundID != nil && strings.TrimSpace(*in.ViaOutboundID) != "" {
+		viaSQL = sql.NullString{String: strings.TrimSpace(*in.ViaOutboundID), Valid: true}
 	}
 	nowStr := db.FormatUTC(s.now())
 
@@ -301,9 +366,9 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO outbounds(id, tag, protocol, address, port, source_inbound_id, settings_json, secrets_enc, enabled, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, nowStr); err != nil {
+		INSERT INTO outbounds(id, tag, protocol, address, port, source_inbound_id, via_outbound_id, firewall_auto_allow, settings_json, secrets_enc, enabled, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, viaSQL, boolToInt(fwAutoAllow), string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, nowStr); err != nil {
 		return nil, nil, fmt.Errorf("insert outbound: %w", err)
 	}
 	for _, nid := range in.NodeUUIDs {
@@ -315,11 +380,16 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 		return nil, nil, err
 	}
 
+	// Sync landing inbound firewall FIRST so landing port allows relay IPs before relay starts dialing.
+	if fwAutoAllow && srcInboundID != "" {
+		s.recomputeInboundFirewallByID(ctx, srcInboundID)
+	}
+
 	// Push landing inbound's node FIRST so it accepts the injected __relay:<id> credential
 	// before relay nodes start dialing this outbound.
 	var pushNodes []string
-	if strings.TrimSpace(in.SourceInboundID) != "" {
-		if srcInb, serr := s.GetInbound(ctx, strings.TrimSpace(in.SourceInboundID)); serr == nil && srcInb.NodeUUID != "" {
+	if srcInboundID != "" {
+		if srcInb, serr := s.GetInbound(ctx, srcInboundID); serr == nil && srcInb.NodeUUID != "" {
 			pushNodes = append(pushNodes, srcInb.NodeUUID)
 		}
 	}
@@ -354,6 +424,10 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 	if in.Settings == nil {
 		in.Settings = existing.Settings
 	}
+	if in.ViaOutboundID == nil {
+		curVia := existing.ViaOutboundID
+		in.ViaOutboundID = &curVia
+	}
 	if err := s.validateOutboundInput(ctx, &in, id); err != nil {
 		return nil, nil, err
 	}
@@ -361,6 +435,45 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
+
+	var srcSQL sql.NullString
+	src := strings.TrimSpace(in.SourceInboundID)
+	if src == "" {
+		src = existing.SourceInboundID
+	}
+	if in.Protocol == "freedom" {
+		src = ""
+	}
+	if src != "" {
+		srcSQL = sql.NullString{String: src, Valid: true}
+	}
+
+	fwAutoAllow := existing.FirewallAutoAllow
+	if in.FirewallAutoAllow != nil {
+		fwAutoAllow = *in.FirewallAutoAllow
+	}
+	if src == "" || in.Protocol == "freedom" {
+		fwAutoAllow = false
+	}
+	if fwAutoAllow {
+		srcInb, serr := s.GetInbound(ctx, src)
+		if serr != nil {
+			return nil, nil, serr
+		}
+		if srcInb.SourceType != InboundSourceManaged || srcInb.NodeUUID == "" {
+			return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed,
+				"firewall_auto_allow is only supported when source_inbound_id is a managed inbound").
+				WithField("firewall_auto_allow")
+		}
+		if enabled && srcInb.Enabled {
+			if landingSrv, lerr := s.loadServer(ctx, srcInb.NodeUUID); lerr == nil {
+				if cerr := checkServerFirewallCapability(landingSrv); cerr != nil {
+					return nil, nil, cerr
+				}
+			}
+		}
+	}
+
 	if in.DryRun {
 		return nil, &DryRunResult{
 			DryRun:        true,
@@ -370,13 +483,9 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 		}, nil
 	}
 
-	var srcSQL sql.NullString
-	src := strings.TrimSpace(in.SourceInboundID)
-	if src == "" {
-		src = existing.SourceInboundID
-	}
-	if src != "" {
-		srcSQL = sql.NullString{String: src, Valid: true}
+	var viaSQL sql.NullString
+	if in.ViaOutboundID != nil && strings.TrimSpace(*in.ViaOutboundID) != "" {
+		viaSQL = sql.NullString{String: strings.TrimSpace(*in.ViaOutboundID), Valid: true}
 	}
 
 	settingsJSON, _ := json.Marshal(in.Settings)
@@ -429,10 +538,10 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE outbounds
-		SET tag = ?, protocol = ?, address = ?, port = ?, source_inbound_id = ?,
-		    settings_json = ?, secrets_enc = ?, enabled = ?, updated_at = ?
+		SET tag = ?, protocol = ?, address = ?, port = ?, source_inbound_id = ?, via_outbound_id = ?,
+		    firewall_auto_allow = ?, settings_json = ?, secrets_enc = ?, enabled = ?, updated_at = ?
 		WHERE id = ?
-	`, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, id); err != nil {
+	`, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, viaSQL, boolToInt(fwAutoAllow), string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, id); err != nil {
 		return nil, nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM outbound_nodes WHERE outbound_id = ?`, id); err != nil {
@@ -447,6 +556,17 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 		return nil, nil, err
 	}
 
+	// Recompute landing inbound firewall if firewall linkage, enabled status, tag, source inbound, or relay nodes changed.
+	fwAffected := existing.FirewallAutoAllow != fwAutoAllow ||
+		((existing.FirewallAutoAllow || fwAutoAllow) && (existing.Enabled != enabled || existing.Tag != in.Tag || existing.SourceInboundID != src || !sameStringSlice(existing.NodeUUIDs, in.NodeUUIDs)))
+	if fwAffected {
+		for _, sid := range dedupStrings([]string{existing.SourceInboundID, src}) {
+			if sid != "" {
+				s.recomputeInboundFirewallByID(ctx, sid)
+			}
+		}
+	}
+
 	var pushNodes []string
 	for _, sid := range dedupStrings([]string{src, existing.SourceInboundID}) {
 		if sid == "" {
@@ -457,6 +577,7 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 		}
 	}
 	pushNodes = dedupStrings(append(pushNodes, append(existing.NodeUUIDs, in.NodeUUIDs...)...))
+	pushNodes = dedupStrings(append(pushNodes, s.listDependentOutboundNodes(ctx, id)...))
 	for _, nid := range pushNodes {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
@@ -469,6 +590,13 @@ func (s *Service) DeleteOutbound(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	// Protect against deleting an outbound that is referenced as via_outbound_id by another outbound.
+	var depTag string
+	if err := s.db.QueryRowContext(ctx, `SELECT tag FROM outbounds WHERE via_outbound_id = ? LIMIT 1`, id).Scan(&depTag); err == nil && depTag != "" {
+		return apierr.Conflict(apierr.CodeConflict,
+			fmt.Sprintf("出站「%s」正在被出站「%s」作为前置跳依赖，请先解除链式关联后再删除", existing.Tag, depTag)).
+			WithField("via_outbound_id")
+	}
 	var pushNodes []string
 	if existing.SourceInboundID != "" {
 		if srcInb, serr := s.GetInbound(ctx, existing.SourceInboundID); serr == nil && srcInb.NodeUUID != "" {
@@ -479,34 +607,197 @@ func (s *Service) DeleteOutbound(ctx context.Context, id string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM outbounds WHERE id = ?`, id); err != nil {
 		return err
 	}
+	// Recompute landing inbound firewall AFTER deleting the outbound so its allow rules
+	// (and [deny-others] if no other allowlist remains and not public) are cleanly closed.
+	if existing.FirewallAutoAllow && existing.SourceInboundID != "" {
+		s.recomputeInboundFirewallByID(ctx, existing.SourceInboundID)
+	}
 	for _, nid := range pushNodes {
 		_ = s.PushNodeSnapshot(ctx, nid)
 	}
 	return nil
 }
 
-// BuildOutboundFromInbound constructs an OutboundInput one-click draft from an existing landing inbound.
+// validateOutboundChainDAG checks that following via_outbound_id from startViaID does not
+// form a cycle (including referencing selfID), does not reference a disabled or freedom outbound,
+// and does not exceed maxOutboundChainDepth hops.
+func (s *Service) validateOutboundChainDAG(ctx context.Context, selfID, startViaID string) error {
+	visited := make(map[string]struct{})
+	if selfID != "" {
+		visited[selfID] = struct{}{}
+	}
+	curID := startViaID
+	depth := 1
+	for curID != "" {
+		if depth > maxOutboundChainDepth {
+			return apierr.BadRequest(apierr.CodeValidationFailed,
+				fmt.Sprintf("链式出站跳数超过上限（最多支持 %d 跳）", maxOutboundChainDepth)).
+				WithField("via_outbound_id")
+		}
+		if _, dup := visited[curID]; dup {
+			return apierr.BadRequest(apierr.CodeValidationFailed,
+				"检测到链式出站循环依赖（不能成环或自引）").
+				WithField("via_outbound_id")
+		}
+		visited[curID] = struct{}{}
+
+		var tag, proto string
+		var enabled int
+		var nextVia sql.NullString
+		err := s.db.QueryRowContext(ctx, `SELECT tag, protocol, enabled, via_outbound_id FROM outbounds WHERE id = ?`, curID).
+			Scan(&tag, &proto, &enabled, &nextVia)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("引用的前置跳出站 %q 不存在", curID)).
+					WithField("via_outbound_id")
+			}
+			return err
+		}
+		if strings.EqualFold(proto, "freedom") {
+			return apierr.BadRequest(apierr.CodeValidationFailed,
+				fmt.Sprintf("前置跳出站「%s」为 freedom 直连，不能作为链式前置跳", tag)).
+				WithField("via_outbound_id")
+		}
+		if enabled != 1 {
+			return apierr.BadRequest(apierr.CodeValidationFailed,
+				fmt.Sprintf("前置跳出站「%s」当前已禁用，请先启用后再关联", tag)).
+				WithField("via_outbound_id")
+		}
+		if nextVia.Valid && strings.TrimSpace(nextVia.String) != "" {
+			curID = strings.TrimSpace(nextVia.String)
+			depth++
+		} else {
+			break
+		}
+	}
+	return nil
+}
+
+// listDependentOutboundNodes finds all node UUIDs where downstream outbounds depend on outboundID via via_outbound_id.
+func (s *Service) listDependentOutboundNodes(ctx context.Context, outboundID string) []string {
+	var nodes []string
+	queue := []string{outboundID}
+	seen := map[string]struct{}{outboundID: {}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		rows, err := s.db.QueryContext(ctx, `SELECT id FROM outbounds WHERE via_outbound_id = ?`, cur)
+		if err != nil {
+			continue
+		}
+		var children []string
+		for rows.Next() {
+			var cid string
+			if rows.Scan(&cid) == nil && cid != "" {
+				if _, ok := seen[cid]; !ok {
+					seen[cid] = struct{}{}
+					children = append(children, cid)
+				}
+			}
+		}
+		_ = rows.Close()
+		for _, cid := range children {
+			nodes = append(nodes, s.loadOutboundNodes(ctx, cid)...)
+			queue = append(queue, cid)
+		}
+	}
+	return dedupStrings(nodes)
+}
+
+// buildOutboundRuntimeSpec decrypts secrets & reconciles linked relay settings for a saved outbound ID.
+func (s *Service) buildOutboundRuntimeSpec(ctx context.Context, ob *Outbound) wsproto.ProxyOutboundSpec {
+	merged := make(map[string]any, len(ob.Settings))
+	for k, v := range ob.Settings {
+		merged[k] = v
+	}
+	var secEnc string
+	_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, ob.ID).Scan(&secEnc)
+	if secEnc != "" {
+		if raw, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, secEnc, outboundSecretsAAD(ob.ID)); derr == nil {
+			var secMap map[string]any
+			if json.Unmarshal(raw, &secMap) == nil {
+				for k, v := range secMap {
+					merged[k] = v
+				}
+			}
+		}
+	}
+	if ob.SourceInboundID != "" {
+		s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.ID, ob.SourceInboundID, ob.Protocol, merged)
+	}
+	normalizeOutboundProbeSettings(merged)
+	return wsproto.ProxyOutboundSpec{
+		ID:             ob.ID,
+		Tag:            ob.Tag,
+		Protocol:       ob.Protocol,
+		Address:        ob.Address,
+		Port:           ob.Port,
+		ViaOutboundTag: ob.ViaOutboundTag,
+		Settings:       merged,
+	}
+}
+
+// resolveOutboundChainSpecs walks via_outbound_id starting from startViaID and returns
+// upstream hop specs ordered root-first (so hop[0] has no via_outbound, hop[1] detours via hop[0], etc.).
+func (s *Service) resolveOutboundChainSpecs(ctx context.Context, startViaID string) ([]wsproto.ProxyOutboundSpec, string, error) {
+	if strings.TrimSpace(startViaID) == "" {
+		return nil, "", nil
+	}
+	var rev []wsproto.ProxyOutboundSpec
+	seen := make(map[string]struct{})
+	curID := strings.TrimSpace(startViaID)
+	directViaTag := ""
+	for curID != "" {
+		if _, dup := seen[curID]; dup || len(rev) >= maxOutboundChainDepth {
+			return nil, "", apierr.BadRequest(apierr.CodeValidationFailed, "invalid or cyclic via_outbound chain")
+		}
+		seen[curID] = struct{}{}
+		ob, err := s.GetOutbound(ctx, curID)
+		if err != nil {
+			return nil, "", err
+		}
+		if directViaTag == "" {
+			directViaTag = ob.Tag
+		}
+		rev = append(rev, s.buildOutboundRuntimeSpec(ctx, ob))
+		curID = strings.TrimSpace(ob.ViaOutboundID)
+	}
+	// Reverse to root-first order.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, directViaTag, nil
+}
+
+// BuildOutboundFromInbound constructs an OutboundInput one-click draft from an existing inbound
+// (supporting both managed landing inbounds and external unmanaged inbounds).
 func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string) (*OutboundInput, error) {
 	inb, err := s.GetInbound(ctx, inboundID)
 	if err != nil {
 		return nil, err
 	}
-	srv, err := s.loadServer(ctx, inb.NodeUUID)
-	if err != nil {
-		return nil, err
-	}
-	host := srv.IPv4
-	if inb.Stack == "ipv6" && srv.IPv6 != "" {
-		host = srv.IPv6
-	} else if host == "" {
-		host = srv.IPv6
-	}
-	if inb.ShareStrategy == "other" && inb.PublicHost != "" {
+	var host string
+	if inb.SourceType == InboundSourceExternal {
 		host = inb.PublicHost
-	} else if inb.ShareStrategy == "listen" && isConcreteListenAddress(inb.Listen) {
-		host = strings.TrimSpace(inb.Listen)
-	} else if inb.Settings.TLSDomain != "" {
-		host = inb.Settings.TLSDomain
+	} else {
+		srv, err := s.loadServer(ctx, inb.NodeUUID)
+		if err != nil {
+			return nil, err
+		}
+		host = srv.IPv4
+		if inb.Stack == "ipv6" && srv.IPv6 != "" {
+			host = srv.IPv6
+		} else if host == "" {
+			host = srv.IPv6
+		}
+		if inb.ShareStrategy == "other" && inb.PublicHost != "" {
+			host = inb.PublicHost
+		} else if inb.ShareStrategy == "listen" && isConcreteListenAddress(inb.Listen) {
+			host = strings.TrimSpace(inb.Listen)
+		} else if inb.Settings.TLSDomain != "" {
+			host = inb.Settings.TLSDomain
+		}
 	}
 	port := inb.Port
 	if inb.PublicPort > 0 {
@@ -571,16 +862,41 @@ func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string
 	var secEnc string
 	if err := s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM inbounds WHERE id = ?`, inboundID).Scan(&secEnc); err == nil && secEnc != "" {
 		if inbSec, derr := s.decryptInboundSecrets(inboundID, secEnc); derr == nil {
-			if inbSec.SSServerKey != "" {
-				ssServerKey = inbSec.SSServerKey
-				secrets["password"] = inbSec.SSServerKey
-				secrets["server_key"] = inbSec.SSServerKey
-			}
-			if len(inbSec.Accounts) > 0 {
-				secrets["username"] = inbSec.Accounts[0].User
-				secrets["password"] = inbSec.Accounts[0].Pass
+			if inb.SourceType == InboundSourceExternal {
+				if inbSec.ExternalUUID != "" {
+					secrets["uuid"] = inbSec.ExternalUUID
+				}
+				if inbSec.ExternalPassword != "" {
+					secrets["password"] = inbSec.ExternalPassword
+				}
+				if inbSec.ExternalUsername != "" {
+					secrets["username"] = inbSec.ExternalUsername
+				}
+			} else {
+				if inbSec.SSServerKey != "" {
+					ssServerKey = inbSec.SSServerKey
+					secrets["password"] = inbSec.SSServerKey
+					secrets["server_key"] = inbSec.SSServerKey
+				}
+				if len(inbSec.Accounts) > 0 {
+					secrets["username"] = inbSec.Accounts[0].User
+					secrets["password"] = inbSec.Accounts[0].Pass
+				}
 			}
 		}
+	}
+	if inb.SourceType == InboundSourceExternal {
+		if inb.Settings.Insecure {
+			settings["insecure"] = true
+		}
+		return &OutboundInput{
+			Tag:      inb.Name,
+			Protocol: inb.Protocol,
+			Address:  host,
+			Port:     port,
+			Settings: settings,
+			Secrets:  secrets,
+		}, nil
 	}
 	// Resolve an active authorized user credential from user_inbound_credentials so
 	// both inbound self-check (204 end-to-end probe) and one-click outbound import work for all 9 protocols.
@@ -633,6 +949,7 @@ func (s *Service) BuildOutboundFromInbound(ctx context.Context, inboundID string
 // and unsaved draft specs ("probe before save", Spec Section 7.2).
 func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) ([]OutboundProbeNodeResult, error) {
 	var spec wsproto.ProxyOutboundSpec
+	var chain []wsproto.ProxyOutboundSpec
 	var targetNodes []string
 
 	if req.OutboundID != "" && req.Draft == nil {
@@ -640,39 +957,20 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 		if err != nil {
 			return nil, err
 		}
-		mergedSettings := make(map[string]any, len(ob.Settings))
-		for k, v := range ob.Settings {
-			mergedSettings[k] = v
-		}
-		var secEnc string
-		_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, ob.ID).Scan(&secEnc)
-		if secEnc != "" {
-			if raw, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, secEnc, outboundSecretsAAD(ob.ID)); derr == nil {
-				var secMap map[string]any
-				if json.Unmarshal(raw, &secMap) == nil {
-					for k, v := range secMap {
-						mergedSettings[k] = v
-					}
-				}
+		spec = s.buildOutboundRuntimeSpec(ctx, ob)
+		if ob.ViaOutboundID != "" {
+			var viaTag string
+			chain, viaTag, err = s.resolveOutboundChainSpecs(ctx, ob.ViaOutboundID)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if ob.SourceInboundID != "" {
-			s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.ID, ob.SourceInboundID, ob.Protocol, mergedSettings)
-		}
-		normalizeOutboundProbeSettings(mergedSettings)
-		spec = wsproto.ProxyOutboundSpec{
-			ID:       ob.ID,
-			Tag:      ob.Tag,
-			Protocol: ob.Protocol,
-			Address:  ob.Address,
-			Port:     ob.Port,
-			Settings: mergedSettings,
+			spec.ViaOutboundTag = viaTag
 		}
 		targetNodes = ob.NodeUUIDs
 	} else if req.Draft != nil {
 		d := req.Draft
 		merged := make(map[string]any)
-		var fallbackProto, fallbackTag, fallbackAddr string
+		var fallbackProto, fallbackTag, fallbackAddr, fallbackViaID string
 		var fallbackPort int
 		var fallbackNodes []string
 		// When editing an existing saved outbound, merge its stored encrypted secrets as base
@@ -683,6 +981,7 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 				fallbackTag = ob.Tag
 				fallbackAddr = ob.Address
 				fallbackPort = ob.Port
+				fallbackViaID = ob.ViaOutboundID
 				fallbackNodes = ob.NodeUUIDs
 				for k, v := range ob.Settings {
 					merged[k] = v
@@ -749,13 +1048,29 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 		if req.OutboundID != "" {
 			specID = req.OutboundID
 		}
+		viaID := fallbackViaID
+		if d.ViaOutboundID != nil {
+			viaID = strings.TrimSpace(*d.ViaOutboundID)
+		}
+		viaTag := ""
+		if viaID != "" {
+			if err := s.validateOutboundChainDAG(ctx, req.OutboundID, viaID); err != nil {
+				return nil, err
+			}
+			var cerr error
+			chain, viaTag, cerr = s.resolveOutboundChainSpecs(ctx, viaID)
+			if cerr != nil {
+				return nil, cerr
+			}
+		}
 		spec = wsproto.ProxyOutboundSpec{
-			ID:       specID,
-			Tag:      tag,
-			Protocol: proto,
-			Address:  addr,
-			Port:     port,
-			Settings: merged,
+			ID:             specID,
+			Tag:            tag,
+			Protocol:       proto,
+			Address:        addr,
+			Port:           port,
+			ViaOutboundTag: viaTag,
+			Settings:       merged,
 		}
 		targetNodes = d.NodeUUIDs
 		if len(targetNodes) == 0 {
@@ -806,6 +1121,7 @@ func (s *Service) ProbeOutbound(ctx context.Context, req OutboundProbeRequest) (
 			defer cancel()
 			respFrame, err := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeProxyOutboundProbe, wsproto.ProxyOutboundProbeRequest{
 				Outbound:   spec,
+				Chain:      chain,
 				TestURL:    testURL,
 				TimeoutSec: timeoutSec,
 			})

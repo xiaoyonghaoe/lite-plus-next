@@ -16,6 +16,16 @@ import (
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
 )
 
+const (
+	tgAdminCacheAllowTTL = 2 * time.Minute
+	tgAdminCacheDenyTTL  = 30 * time.Second
+)
+
+type tgAdminCacheEntry struct {
+	isAdmin   bool
+	expiresAt time.Time
+}
+
 type tgInlineButton struct {
 	Text         string `json:"text"`
 	CallbackData string `json:"callback_data"`
@@ -25,9 +35,14 @@ type tgInlineKeyboardMarkup struct {
 	InlineKeyboard [][]tgInlineButton `json:"inline_keyboard"`
 }
 
+type tgUser struct {
+	ID int64 `json:"id"`
+}
+
 type tgCallbackQuery struct {
-	ID      string `json:"id"`
-	Data    string `json:"data"`
+	ID      string  `json:"id"`
+	From    *tgUser `json:"from"`
+	Data    string  `json:"data"`
 	Message *struct {
 		MessageID int64 `json:"message_id"`
 		Chat      struct {
@@ -37,9 +52,13 @@ type tgCallbackQuery struct {
 }
 
 type tgMessage struct {
-	MessageID int64  `json:"message_id"`
-	Text      string `json:"text"`
-	Chat      struct {
+	MessageID  int64   `json:"message_id"`
+	From       *tgUser `json:"from"`
+	SenderChat *struct {
+		ID int64 `json:"id"`
+	} `json:"sender_chat"`
+	Text string `json:"text"`
+	Chat struct {
 		ID int64 `json:"id"`
 	} `json:"chat"`
 }
@@ -47,6 +66,7 @@ type tgMessage struct {
 type tgUpdate struct {
 	UpdateID      int64            `json:"update_id"`
 	Message       *tgMessage       `json:"message"`
+	ChannelPost   *tgMessage       `json:"channel_post"`
 	CallbackQuery *tgCallbackQuery `json:"callback_query"`
 }
 
@@ -109,6 +129,7 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 	go func() {
 		var offset int64
 		var lastTokenEnc string
+		var lastCommandsKey string
 		for {
 			select {
 			case <-ctx.Done():
@@ -127,9 +148,6 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 			if st.botTokenEnc != lastTokenEnc {
 				offset = 0
 				lastTokenEnc = st.botTokenEnc
-				if tokenBytes, decErr := s.keys.Decrypt(crypto.PurposeTGToken, st.botTokenEnc, []byte(tgTokenAAD)); decErr == nil {
-					s.registerBotCommands(ctx, st.cfg.APIBaseURL, normalizeTelegramBotToken(string(tokenBytes)))
-				}
 			}
 
 			tokenBytes, err := s.keys.Decrypt(crypto.PurposeTGToken, st.botTokenEnc, []byte(tgTokenAAD))
@@ -140,6 +158,12 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 				continue
 			}
 			botToken := normalizeTelegramBotToken(string(tokenBytes))
+
+			commandsKey := st.botTokenEnc + "|" + strings.TrimSpace(st.cfg.ChatID)
+			if commandsKey != lastCommandsKey {
+				lastCommandsKey = commandsKey
+				s.registerBotCommands(ctx, st.cfg.APIBaseURL, botToken, st.cfg.ChatID)
+			}
 
 			updates, statusCode, pollErr := s.fetchCallbackUpdates(ctx, pollClient, st.cfg.APIBaseURL, botToken, offset, 30)
 			if pollErr != nil {
@@ -160,12 +184,23 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 				continue
 			}
 
+			if len(updates) > 0 {
+				// Reload latest config before dispatching updates so a newly saved ChatID
+				// takes effect immediately instead of being checked against a 30s-old snapshot.
+				if fresh, freshErr := s.loadStoredConfig(ctx); freshErr == nil && fresh.cfg.Enabled && fresh.cfg.EnableInlineActions && fresh.cfg.ChatID != "" {
+					st = fresh
+				}
+			}
+
 			for _, upd := range updates {
 				if upd.UpdateID >= offset {
 					offset = upd.UpdateID + 1
 				}
 				if upd.Message != nil {
 					s.handleIncomingMessage(ctx, st.cfg.APIBaseURL, botToken, st.cfg.ChatID, st.cfg.MessageThreadID, upd.Message)
+				}
+				if upd.ChannelPost != nil {
+					s.handleIncomingChannelPost(ctx, st.cfg.APIBaseURL, botToken, st.cfg.ChatID, st.cfg.MessageThreadID, upd.ChannelPost)
 				}
 				if upd.CallbackQuery != nil {
 					s.handleCallbackQuery(ctx, st.cfg.APIBaseURL, botToken, st.cfg.ChatID, upd.CallbackQuery)
@@ -177,7 +212,7 @@ func (s *Service) StartCallbackPoller(ctx context.Context) {
 
 func (s *Service) fetchCallbackUpdates(ctx context.Context, client *http.Client, apiBase, botToken string, offset int64, timeoutSec int) ([]tgUpdate, int, error) {
 	endpoint := fmt.Sprintf(
-		"%s/bot%s/getUpdates?offset=%d&timeout=%d&allowed_updates=%%5B%%22callback_query%%22,%%22message%%22%%5D",
+		"%s/bot%s/getUpdates?offset=%d&timeout=%d&allowed_updates=%%5B%%22callback_query%%22,%%22message%%22,%%22channel_post%%22%%5D",
 		strings.TrimRight(apiBase, "/"), botToken, offset, timeoutSec,
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -207,13 +242,130 @@ func (s *Service) fetchCallbackUpdates(ctx context.Context, client *http.Client,
 	return parsed.Result, resp.StatusCode, nil
 }
 
+func (s *Service) authorizeTelegramActor(ctx context.Context, apiBase, botToken, allowedChatID string, chatID int64, from *tgUser, senderChatID int64, allowAnonChannelPost bool) (bool, string) {
+	if strconv.FormatInt(chatID, 10) != strings.TrimSpace(allowedChatID) {
+		return false, "无权限操作此会话"
+	}
+	// Private chat: only the owner matching the configured positive Chat ID may operate.
+	if chatID > 0 {
+		if from == nil || from.ID != chatID {
+			return false, "无权限操作此会话"
+		}
+		return true, ""
+	}
+	// Channel / Group / Supergroup (chatID < 0):
+	// Anonymous group admins (posting as the group itself, sender_chat.id == chat.id) and
+	// unsigned channel_post updates are restricted by Telegram itself to chat administrators.
+	if senderChatID != 0 && senderChatID == chatID {
+		return true, ""
+	}
+	if allowAnonChannelPost && from == nil {
+		return true, ""
+	}
+	if from == nil || from.ID <= 0 {
+		return false, "⛔ 仅限频道/群管理员操作"
+	}
+	if !s.isTelegramChatAdmin(ctx, apiBase, botToken, chatID, from.ID) {
+		return false, "⛔ 仅限频道/群管理员操作"
+	}
+	return true, ""
+}
+
+func (s *Service) isTelegramChatAdmin(ctx context.Context, apiBase, botToken string, chatID, userID int64) bool {
+	if chatID >= 0 || userID <= 0 {
+		return false
+	}
+	now := s.now()
+	cacheKey := fmt.Sprintf("%s|%d|%d", strings.TrimRight(apiBase, "/"), chatID, userID)
+
+	s.adminCacheMu.Lock()
+	if s.adminCache != nil {
+		if entry, ok := s.adminCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+			s.adminCacheMu.Unlock()
+			return entry.isAdmin
+		}
+	}
+	s.adminCacheMu.Unlock()
+
+	raw, err := json.Marshal(map[string]any{
+		"chat_id": chatID,
+		"user_id": userID,
+	})
+	if err != nil {
+		return false
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/getChatMember", strings.TrimRight(apiBase, "/"), normalizeTelegramBotToken(botToken))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		slog.Warn("telegram getChatMember request failed; denying action (fail-closed)", "chat_id", chatID, "user_id", userID, "err", err)
+		return false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		slog.Warn("telegram getChatMember non-2xx status; denying action (fail-closed)", "chat_id", chatID, "user_id", userID, "status", resp.StatusCode, "body", strings.TrimSpace(string(body)))
+		return false
+	}
+	var parsed struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      struct {
+			Status string `json:"status"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || !parsed.OK {
+		slog.Warn("telegram getChatMember rejected; denying action (fail-closed)", "chat_id", chatID, "user_id", userID, "description", parsed.Description, "err", err)
+		return false
+	}
+
+	status := strings.ToLower(strings.TrimSpace(parsed.Result.Status))
+	isAdmin := status == "creator" || status == "administrator"
+	ttl := tgAdminCacheDenyTTL
+	if isAdmin {
+		ttl = tgAdminCacheAllowTTL
+	}
+
+	s.adminCacheMu.Lock()
+	if s.adminCache == nil {
+		s.adminCache = make(map[string]tgAdminCacheEntry)
+	}
+	if len(s.adminCache) > 256 {
+		for k, v := range s.adminCache {
+			if !now.Before(v.expiresAt) {
+				delete(s.adminCache, k)
+			}
+		}
+	}
+	s.adminCache[cacheKey] = tgAdminCacheEntry{
+		isAdmin:   isAdmin,
+		expiresAt: now.Add(ttl),
+	}
+	s.adminCacheMu.Unlock()
+
+	return isAdmin
+}
+
 func (s *Service) handleCallbackQuery(ctx context.Context, apiBase, botToken, allowedChatID string, cb *tgCallbackQuery) {
 	if cb == nil || cb.ID == "" {
 		return
 	}
-	// Strictly verify that the button click comes from the configured Chat ID.
-	if cb.Message == nil || strconv.FormatInt(cb.Message.Chat.ID, 10) != strings.TrimSpace(allowedChatID) {
+	// Strictly verify chat ID and (for channels/groups) administrator identity via getChatMember.
+	if cb.Message == nil {
 		_ = s.answerCallbackQuery(ctx, apiBase, botToken, cb.ID, "无权限操作此会话", true)
+		return
+	}
+	if ok, denyMsg := s.authorizeTelegramActor(ctx, apiBase, botToken, allowedChatID, cb.Message.Chat.ID, cb.From, 0, false); !ok {
+		var fromID int64
+		if cb.From != nil {
+			fromID = cb.From.ID
+		}
+		slog.Info("telegram callback denied", "chat_id", cb.Message.Chat.ID, "allowed_chat_id", allowedChatID, "from_id", fromID, "reason", denyMsg)
+		_ = s.answerCallbackQuery(ctx, apiBase, botToken, cb.ID, denyMsg, true)
 		return
 	}
 
@@ -315,23 +467,32 @@ func (s *Service) editMessageReplyMarkup(ctx context.Context, apiBase, botToken 
 }
 
 func (s *Service) postTelegramJSON(ctx context.Context, apiBase, botToken, method string, payload map[string]any) error {
+	_, err := s.postTelegramJSONResp(ctx, apiBase, botToken, method, payload)
+	return err
+}
+
+func (s *Service) postTelegramJSONResp(ctx context.Context, apiBase, botToken, method string, payload map[string]any) ([]byte, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	endpoint := fmt.Sprintf("%s/bot%s/%s", strings.TrimRight(apiBase, "/"), normalizeTelegramBotToken(botToken), method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return nil
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		slog.Warn("telegram api call failed", "method", method, "status", resp.StatusCode, "body", strings.TrimSpace(string(body)))
+		return body, fmt.Errorf("telegram %s status %d: %s", method, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
 }
 
 func sleepContext(ctx context.Context, d time.Duration) bool {

@@ -39,6 +39,7 @@ func checkServerFirewallCapability(srv *serverRecord) error {
 // Note: changing only inbound Name does NOT trigger firewall recomputation.
 func firewallTriggerChanged(oldInb, newInb *Inbound) bool {
 	if oldInb.Enabled != newInb.Enabled ||
+		oldInb.FirewallPublic != newInb.FirewallPublic ||
 		oldInb.Port != newInb.Port ||
 		oldInb.Protocol != newInb.Protocol ||
 		oldInb.Stack != newInb.Stack {
@@ -51,29 +52,120 @@ func firewallTriggerChanged(oldInb, newInb *Inbound) bool {
 	} else if oldInb.Transport != newInb.Transport {
 		return true
 	}
-	if len(oldInb.FirewallAllowNodes) != len(newInb.FirewallAllowNodes) {
+	if !sameStringSlice(oldInb.FirewallAllowNodes, newInb.FirewallAllowNodes) {
 		return true
 	}
-	for i := range oldInb.FirewallAllowNodes {
-		if oldInb.FirewallAllowNodes[i] != newInb.FirewallAllowNodes[i] {
+	if !sameStringSlice(oldInb.FirewallAllowExternalInbounds, newInb.FirewallAllowExternalInbounds) {
+		return true
+	}
+	return false
+}
+
+func hasAnyActiveLinkedOutbound(list []InboundLinkedOutbound) bool {
+	for _, ob := range list {
+		if ob.Enabled && len(ob.Nodes) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// syncInboundFirewall computes and replaces all origin='inbound' rules for inb, bumps revision,
-// and dispatches firewall.apply asynchronously via PriorityQueue (non-blocking; offline nodes stay queued).
+// listFirewallLinkedOutbounds returns all outbounds that have firewall_auto_allow = 1
+// referencing landingInboundID (regardless of whether the landing inbound is currently public).
+func (s *Service) listFirewallLinkedOutbounds(ctx context.Context, landingInboundID string) []InboundLinkedOutbound {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, tag, enabled
+		FROM outbounds
+		WHERE source_inbound_id = ? AND firewall_auto_allow = 1
+		ORDER BY created_at ASC
+	`, landingInboundID)
+	if err != nil {
+		return []InboundLinkedOutbound{}
+	}
+	out := make([]InboundLinkedOutbound, 0)
+	for rows.Next() {
+		var item InboundLinkedOutbound
+		var en int
+		if rows.Scan(&item.OutboundID, &item.Tag, &en) == nil {
+			item.Enabled = en == 1
+			item.Nodes = []InboundLinkedRelayNode{}
+			out = append(out, item)
+		}
+	}
+	_ = rows.Close()
+
+	for i := range out {
+		nRows, nerr := s.db.QueryContext(ctx, `
+			SELECT sv.uuid, sv.name, sv.ipv4, sv.ipv6
+			FROM outbound_nodes onode
+			JOIN servers sv ON sv.uuid = onode.node_uuid
+			WHERE onode.outbound_id = ?
+			ORDER BY sv.name ASC, sv.uuid ASC
+		`, out[i].OutboundID)
+		if nerr != nil {
+			continue
+		}
+		for nRows.Next() {
+			var n InboundLinkedRelayNode
+			if nRows.Scan(&n.UUID, &n.Name, &n.IPv4, &n.IPv6) == nil {
+				out[i].Nodes = append(out[i].Nodes, n)
+			}
+		}
+		_ = nRows.Close()
+	}
+	return out
+}
+
+// syncInboundFirewall computes and replaces all auto-managed ('inbound' and 'outbound') firewall rules
+// for managed landing inbound inb, bumps revision, and dispatches firewall.apply asynchronously.
+// Even when FirewallPublic is true, outbound-linked ('outbound') and external-inbound allow rules
+// remain explicitly recorded in firewall_rules so turning off public access seamlessly preserves them.
 func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *serverRecord) error {
+	if inb == nil || inb.SourceType == InboundSourceExternal || inb.NodeUUID == "" {
+		return nil
+	}
+
+	linkedOutbounds := s.listFirewallLinkedOutbounds(ctx, inb.ID)
+
+	type extInboundInfo struct {
+		ID        string
+		Name      string
+		EgressIPs []string
+	}
+	externalSources := make([]extInboundInfo, 0, len(inb.FirewallAllowExternalInbounds))
+	for _, eid := range inb.FirewallAllowExternalInbounds {
+		if eid == "" {
+			continue
+		}
+		var name, settingsJSON string
+		var en int
+		err := s.db.QueryRowContext(ctx, `
+			SELECT name, enabled, settings_json FROM inbounds WHERE id = ? AND source_type = 'external'
+		`, eid).Scan(&name, &en, &settingsJSON)
+		if err != nil || en != 1 {
+			continue
+		}
+		var st InboundSettings
+		_ = json.Unmarshal([]byte(settingsJSON), &st)
+		if len(st.EgressIPs) == 0 {
+			continue
+		}
+		externalSources = append(externalSources, extInboundInfo{
+			ID:        eid,
+			Name:      name,
+			EgressIPs: st.EgressIPs,
+		})
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Remove previous rules belonging to this inbound.
+	// Remove previous auto-managed rules belonging to this inbound (both inbound & outbound origins).
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM firewall_rules WHERE node_uuid = ? AND origin = 'inbound' AND inbound_id = ?
+		DELETE FROM firewall_rules WHERE node_uuid = ? AND inbound_id = ? AND origin IN ('inbound', 'outbound')
 	`, inb.NodeUUID, inb.ID); err != nil {
 		return fmt.Errorf("delete old inbound firewall rules: %w", err)
 	}
@@ -103,7 +195,7 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 		IPv4 string
 		IPv6 string
 	}
-	allowNodes := make([]allowNodeInfo, 0, len(inb.FirewallAllowNodes))
+	legacyAllowNodes := make([]allowNodeInfo, 0, len(inb.FirewallAllowNodes))
 	for _, nid := range inb.FirewallAllowNodes {
 		if nid == "" || nid == inb.NodeUUID {
 			continue
@@ -112,11 +204,26 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 		err := tx.QueryRowContext(ctx, `SELECT uuid, name, ipv4, ipv6 FROM servers WHERE uuid = ?`, nid).
 			Scan(&info.UUID, &info.Name, &info.IPv4, &info.IPv6)
 		if err == nil {
-			allowNodes = append(allowNodes, info)
+			legacyAllowNodes = append(legacyAllowNodes, info)
 		}
 	}
 
-	insertRule := func(action, proto, source, stack, comment string) error {
+	hasActiveOutbound := false
+	for _, ob := range linkedOutbounds {
+		if !ob.Enabled {
+			continue
+		}
+		for _, rn := range ob.Nodes {
+			if rn.UUID != "" && rn.UUID != inb.NodeUUID {
+				hasActiveOutbound = true
+				break
+			}
+		}
+	}
+	hasAnyWhitelist := hasActiveOutbound || len(externalSources) > 0 || len(legacyAllowNodes) > 0
+	effectiveFWAllow := inb.FirewallPublic || hasAnyWhitelist
+
+	insertRule := func(origin, outboundID, sourceInboundID, action, proto, source, stack, comment string) error {
 		rid, err := crypto.NewUUIDv4()
 		if err != nil {
 			return err
@@ -124,31 +231,83 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 		if len(comment) > 120 {
 			comment = comment[:120]
 		}
+		var outSQL, srcInbSQL sql.NullString
+		if outboundID != "" {
+			outSQL = sql.NullString{String: outboundID, Valid: true}
+		}
+		if sourceInboundID != "" {
+			srcInbSQL = sql.NullString{String: sourceInboundID, Valid: true}
+		}
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO firewall_rules(
-				id, node_uuid, origin, inbound_id, action, protocol, port, source, stack, priority, enabled, comment, created_at, updated_at
-			) VALUES(?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, rid, inb.NodeUUID, inb.ID, action, proto, portStr, source, stack, nextPrio(), boolToInt(inb.Enabled), comment, nowStr, nowStr)
+				id, node_uuid, origin, inbound_id, outbound_id, source_inbound_id,
+				action, protocol, port, source, stack, priority, enabled, comment, created_at, updated_at
+			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, rid, inb.NodeUUID, origin, inb.ID, outSQL, srcInbSQL,
+			action, proto, portStr, source, stack, nextPrio(), boolToInt(inb.Enabled), comment, nowStr, nowStr)
 		return err
 	}
 
-	if len(inb.FirewallAllowNodes) == 0 {
-		// Scenario 1: Public inbound — open to all sources per (stack x l4_proto).
-		for _, stack := range stacks {
-			for _, proto := range l4Protos {
-				comment := fmt.Sprintf("入站 %s · %s · %s/%s · %s", inb.Name, inb.Protocol, portStr, proto, stack)
-				if err := insertRule("allow", proto, "", stack, comment); err != nil {
-					return err
-				}
-			}
-		}
-	} else {
-		// Scenario 2: Landing inbound — allowlisted relay nodes (/32 or /128) + catch-all [deny-others] at next priority.
+	if effectiveFWAllow {
 		for _, stack := range stacks {
 			wantV6 := stack == "v6"
 			for _, proto := range l4Protos {
-				seenCIDR := make(map[string]struct{})
-				for _, an := range allowNodes {
+				seenOutboundKey := make(map[string]struct{})
+				seenGenericCIDR := make(map[string]struct{})
+
+				// 1. Outbound-driven whitelist rules (persisted even when FirewallPublic == true so
+				// Firewall Management shows outbound attribution and disabling public preserves them).
+				for _, ob := range linkedOutbounds {
+					if !ob.Enabled {
+						continue
+					}
+					for _, rn := range ob.Nodes {
+						if rn.UUID == "" || rn.UUID == inb.NodeUUID {
+							continue
+						}
+						rawIP := rn.IPv4
+						if wantV6 {
+							rawIP = rn.IPv6
+						}
+						cidr, ok := normalizeHostCIDR(rawIP, wantV6)
+						if !ok {
+							continue
+						}
+						dedupKey := ob.OutboundID + "|" + cidr
+						if _, dup := seenOutboundKey[dedupKey]; dup {
+							continue
+						}
+						seenOutboundKey[dedupKey] = struct{}{}
+						seenGenericCIDR[cidr] = struct{}{}
+						comment := fmt.Sprintf("出站 %s → 入站 %s · %s/%s · %s [%s]", ob.Tag, inb.Name, portStr, proto, stack, rn.Name)
+						if err := insertRule("outbound", ob.OutboundID, "", "allow", proto, cidr, stack, comment); err != nil {
+							return err
+						}
+					}
+				}
+
+				// 2. External (unmanaged) inbound egress IP whitelist rules.
+				for _, ext := range externalSources {
+					seenExtCIDR := make(map[string]struct{})
+					for _, rawIP := range ext.EgressIPs {
+						cidr, ok := normalizeEgressEntryCIDR(rawIP, wantV6)
+						if !ok {
+							continue
+						}
+						if _, dup := seenExtCIDR[cidr]; dup {
+							continue
+						}
+						seenExtCIDR[cidr] = struct{}{}
+						seenGenericCIDR[cidr] = struct{}{}
+						comment := fmt.Sprintf("入站 %s ← 外部入站 %s · %s/%s · %s", inb.Name, ext.Name, portStr, proto, stack)
+						if err := insertRule("inbound", "", ext.ID, "allow", proto, cidr, stack, comment); err != nil {
+							return err
+						}
+					}
+				}
+
+				// 3. Legacy manual firewall_allow_nodes compatibility (skip CIDRs already emitted above).
+				for _, an := range legacyAllowNodes {
 					rawIP := an.IPv4
 					if wantV6 {
 						rawIP = an.IPv6
@@ -157,23 +316,34 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 					if !ok {
 						continue
 					}
-					if _, dup := seenCIDR[cidr]; dup {
+					if _, dup := seenGenericCIDR[cidr]; dup {
 						continue
 					}
-					seenCIDR[cidr] = struct{}{}
+					seenGenericCIDR[cidr] = struct{}{}
 					comment := fmt.Sprintf("入站 %s · %s · %s/%s · %s [%s]", inb.Name, inb.Protocol, portStr, proto, stack, an.Name)
-					if err := insertRule("allow", proto, cidr, stack, comment); err != nil {
+					if err := insertRule("inbound", "", "", "allow", proto, cidr, stack, comment); err != nil {
 						return err
 					}
 				}
-				// Always append [deny-others] catch-all deny rule immediately after allowlist rules.
-				denyComment := fmt.Sprintf("入站 %s · %s · %s/%s · %s [deny-others]", inb.Name, inb.Protocol, portStr, proto, stack)
-				if err := insertRule("deny", proto, "", stack, denyComment); err != nil {
-					return err
+
+				// 4. Tail rule: public allow-all OR catch-all [deny-others].
+				if inb.FirewallPublic {
+					comment := fmt.Sprintf("入站 %s · %s · %s/%s · %s", inb.Name, inb.Protocol, portStr, proto, stack)
+					if err := insertRule("inbound", "", "", "allow", proto, "", stack, comment); err != nil {
+						return err
+					}
+				} else if hasAnyWhitelist {
+					denyComment := fmt.Sprintf("入站 %s · %s · %s/%s · %s [deny-others]", inb.Name, inb.Protocol, portStr, proto, stack)
+					if err := insertRule("inbound", "", "", "deny", proto, "", stack, denyComment); err != nil {
+						return err
+					}
 				}
 			}
 		}
 	}
+
+	// Keep inbounds.firewall_allow in sync with effective firewall state.
+	_, _ = tx.ExecContext(ctx, `UPDATE inbounds SET firewall_allow = ? WHERE id = ?`, boolToInt(effectiveFWAllow), inb.ID)
 
 	// Ensure firewall_node_policies row exists and increment revision.
 	_, err = tx.ExecContext(ctx, `
@@ -192,11 +362,11 @@ func (s *Service) syncInboundFirewall(ctx context.Context, inb *Inbound, srv *se
 	return s.pushFirewallApply(ctx, inb.NodeUUID)
 }
 
-// unlinkInboundFirewall removes all origin='inbound' firewall rules for inboundID and pushes update.
+// unlinkInboundFirewall removes all auto-managed ('inbound' & 'outbound') firewall rules for inboundID and pushes update.
 func (s *Service) unlinkInboundFirewall(ctx context.Context, nodeUUID, inboundID string) error {
 	nowStr := db.FormatUTC(s.now())
 	_, err := s.db.ExecContext(ctx, `
-		DELETE FROM firewall_rules WHERE node_uuid = ? AND origin = 'inbound' AND inbound_id = ?
+		DELETE FROM firewall_rules WHERE node_uuid = ? AND inbound_id = ? AND origin IN ('inbound', 'outbound')
 	`, nodeUUID, inboundID)
 	if err != nil {
 		return fmt.Errorf("unlink inbound firewall rules: %w", err)
@@ -215,6 +385,91 @@ func (s *Service) unlinkInboundFirewall(ctx context.Context, nodeUUID, inboundID
 	`, nodeUUID, nowStr)
 
 	return s.pushFirewallApply(ctx, nodeUUID)
+}
+
+func (s *Service) recomputeInboundFirewallByID(ctx context.Context, inboundID string) {
+	if strings.TrimSpace(inboundID) == "" {
+		return
+	}
+	inb, err := s.GetInbound(ctx, inboundID)
+	if err != nil || inb.SourceType == InboundSourceExternal || inb.NodeUUID == "" {
+		return
+	}
+	srv, err := s.loadServer(ctx, inb.NodeUUID)
+	if err != nil {
+		return
+	}
+	_ = s.syncInboundFirewall(ctx, inb, srv)
+	_ = s.syncInboundConnLimit(ctx, inb, "")
+}
+
+func (s *Service) recomputeLandingFirewallsForExternalInbound(ctx context.Context, externalInboundID string) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM inbounds
+		WHERE source_type = 'managed' AND firewall_allow_external_inbounds_json LIKE ?
+	`, "%"+externalInboundID+"%")
+	if err != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	_ = rows.Close()
+	for _, lid := range ids {
+		s.recomputeInboundFirewallByID(ctx, lid)
+	}
+}
+
+func (s *Service) detachExternalInboundFromLandingInbounds(ctx context.Context, externalInboundID string) []string {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, firewall_allow_external_inbounds_json FROM inbounds
+		WHERE source_type = 'managed' AND firewall_allow_external_inbounds_json LIKE ?
+	`, "%"+externalInboundID+"%")
+	if err != nil {
+		return nil
+	}
+	type rec struct {
+		id  string
+		raw string
+	}
+	var list []rec
+	for rows.Next() {
+		var r rec
+		if rows.Scan(&r.id, &r.raw) == nil {
+			list = append(list, r)
+		}
+	}
+	_ = rows.Close()
+
+	var affected []string
+	nowStr := db.FormatUTC(s.now())
+	for _, r := range list {
+		var cur []string
+		_ = json.Unmarshal([]byte(r.raw), &cur)
+		next := make([]string, 0, len(cur))
+		changed := false
+		for _, id := range cur {
+			if id == externalInboundID {
+				changed = true
+				continue
+			}
+			next = append(next, id)
+		}
+		if !changed {
+			continue
+		}
+		rawNext, _ := json.Marshal(next)
+		if _, uerr := s.db.ExecContext(ctx, `
+			UPDATE inbounds SET firewall_allow_external_inbounds_json = ?, updated_at = ? WHERE id = ?
+		`, string(rawNext), nowStr, r.id); uerr == nil {
+			affected = append(affected, r.id)
+		}
+	}
+	return affected
 }
 
 func (s *Service) pushFirewallApply(ctx context.Context, nodeUUID string) error {
@@ -348,7 +603,8 @@ func (s *Service) syncInboundConnLimit(ctx context.Context, inb *Inbound, oldNod
 		rawPolicies = make([]map[string]any, 0)
 	}
 
-	// Automatically whitelist all firewall_allow_nodes IPs (/32 & /128) in @wl4/@wl6 so relays are never throttled.
+	// Automatically whitelist all relay IPs (/32 & /128) — legacy firewall_allow_nodes,
+	// outbound auto-allow relay nodes, and linked external inbound egress_ips — so relays are never throttled.
 	for _, nid := range inb.FirewallAllowNodes {
 		var ip4, ip6 string
 		if err := s.db.QueryRowContext(ctx, `SELECT ipv4, ipv6 FROM servers WHERE uuid = ?`, nid).Scan(&ip4, &ip6); err == nil {
@@ -357,6 +613,35 @@ func (s *Service) syncInboundConnLimit(ctx context.Context, inb *Inbound, oldNod
 			}
 			if c6, ok := normalizeHostCIDR(ip6, true); ok {
 				whitelist = append(whitelist, c6)
+			}
+		}
+	}
+	for _, ob := range s.listFirewallLinkedOutbounds(ctx, inb.ID) {
+		if !ob.Enabled {
+			continue
+		}
+		for _, rn := range ob.Nodes {
+			if c4, ok := normalizeHostCIDR(rn.IPv4, false); ok {
+				whitelist = append(whitelist, c4)
+			}
+			if c6, ok := normalizeHostCIDR(rn.IPv6, true); ok {
+				whitelist = append(whitelist, c6)
+			}
+		}
+	}
+	for _, eid := range inb.FirewallAllowExternalInbounds {
+		var settingsJSON string
+		var en int
+		if err := s.db.QueryRowContext(ctx, `SELECT enabled, settings_json FROM inbounds WHERE id = ? AND source_type = 'external'`, eid).Scan(&en, &settingsJSON); err == nil && en == 1 {
+			var st InboundSettings
+			_ = json.Unmarshal([]byte(settingsJSON), &st)
+			for _, rawIP := range st.EgressIPs {
+				if c4, ok := normalizeEgressEntryCIDR(rawIP, false); ok {
+					whitelist = append(whitelist, c4)
+				}
+				if c6, ok := normalizeEgressEntryCIDR(rawIP, true); ok {
+					whitelist = append(whitelist, c6)
+				}
 			}
 		}
 	}
@@ -499,9 +784,11 @@ func (s *Service) pushProtectionApply(nodeUUID string, payload protectionApplyWi
 // OnServerIPChanged recomputes and pushes firewall rules & protection whitelists for every inbound
 // whose firewall_allow_nodes references changedNodeUUID, and triggers CF DDNS for any decoy sites on that node.
 func (s *Service) OnServerIPChanged(ctx context.Context, changedNodeUUID string) error {
-	// 1. Recompute firewall rules + protection whitelists on all landing inbounds allowing changedNodeUUID.
+	// 1. Recompute firewall rules + protection whitelists on all landing inbounds referencing changedNodeUUID
+	//    (either via legacy firewall_allow_nodes or via auto-firewall outbounds bound to changedNodeUUID).
+	recomputed := make(map[string]struct{})
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id FROM inbounds WHERE firewall_allow = 1 AND firewall_allow_nodes_json LIKE ?
+		SELECT id FROM inbounds WHERE source_type = 'managed' AND firewall_allow = 1 AND firewall_allow_nodes_json LIKE ?
 	`, "%"+changedNodeUUID+"%")
 	if err != nil {
 		return err
@@ -529,6 +816,30 @@ func (s *Service) OnServerIPChanged(ctx context.Context, changedNodeUUID string)
 		}
 		_ = s.syncInboundFirewall(ctx, inb, srv)
 		_ = s.syncInboundConnLimit(ctx, inb, "")
+		recomputed[id] = struct{}{}
+	}
+
+	if obRows, oerr := s.db.QueryContext(ctx, `
+		SELECT DISTINCT o.source_inbound_id
+		FROM outbounds o
+		JOIN outbound_nodes onode ON onode.outbound_id = o.id
+		WHERE onode.node_uuid = ? AND o.firewall_auto_allow = 1 AND o.source_inbound_id IS NOT NULL AND o.source_inbound_id != ''
+	`, changedNodeUUID); oerr == nil {
+		var obLandingIDs []string
+		for obRows.Next() {
+			var lid string
+			if obRows.Scan(&lid) == nil && lid != "" {
+				obLandingIDs = append(obLandingIDs, lid)
+			}
+		}
+		_ = obRows.Close()
+		for _, lid := range obLandingIDs {
+			if _, done := recomputed[lid]; done {
+				continue
+			}
+			s.recomputeInboundFirewallByID(ctx, lid)
+			recomputed[lid] = struct{}{}
+		}
 	}
 
 	// 2. DDNS follow: update CF A/AAAA records for any decoy sites bound to changedNodeUUID with a CF credential.

@@ -150,84 +150,123 @@ export function buildUserinfoHeader(snapshot: SubSnapshotKV): string {
   return `upload=${upload}; download=${download}; total=${total}; expire=${expire}`;
 }
 
-interface ClientImportDef {
+interface ClientFilterDef {
   label: string;
-  target: SubscriptionTarget;
-  schemePrefix: string;
+  target: SubscriptionTarget | 'telegram';
   desc: string;
 }
 
-const SIX_CLIENT_IMPORTS: readonly ClientImportDef[] = [
+const LANDING_CLIENT_FILTERS: readonly ClientFilterDef[] = [
   {
     label: 'Mihomo / Clash Meta',
     target: 'mihomo',
-    schemePrefix: 'clash://install-config?url=',
     desc: 'Clash Verge / FlClash / Mihomo Party',
   },
   {
     label: 'sing-box',
     target: 'sing-box',
-    schemePrefix: 'sing-box://import-remote-profile?url=',
     desc: 'SFA / SFI / SFM / Karing / Hiddify',
   },
   {
     label: 'Shadowrocket / V2Ray',
     target: 'v2ray',
-    schemePrefix: 'shadowrocket://add/sub://',
     desc: 'Shadowrocket / v2rayN / v2rayNG / Streisand',
   },
   {
     label: 'Surge',
     target: 'surge',
-    schemePrefix: 'surge:///install-config?url=',
     desc: 'Surge iOS / macOS',
   },
   {
     label: 'Loon',
     target: 'loon',
-    schemePrefix: 'loon://import?sub=',
     desc: 'Loon iOS / tvOS',
   },
   {
     label: 'Stash',
     target: 'stash',
-    schemePrefix: 'stash://install-config?url=',
     desc: 'Stash iOS / macOS',
   },
+  {
+    label: 'Telegram',
+    target: 'telegram',
+    desc: 'MTProto 原生内置代理（点击直连）',
+  },
 ];
+
+function inferNodeTargets(node: SubNodePreview): string[] {
+  if (Array.isArray(node.targets) && node.targets.length > 0) {
+    return node.targets;
+  }
+  const proto = (node.protocol || '').toLowerCase();
+  const sec = (node.security || '').toLowerCase();
+  const tr = (node.transport || '').toLowerCase();
+  if (proto === 'mtproto') {
+    return ['telegram'];
+  }
+  const out: string[] = [];
+  if (tr !== 'xhttp') {
+    out.push('mihomo', 'sing-box');
+  }
+  out.push('v2ray');
+  if (
+    proto !== 'vless' &&
+    sec !== 'reality' &&
+    tr !== 'xhttp' &&
+    tr !== 'grpc'
+  ) {
+    out.push('surge');
+  }
+  if (!(proto === 'anytls' && sec === 'reality') && tr !== 'xhttp') {
+    out.push('loon', 'stash');
+  }
+  return out;
+}
 
 function renderNodesPreviewSection(nodes: readonly SubNodePreview[]): string {
   if (nodes.length === 0) {
     return `<section class="card">
       <div class="sec-head">
         <h2 class="sec-title">可用节点列表</h2>
-        <span class="badge">0 个预览节点</span>
+        <span id="node-count-chip" class="badge">0 个节点</span>
       </div>
-      <p class="empty-tip">当前边缘快照未附带单节点预览列表，请直接使用上方一键导入或复制客户端直链。</p>
+      <p class="empty-tip">当前账号暂无已授权的可用节点，请联系管理员在后台分配入站权限。</p>
     </section>`;
   }
 
   const rowsHtml = nodes
     .map((node, idx) => {
       const safeName = escapeHtml(node.name || `节点 ${idx + 1}`);
-      const safeProto = escapeHtml((node.protocol || 'proxy').toUpperCase());
-      const safeSec = escapeHtml((node.security || 'none').toUpperCase());
+      const rawProto = (node.protocol || 'proxy').toLowerCase();
+      const protoLabel = rawProto === 'mtproto' ? 'MTProto' : rawProto.toUpperCase();
+      const rawSec = (node.security || 'none').toLowerCase();
+      const secLabel = rawSec === 'faketls' ? 'Fake-TLS' : rawSec.toUpperCase();
+      const safeProto = escapeHtml(protoLabel);
+      const safeSec = escapeHtml(secLabel);
       const safeTrans = escapeHtml((node.transport || 'tcp').toUpperCase());
       const safeEndpoint = escapeHtml(formatEndpoint(node.address, node.port));
       const safeUri = escapeHtml(node.uri || '');
+      const targets = inferNodeTargets(node);
+      const searchText = `${node.name || ''} ${rawProto} ${rawSec} ${node.transport || ''} ${node.address || ''}`.toLowerCase();
+      const openTgBtn =
+        rawProto === 'mtproto' && (node.uri || '').startsWith('tg://')
+          ? `<a class="btn primary" href="${safeUri}">打开 Telegram</a>`
+          : '';
+      const copyLabel = rawProto === 'mtproto' ? '复制链接' : '复制 URI';
 
-      return `<div class="node-row">
+      return `<div class="node-row" data-search="${escapeHtml(searchText)}" data-targets="${escapeHtml(targets.join(','))}">
         <div class="node-main">
           <div class="node-title-line">
             <span class="node-name">${safeName}</span>
-            <span class="pill proto">${safeProto}</span>
-            <span class="pill sec">${safeSec}</span>
-            <span class="pill trans">${safeTrans}</span>
+            <span class="pill ${rawProto === 'mtproto' ? 'tg' : 'proto'}">${safeProto}</span>
+            ${rawSec && rawSec !== 'none' ? `<span class="pill sec">${safeSec}</span>` : ''}
+            ${node.transport ? `<span class="pill trans">${safeTrans}</span>` : ''}
           </div>
           <div class="node-addr">${safeEndpoint}</div>
         </div>
         <div class="node-actions">
-          <button type="button" class="btn" data-copy="${safeUri}">复制链接</button>
+          ${openTgBtn}
+          <button type="button" class="btn" data-copy="${safeUri}">${copyLabel}</button>
           <button type="button" class="btn" data-qr="${safeUri}" data-qr-title="${safeName}">二维码</button>
         </div>
       </div>`;
@@ -236,14 +275,21 @@ function renderNodesPreviewSection(nodes: readonly SubNodePreview[]): string {
 
   return `<section class="card">
     <div class="sec-head">
-      <div>
-        <h2 class="sec-title">可用节点列表</h2>
-        <p class="sub">支持单节点 URI 直拷与本地离线二维码扫码（零外部 CDN 请求）</p>
+      <div class="sec-head-left">
+        <div>
+          <div class="sec-title-row">
+            <h2 class="sec-title">可用节点列表</h2>
+            <span id="node-count-chip" class="badge">${nodes.length} 个节点</span>
+            <button type="button" id="client-filter-reset" class="filter-reset-btn" aria-label="清除客户端筛选"></button>
+          </div>
+          <p class="sub">支持单节点直拷与本地离线二维码扫码（零外部 CDN 请求）</p>
+        </div>
       </div>
-      <span class="badge">${nodes.length} 个节点</span>
+      <input id="node-filter" class="search-input" type="search" placeholder="筛选节点名称 / 协议 / 地址..." aria-label="筛选节点" />
     </div>
-    <div class="node-list">
+    <div id="nodes-list" class="node-list">
       ${rowsHtml}
+      <div id="nodes-filter-empty" class="empty-filter" style="display:none">当前筛选条件下暂无该客户端支持的节点（再次点击已选客户端卡片可查看全部）</div>
     </div>
   </section>`;
 }
@@ -272,25 +318,22 @@ export function renderReadOnlySubLandingHtml(
   const barColor = pct >= 90 ? 'var(--danger)' : pct >= 75 ? 'var(--warn)' : 'var(--primary)';
   const expiry = formatExpiryInfo(snapshot.expires_at, nowMs);
 
-  const cardsHtml = SIX_CLIENT_IMPORTS.map((client) => {
-    const targetUrl = `${baseSubUrl}?target=${client.target}`;
-    const encodedTarget = encodeURIComponent(targetUrl);
-    const importHref =
-      client.target === 'v2ray'
-        ? `${client.schemePrefix}${btoa(targetUrl)}`
-        : `${client.schemePrefix}${encodedTarget}`;
+  const targetCounts: Record<string, number> = {};
+  for (const node of previewNodes) {
+    for (const t of inferNodeTargets(node)) {
+      targetCounts[t] = (targetCounts[t] ?? 0) + 1;
+    }
+  }
 
-    return `<div class="client-card">
+  const cardsHtml = LANDING_CLIENT_FILTERS.map((client) => {
+    const cnt = targetCounts[client.target] ?? 0;
+    return `<button type="button" class="client-card" data-client-filter="${escapeHtml(client.target)}" data-client-label="${escapeHtml(client.label)}" aria-pressed="false">
       <div class="client-head">
         <strong>${escapeHtml(client.label)}</strong>
-        <span class="badge">${escapeHtml(client.target)}</span>
+        <span class="badge">支持 ${cnt} 节点</span>
       </div>
       <p class="desc">${escapeHtml(client.desc)}</p>
-      <div class="actions">
-        <a class="btn primary" href="${escapeHtml(importHref)}">一键导入</a>
-        <button type="button" class="btn" data-copy="${escapeHtml(targetUrl)}">复制直链</button>
-      </div>
-    </div>`;
+    </button>`;
   }).join('\n');
 
   const nodesSectionHtml = renderNodesPreviewSection(previewNodes);
@@ -342,12 +385,20 @@ export function renderReadOnlySubLandingHtml(
     .bar > span { display:block; height:100%; background:${barColor}; width:${pct}%; border-radius:999px; transition:width .25s ease; }
     .universal { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
     .universal input { flex:1; min-width:220px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--subtle); color:var(--fg); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:12px; margin-bottom:16px; }
-    .client-card { border:1px solid var(--border); border-radius:14px; padding:14px 16px; background:var(--card); box-shadow:var(--shadow); }
-    .client-head { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px; }
-    .badge { font-size:11px; padding:2px 9px; border-radius:999px; border:1px solid var(--border); background:var(--subtle); color:var(--muted); font-family:ui-monospace,monospace; }
-    .desc { font-size:11px; color:var(--muted); margin:6px 0 12px; }
-    .actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:10px; }
+    .client-card { appearance:none; width:100%; text-align:left; font-family:inherit; color:inherit; border:1px solid var(--border); border-radius:12px; padding:13px 14px; background:var(--subtle); display:flex; flex-direction:column; gap:6px; cursor:pointer; transition:border-color .15s,background .15s,box-shadow .15s; }
+    .client-card:hover { border-color:var(--primary); background:var(--card); }
+    .client-card.active { border-color:var(--primary); background:var(--primary-soft); box-shadow:0 0 0 2px var(--primary-soft); }
+    .client-card.active .badge { border-color:var(--primary); color:var(--primary); background:var(--card); }
+    .client-head { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px; width:100%; }
+    .badge { font-size:11px; padding:2px 9px; border-radius:999px; border:1px solid var(--border); background:var(--subtle); color:var(--muted); font-family:ui-monospace,monospace; white-space:nowrap; }
+    .desc { font-size:11.5px; color:var(--muted); margin:0; }
+    .sec-head-left { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .sec-title-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .filter-reset-btn { display:none; align-items:center; gap:4px; padding:2px 9px; border-radius:999px; border:1px solid var(--primary); background:var(--primary-soft); color:var(--primary); font-size:11px; font-weight:600; cursor:pointer; }
+    .filter-reset-btn.show { display:inline-flex; }
+    .search-input { padding:7px 11px; border-radius:9px; border:1px solid var(--border); background:var(--subtle); color:var(--fg); font-size:12px; min-width:200px; outline:none; }
+    .search-input:focus { border-color:var(--primary); }
     .btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:7px 12px; border-radius:9px; border:1px solid var(--border); background:var(--subtle); color:var(--fg); text-decoration:none; font-size:12px; cursor:pointer; font-weight:500; transition:border-color .15s,background .15s,color .15s; }
     .btn:hover { border-color:var(--primary); color:var(--primary); }
     .btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
@@ -361,10 +412,12 @@ export function renderReadOnlySubLandingHtml(
     .node-addr { font-size:11px; color:var(--muted); font-family:ui-monospace,monospace; margin-top:4px; word-break:break-all; }
     .pill { font-size:10px; padding:1px 7px; border-radius:999px; font-family:ui-monospace,monospace; font-weight:600; }
     .pill.proto { background:var(--primary-soft); color:var(--primary); }
+    .pill.tg { background:rgba(38,165,228,.16); color:#0284c7; }
     .pill.sec { border:1px solid var(--border); color:var(--fg); }
     .pill.trans { border:1px solid var(--border); color:var(--muted); }
     .node-actions { display:flex; gap:6px; flex-shrink:0; }
     .empty-tip { font-size:12px; color:var(--muted); margin:0; }
+    .empty-filter { padding:24px 14px; text-align:center; color:var(--muted); font-size:12.5px; border:1px dashed var(--border); border-radius:12px; }
     .foot { text-align:center; font-size:11px; color:var(--muted); margin-top:8px; }
     .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg); color:var(--bg); padding:8px 16px; border-radius:999px; font-size:12px; font-weight:500; opacity:0; pointer-events:none; transition:opacity .2s; z-index:60; }
     .toast.show { opacity:1; }
@@ -432,8 +485,16 @@ export function renderReadOnlySubLandingHtml(
       </div>
     </section>
 
-    <section class="grid">
-      ${cardsHtml}
+    <section class="card">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title">客户端支持筛选</h2>
+          <p class="sub">点击客户端查看其实际支持的节点，再次点击恢复展示全部</p>
+        </div>
+      </div>
+      <div class="grid">
+        ${cardsHtml}
+      </div>
     </section>
 
     ${nodesSectionHtml}
@@ -549,6 +610,72 @@ export function renderReadOnlySubLandingHtml(
       document.querySelectorAll('[data-copy]').forEach(function (btn) {
         bindCopyButton(btn, function () { return btn.getAttribute('data-copy') || ''; });
       });
+
+      // Interactive client compatibility filter + search box filter
+      var filterInput = document.getElementById('node-filter');
+      var countChip = document.getElementById('node-count-chip');
+      var resetBtn = document.getElementById('client-filter-reset');
+      var emptyHint = document.getElementById('nodes-filter-empty');
+      var activeClient = '';
+      var activeClientLabel = '';
+
+      function applyNodeFilters() {
+        var q = filterInput ? (filterInput.value || '').trim().toLowerCase() : '';
+        var rows = document.querySelectorAll('#nodes-list .node-row');
+        var visible = 0;
+        rows.forEach(function (row) {
+          var hay = row.getAttribute('data-search') || '';
+          var targets = (row.getAttribute('data-targets') || '').split(',');
+          var matchSearch = !q || hay.indexOf(q) !== -1;
+          var matchClient = !activeClient || targets.indexOf(activeClient) !== -1;
+          var show = matchSearch && matchClient;
+          row.style.display = show ? '' : 'none';
+          if (show) visible++;
+        });
+        if (countChip) {
+          countChip.textContent = (activeClient || q) ? (visible + ' / ' + rows.length + ' 个节点') : (rows.length + ' 个节点');
+        }
+        if (resetBtn) {
+          if (activeClient) {
+            resetBtn.textContent = activeClientLabel + ' · 点击显示全部 ×';
+            resetBtn.classList.add('show');
+          } else {
+            resetBtn.classList.remove('show');
+          }
+        }
+        if (emptyHint) {
+          emptyHint.style.display = (rows.length > 0 && visible === 0) ? '' : 'none';
+        }
+        document.querySelectorAll('[data-client-filter]').forEach(function (card) {
+          var isOn = activeClient && card.getAttribute('data-client-filter') === activeClient;
+          card.classList.toggle('active', !!isOn);
+          card.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+        });
+      }
+
+      document.querySelectorAll('[data-client-filter]').forEach(function (card) {
+        card.addEventListener('click', function () {
+          var target = card.getAttribute('data-client-filter') || '';
+          if (activeClient === target) {
+            activeClient = '';
+            activeClientLabel = '';
+          } else {
+            activeClient = target;
+            activeClientLabel = card.getAttribute('data-client-label') || target;
+          }
+          applyNodeFilters();
+        });
+      });
+      if (resetBtn) {
+        resetBtn.addEventListener('click', function () {
+          activeClient = '';
+          activeClientLabel = '';
+          applyNodeFilters();
+        });
+      }
+      if (filterInput) {
+        filterInput.addEventListener('input', applyNodeFilters);
+      }
 
       // Pure inline ISO/IEC 18004 QR Code Generator (Byte mode, ECC-L, Versions 1-20, Zero CDN)
       var QR_SPECS = [

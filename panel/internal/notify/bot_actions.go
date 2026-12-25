@@ -2,10 +2,15 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const defaultBotMenuAutoDeleteTTL = time.Minute
 
 // BotNodeSSHState summarizes one managed node for Telegram Bot SSH control menus.
 type BotNodeSSHState struct {
@@ -37,26 +42,61 @@ func (s *Service) SetBotActionHandler(h BotActionHandler) {
 	s.botActions = h
 }
 
-func (s *Service) registerBotCommands(ctx context.Context, apiBase, botToken string) {
-	payload := map[string]any{
-		"commands": []map[string]string{
-			{"command": "menu", "description": "打开面板与 SSH 快捷控制菜单"},
-			{"command": "panel", "description": "永久开启或关闭面板公网访问"},
-			{"command": "ssh", "description": "永久开启或关闭节点 SSH 端口"},
-		},
+func (s *Service) registerBotCommands(ctx context.Context, apiBase, botToken, chatID string) {
+	commands := []map[string]string{
+		{"command": "menu", "description": "打开面板与 SSH 快捷控制菜单"},
+		{"command": "panel", "description": "永久开启或关闭面板公网访问"},
+		{"command": "ssh", "description": "永久开启或关闭节点 SSH 端口"},
 	}
-	_ = s.postTelegramJSON(ctx, apiBase, botToken, "setMyCommands", payload)
+	_ = s.postTelegramJSON(ctx, apiBase, botToken, "setMyCommands", map[string]any{
+		"commands": commands,
+	})
+	if cid, err := strconv.ParseInt(strings.TrimSpace(chatID), 10, 64); err == nil && cid < 0 {
+		// Hide admin commands from non-admin members in this group/supergroup,
+		// while exposing them explicitly to chat administrators.
+		_ = s.postTelegramJSON(ctx, apiBase, botToken, "setMyCommands", map[string]any{
+			"scope": map[string]any{
+				"type":    "chat",
+				"chat_id": cid,
+			},
+			"commands": []map[string]string{},
+		})
+		_ = s.postTelegramJSON(ctx, apiBase, botToken, "setMyCommands", map[string]any{
+			"scope": map[string]any{
+				"type":    "chat_administrators",
+				"chat_id": cid,
+			},
+			"commands": commands,
+		})
+	}
 }
 
 func (s *Service) handleIncomingMessage(ctx context.Context, apiBase, botToken, allowedChatID, threadID string, msg *tgMessage) {
+	s.handleIncomingCommand(ctx, apiBase, botToken, allowedChatID, threadID, msg, false)
+}
+
+func (s *Service) handleIncomingChannelPost(ctx context.Context, apiBase, botToken, allowedChatID, threadID string, post *tgMessage) {
+	s.handleIncomingCommand(ctx, apiBase, botToken, allowedChatID, threadID, post, true)
+}
+
+func (s *Service) handleIncomingCommand(ctx context.Context, apiBase, botToken, allowedChatID, threadID string, msg *tgMessage, allowAnonChannelPost bool) {
 	if msg == nil {
-		return
-	}
-	if strconv.FormatInt(msg.Chat.ID, 10) != strings.TrimSpace(allowedChatID) {
 		return
 	}
 	text := strings.TrimSpace(msg.Text)
 	if !strings.HasPrefix(text, "/") {
+		return
+	}
+	var senderChatID int64
+	if msg.SenderChat != nil {
+		senderChatID = msg.SenderChat.ID
+	}
+	if ok, denyMsg := s.authorizeTelegramActor(ctx, apiBase, botToken, allowedChatID, msg.Chat.ID, msg.From, senderChatID, allowAnonChannelPost); !ok {
+		var fromID int64
+		if msg.From != nil {
+			fromID = msg.From.ID
+		}
+		slog.Info("telegram command ignored", "chat_id", msg.Chat.ID, "allowed_chat_id", allowedChatID, "from_id", fromID, "sender_chat_id", senderChatID, "cmd", strings.Fields(text)[0], "reason", denyMsg)
 		return
 	}
 	cmd := strings.Fields(text)[0]
@@ -69,12 +109,15 @@ func (s *Service) handleIncomingMessage(ctx context.Context, apiBase, botToken, 
 	case "/start", "/menu":
 		body, markup := s.renderMainMenu()
 		_ = s.sendBotMenuMessage(ctx, apiBase, botToken, allowedChatID, threadID, body, markup)
+		s.scheduleAutoDeleteMessage(ctx, apiBase, botToken, msg.Chat.ID, msg.MessageID)
 	case "/panel":
 		body, markup := s.renderPanelAccessMenu(ctx)
 		_ = s.sendBotMenuMessage(ctx, apiBase, botToken, allowedChatID, threadID, body, markup)
+		s.scheduleAutoDeleteMessage(ctx, apiBase, botToken, msg.Chat.ID, msg.MessageID)
 	case "/ssh":
 		body, markup := s.renderSSHNodesMenu(ctx)
 		_ = s.sendBotMenuMessage(ctx, apiBase, botToken, allowedChatID, threadID, body, markup)
+		s.scheduleAutoDeleteMessage(ctx, apiBase, botToken, msg.Chat.ID, msg.MessageID)
 	}
 }
 
@@ -82,6 +125,10 @@ func (s *Service) handleBotMenuCallback(ctx context.Context, apiBase, botToken s
 	data := strings.TrimSpace(cb.Data)
 	if !strings.HasPrefix(data, "bot:") {
 		return false
+	}
+	// Reset the 1-minute auto-delete timer whenever the admin interacts with the menu message.
+	if cb.Message != nil {
+		s.scheduleAutoDeleteMessage(ctx, apiBase, botToken, cb.Message.Chat.ID, cb.Message.MessageID)
 	}
 	parts := strings.Split(data, ":")
 	if len(parts) < 2 {
@@ -204,12 +251,13 @@ func (s *Service) renderPanelAccessMenu(ctx context.Context) (string, *tgInlineK
 		"🌐 面板公网访问控制\n\n面板端口: :%d\n外网访问: %s\n管理代理用户限制: %s",
 		st.ListenPort, pubStatus, proxyStatus,
 	)
+	actionBtn := tgInlineButton{Text: "🔒 永久关闭公网访问", CallbackData: "bot:panel:close"}
+	if st.BlockPublicPanel {
+		actionBtn = tgInlineButton{Text: "🌐 永久开启公网访问", CallbackData: "bot:panel:open"}
+	}
 	markup := &tgInlineKeyboardMarkup{
 		InlineKeyboard: [][]tgInlineButton{
-			{
-				{Text: "🌐 永久开启公网访问", CallbackData: "bot:panel:open"},
-				{Text: "🔒 关闭公网访问", CallbackData: "bot:panel:close"},
-			},
+			{actionBtn},
 			{
 				{Text: "⬅️ 返回主菜单", CallbackData: "bot:menu"},
 			},
@@ -287,12 +335,13 @@ func (s *Service) renderSingleNodeSSHMenu(ctx context.Context, nodeUUID string) 
 		"🔐 节点 SSH 端口控制\n\n节点: %s (%s)\nSSH 端口: :%d\n当前状态: %s",
 		target.Name, onlineText, target.SSHPort, sshStatus,
 	)
+	actionBtn := tgInlineButton{Text: "🔒 永久关闭 SSH", CallbackData: "bot:ssh:close:" + target.UUID}
+	if target.SSHLocked {
+		actionBtn = tgInlineButton{Text: "🔓 永久开启 SSH", CallbackData: "bot:ssh:open:" + target.UUID}
+	}
 	markup := &tgInlineKeyboardMarkup{
 		InlineKeyboard: [][]tgInlineButton{
-			{
-				{Text: "🔓 永久开启 SSH", CallbackData: "bot:ssh:open:" + target.UUID},
-				{Text: "🔒 永久关闭 SSH", CallbackData: "bot:ssh:close:" + target.UUID},
-			},
+			{actionBtn},
 			{
 				{Text: "⬅️ 返回节点列表", CallbackData: "bot:ssh"},
 			},
@@ -315,7 +364,70 @@ func (s *Service) sendBotMenuMessage(ctx context.Context, apiBase, botToken, cha
 	if markup != nil {
 		payload["reply_markup"] = markup
 	}
-	return s.postTelegramJSON(ctx, apiBase, botToken, "sendMessage", payload)
+	body, err := s.postTelegramJSONResp(ctx, apiBase, botToken, "sendMessage", payload)
+	if err != nil {
+		return err
+	}
+	var parsed struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			MessageID int64 `json:"message_id"`
+			Chat      struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && parsed.OK && parsed.Result.MessageID > 0 {
+		targetChatID := parsed.Result.Chat.ID
+		if targetChatID == 0 {
+			targetChatID, _ = strconv.ParseInt(strings.TrimSpace(chatID), 10, 64)
+		}
+		s.scheduleAutoDeleteMessage(ctx, apiBase, botToken, targetChatID, parsed.Result.MessageID)
+	}
+	return nil
+}
+
+func (s *Service) scheduleAutoDeleteMessage(ctx context.Context, apiBase, botToken string, chatID, messageID int64) {
+	if chatID == 0 || messageID <= 0 {
+		return
+	}
+	ttl := s.menuAutoDeleteTTL
+	if ttl <= 0 {
+		ttl = defaultBotMenuAutoDeleteTTL
+	}
+	key := fmt.Sprintf("%d:%d", chatID, messageID)
+
+	s.autoDeleteMu.Lock()
+	if s.autoDeleteTimers == nil {
+		s.autoDeleteTimers = make(map[string]*time.Timer)
+	}
+	if old, ok := s.autoDeleteTimers[key]; ok {
+		old.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(ttl, func() {
+		s.autoDeleteMu.Lock()
+		if s.autoDeleteTimers[key] == timer {
+			delete(s.autoDeleteTimers, key)
+		}
+		s.autoDeleteMu.Unlock()
+
+		if ctx.Err() != nil {
+			return
+		}
+		delCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_ = s.deleteTelegramMessage(delCtx, apiBase, botToken, chatID, messageID)
+	})
+	s.autoDeleteTimers[key] = timer
+	s.autoDeleteMu.Unlock()
+}
+
+func (s *Service) deleteTelegramMessage(ctx context.Context, apiBase, botToken string, chatID, messageID int64) error {
+	return s.postTelegramJSON(ctx, apiBase, botToken, "deleteMessage", map[string]any{
+		"chat_id":    chatID,
+		"message_id": messageID,
+	})
 }
 
 func (s *Service) editMessageText(ctx context.Context, apiBase, botToken string, chatID, messageID int64, text string, markup *tgInlineKeyboardMarkup) error {

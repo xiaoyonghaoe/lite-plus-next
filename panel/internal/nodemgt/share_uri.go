@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -147,11 +148,57 @@ func parseSSURI(raw string) (*OutboundInput, error) {
 }
 
 func parseURLBasedURI(scheme, raw string) (*OutboundInput, error) {
-	u, err := url.Parse(raw)
+	// Support Shadowrocket-style Base64 authority links, e.g.:
+	//   vless://<base64(encryption:uuid@host:port)>?obfs=xhttp&tls=1&peer=...&pbk=...&remarks=...
+	//   trojan://<base64(password@host:port)>?peer=...&remarks=...
+	normalizedRaw := raw
+	var shadowrocketEnc string
+	if idx := strings.Index(raw, "://"); idx > 0 {
+		rest := raw[idx+3:]
+		endAuth := len(rest)
+		for i, ch := range rest {
+			if ch == '?' || ch == '#' || ch == '/' {
+				endAuth = i
+				break
+			}
+		}
+		auth := rest[:endAuth]
+		suffix := rest[endAuth:]
+		if auth != "" && !strings.Contains(auth, "@") && !strings.Contains(auth, ":") {
+			if dec := strings.TrimSpace(decodeBase64Flex(auth)); strings.Contains(dec, "@") {
+				atIdx := strings.LastIndexByte(dec, '@')
+				left := dec[:atIdx]
+				right := dec[atIdx+1:]
+				if scheme == "vless" {
+					// Shadowrocket encodes "<encryption>:<uuid>@<host>:<port>" (e.g. "none:<uuid>" or "mlkem768x25519plus...:<uuid>").
+					if colonIdx := strings.LastIndexByte(left, ':'); colonIdx >= 0 {
+						encVal := strings.TrimSpace(left[:colonIdx])
+						uuidVal := strings.TrimSpace(left[colonIdx+1:])
+						if uuidVal != "" {
+							left = uuidVal
+							if encVal != "" && !strings.EqualFold(encVal, "none") && !strings.EqualFold(encVal, "auto") {
+								shadowrocketEnc = encVal
+							}
+						}
+					}
+					normalizedRaw = scheme + "://" + url.User(left).String() + "@" + right + suffix
+				} else if colonIdx := strings.IndexByte(left, ':'); colonIdx >= 0 {
+					normalizedRaw = scheme + "://" + url.UserPassword(left[:colonIdx], left[colonIdx+1:]).String() + "@" + right + suffix
+				} else {
+					normalizedRaw = scheme + "://" + url.User(left).String() + "@" + right + suffix
+				}
+			}
+		}
+	}
+
+	u, err := url.Parse(normalizedRaw)
 	if err != nil {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid share uri: "+err.Error())
 	}
-	host := u.Hostname()
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "invalid share uri: missing server host")
+	}
 	port, _ := strconv.Atoi(u.Port())
 	if port == 0 {
 		switch scheme {
@@ -176,12 +223,18 @@ func parseURLBasedURI(scheme, raw string) (*OutboundInput, error) {
 		proto = "socks"
 	}
 
+	q := u.Query()
 	tag := strings.TrimSpace(u.Fragment)
+	if tag == "" {
+		tag = strings.TrimSpace(q.Get("remarks"))
+	}
+	if tag == "" {
+		tag = strings.TrimSpace(q.Get("ps"))
+	}
 	if tag == "" {
 		tag = proto + "-" + host
 	}
 
-	q := u.Query()
 	settings := map[string]any{}
 	secrets := map[string]any{}
 
@@ -204,52 +257,124 @@ func parseURLBasedURI(scheme, raw string) (*OutboundInput, error) {
 		}
 	}
 
-	if v := q.Get("type"); v != "" {
-		settings["transport"] = v
+	if shadowrocketEnc != "" {
+		settings["vless_encryption"] = shadowrocketEnc
+	} else if enc := strings.TrimSpace(q.Get("encryption")); enc != "" && !strings.EqualFold(enc, "none") {
+		settings["vless_encryption"] = enc
 	}
-	if v := q.Get("security"); v != "" {
+
+	// Transport: prefer standard `type`, fall back to Shadowrocket `obfs` (for non-hysteria2 protocols).
+	tr := strings.ToLower(strings.TrimSpace(q.Get("type")))
+	if tr == "" && proto != "hysteria2" {
+		switch strings.ToLower(strings.TrimSpace(q.Get("obfs"))) {
+		case "websocket", "ws":
+			tr = "ws"
+		case "xhttp", "splithttp":
+			tr = "xhttp"
+		case "httpupgrade":
+			tr = "httpupgrade"
+		case "grpc":
+			tr = "grpc"
+		case "none", "tcp":
+			tr = "tcp"
+		}
+	}
+	if tr == "splithttp" {
+		tr = "xhttp"
+	}
+	if tr != "" {
+		settings["transport"] = tr
+	}
+
+	// Security: prefer standard `security`; infer `reality` when `pbk` is present, or `tls` on Shadowrocket `tls=1`.
+	if v := strings.ToLower(strings.TrimSpace(q.Get("security"))); v != "" {
 		settings["security"] = v
+	} else if strings.TrimSpace(q.Get("pbk")) != "" {
+		settings["security"] = "reality"
+	} else if tlsFlag := strings.TrimSpace(q.Get("tls")); tlsFlag == "1" || strings.EqualFold(tlsFlag, "true") {
+		settings["security"] = "tls"
 	} else if scheme == "https" || proto == "trojan" || proto == "hysteria2" || proto == "tuic" || proto == "anytls" {
 		settings["security"] = "tls"
 	}
-	if v := q.Get("sni"); v != "" {
+
+	if v := strings.TrimSpace(q.Get("sni")); v != "" {
+		settings["sni"] = v
+	} else if v := strings.TrimSpace(q.Get("peer")); v != "" {
 		settings["sni"] = v
 	}
-	if v := q.Get("flow"); v != "" {
+	if v := strings.TrimSpace(q.Get("flow")); v != "" {
 		settings["flow"] = v
 	}
-	if v := q.Get("fp"); v != "" {
+	if v := strings.TrimSpace(q.Get("fp")); v != "" {
+		settings["fingerprint"] = v
+	} else if v := strings.TrimSpace(q.Get("fingerprint")); v != "" {
 		settings["fingerprint"] = v
 	}
-	if v := q.Get("pbk"); v != "" {
+	if v := strings.TrimSpace(q.Get("pbk")); v != "" {
 		settings["reality_public_key"] = v
 	}
-	if v := q.Get("sid"); v != "" {
+	if v := strings.TrimSpace(q.Get("sid")); v != "" {
 		settings["reality_short_id"] = v
 	}
-	if v := q.Get("path"); v != "" {
-		tr := strings.ToLower(q.Get("type"))
-		if tr == "httpupgrade" || tr == "xhttp" || tr == "splithttp" {
+	if v := strings.TrimSpace(q.Get("spx")); v != "" {
+		settings["spider_x"] = v
+	}
+	if v := strings.TrimSpace(q.Get("keepalive")); v != "" {
+		settings["anytls_keepalive"] = v
+	}
+	if v := strings.TrimSpace(q.Get("path")); v != "" {
+		if tr == "httpupgrade" || tr == "xhttp" {
 			settings["http_path"] = v
 		} else {
 			settings["ws_path"] = v
 		}
 	}
-	if v := q.Get("host"); v != "" {
-		tr := strings.ToLower(q.Get("type"))
-		if tr == "httpupgrade" || tr == "xhttp" || tr == "splithttp" {
+	if v := strings.TrimSpace(q.Get("host")); v != "" {
+		if tr == "httpupgrade" || tr == "xhttp" {
 			settings["http_host"] = v
 		} else {
 			settings["ws_host"] = v
 		}
 	}
-	if v := q.Get("mode"); v != "" {
+	if v := strings.TrimSpace(q.Get("obfsParam")); v != "" {
+		if strings.HasPrefix(v, "{") {
+			var obj map[string]any
+			if json.Unmarshal([]byte(v), &obj) == nil {
+				for _, hk := range []string{"Host", "host"} {
+					if hv, ok := obj[hk].(string); ok && strings.TrimSpace(hv) != "" {
+						if tr == "httpupgrade" || tr == "xhttp" {
+							if _, exists := settings["http_host"]; !exists {
+								settings["http_host"] = strings.TrimSpace(hv)
+							}
+						} else if _, exists := settings["ws_host"]; !exists {
+							settings["ws_host"] = strings.TrimSpace(hv)
+						}
+					}
+				}
+			}
+			if tr == "xhttp" {
+				settings["xhttp_extra"] = v
+			}
+		} else {
+			if tr == "httpupgrade" || tr == "xhttp" {
+				if _, exists := settings["http_host"]; !exists {
+					settings["http_host"] = v
+				}
+			} else if _, exists := settings["ws_host"]; !exists {
+				settings["ws_host"] = v
+			}
+		}
+	}
+	if v := strings.TrimSpace(q.Get("extra")); v != "" {
+		settings["xhttp_extra"] = v
+	}
+	if v := strings.TrimSpace(q.Get("mode")); v != "" {
 		settings["http_mode"] = v
 	}
-	if v := q.Get("serviceName"); v != "" {
+	if v := strings.TrimSpace(q.Get("serviceName")); v != "" {
 		settings["grpc_service"] = v
 	}
-	if v := q.Get("alpn"); v != "" {
+	if v := strings.TrimSpace(q.Get("alpn")); v != "" {
 		settings["alpn"] = v
 	}
 	if v := q.Get("insecure"); v == "1" || strings.EqualFold(v, "true") {
@@ -257,13 +382,15 @@ func parseURLBasedURI(scheme, raw string) (*OutboundInput, error) {
 	} else if v := q.Get("allowInsecure"); v == "1" || strings.EqualFold(v, "true") {
 		settings["insecure"] = true
 	}
-	if v := q.Get("obfs"); v != "" {
-		settings["obfs_type"] = v
+	if proto == "hysteria2" {
+		if v := strings.TrimSpace(q.Get("obfs")); v != "" {
+			settings["obfs_type"] = v
+		}
+		if v := strings.TrimSpace(q.Get("obfs-password")); v != "" {
+			settings["obfs_password"] = v
+		}
 	}
-	if v := q.Get("obfs-password"); v != "" {
-		settings["obfs_password"] = v
-	}
-	if v := q.Get("congestion_control"); v != "" {
+	if v := strings.TrimSpace(q.Get("congestion_control")); v != "" {
 		settings["congestion_control"] = v
 	}
 
@@ -297,4 +424,109 @@ func defaultIfEmpty(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// ParseShareURIForInbound parses a standard proxy share link into an external InboundInput draft
+// (subscription-only unmanaged inbound). When the parsed server host is itself a usable IP, it is
+// also suggested in Settings.EgressIPs for convenient landing-node firewall whitelist linkage.
+func ParseShareURIForInbound(raw string) (*InboundInput, error) {
+	ob, err := ParseShareURI(raw)
+	if err != nil {
+		return nil, err
+	}
+	strSetting := func(k string) string {
+		if ob.Settings == nil {
+			return ""
+		}
+		if v, ok := ob.Settings[k]; ok && v != nil {
+			return strings.TrimSpace(fmt.Sprintf("%v", v))
+		}
+		return ""
+	}
+	boolSetting := func(k string) bool {
+		if ob.Settings == nil {
+			return false
+		}
+		if v, ok := ob.Settings[k].(bool); ok {
+			return v
+		}
+		return false
+	}
+	strSecret := func(k string) string {
+		if ob.Secrets == nil {
+			return ""
+		}
+		if v, ok := ob.Secrets[k]; ok && v != nil {
+			return strings.TrimSpace(fmt.Sprintf("%v", v))
+		}
+		return ""
+	}
+
+	flow := strSetting("flow")
+	transport := strings.ToLower(strSetting("transport"))
+	if transport == "" {
+		switch ob.Protocol {
+		case "hysteria2", "tuic":
+			transport = "quic"
+		default:
+			transport = "tcp"
+		}
+	}
+	security := strings.ToLower(strSetting("security"))
+	if security == "" {
+		switch ob.Protocol {
+		case "trojan", "hysteria2", "tuic", "anytls":
+			security = "tls"
+		default:
+			security = "none"
+		}
+	}
+
+	st := InboundSettings{
+		SNI:               strSetting("sni"),
+		ALPN:              strSetting("alpn"),
+		Fingerprint:       strSetting("fingerprint"),
+		RealityPublicKey:  strSetting("reality_public_key"),
+		RealityShortID:    strSetting("reality_short_id"),
+		SpiderX:           strSetting("spider_x"),
+		WSPath:            strSetting("ws_path"),
+		WSHost:            strSetting("ws_host"),
+		GRPCService:       strSetting("grpc_service"),
+		HTTPPath:          strSetting("http_path"),
+		HTTPHost:          strSetting("http_host"),
+		HTTPMode:          strSetting("http_mode"),
+		SSMethod:          defaultIfEmpty(strSetting("ss_method"), strSetting("method")),
+		AnyTLSKeepalive:   strSetting("anytls_keepalive"),
+		ObfsType:          strSetting("obfs_type"),
+		ObfsPassword:      strSetting("obfs_password"),
+		CongestionControl: strSetting("congestion_control"),
+		VLESSEncryption:   strSetting("vless_encryption"),
+		XHTTPExtra:        strSetting("xhttp_extra"),
+		Insecure:          boolSetting("insecure"),
+	}
+	if addr, aerr := netip.ParseAddr(strings.TrimSpace(ob.Address)); aerr == nil {
+		addr = addr.Unmap()
+		if !addr.IsLoopback() && !addr.IsUnspecified() && !addr.IsLinkLocalUnicast() && !addr.IsMulticast() {
+			st.EgressIPs = []string{addr.String()}
+		}
+	}
+
+	enabled := true
+	return &InboundInput{
+		SourceType:       InboundSourceExternal,
+		Name:             ob.Tag,
+		Enabled:          &enabled,
+		Protocol:         ob.Protocol,
+		Core:             "external",
+		Port:             ob.Port,
+		Transport:        transport,
+		Security:         security,
+		Flow:             &flow,
+		ShareStrategy:    "other",
+		PublicHost:       ob.Address,
+		Settings:         st,
+		ExternalUUID:     strSecret("uuid"),
+		ExternalPassword: strSecret("password"),
+		ExternalUsername: strSecret("username"),
+	}, nil
 }

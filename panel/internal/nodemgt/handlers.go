@@ -30,6 +30,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	// Inbounds & Virtual Inbounds
 	mux.Handle("GET /api/v1/inbounds", readScoped(s.handleListInbounds))
 	mux.Handle("POST /api/v1/inbounds", operateScoped(s.handleCreateInbound(deps.Audit)))
+	mux.Handle("POST /api/v1/inbounds/parse-uri", readScoped(s.handleParseInboundShareURI))
 	mux.Handle("POST /api/v1/inbounds/reorder", operateScoped(s.handleReorderInbounds(deps.Audit)))
 	mux.Handle("POST /api/v1/inbounds/reality-probe", readScoped(s.handleRealityProbe))
 	mux.Handle("GET /api/v1/inbounds/reality-sni-catalog", readScoped(s.handleGetRealitySNICatalog))
@@ -250,6 +251,10 @@ func (s *Service) handleResyncInbound(auditSvc *audit.Service) http.HandlerFunc 
 			apierr.WriteError(w, err)
 			return
 		}
+		if inb.SourceType == InboundSourceExternal {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "external inbounds are not deployed to managed nodes and cannot be resynced"))
+			return
+		}
 		_ = s.PushNodeSnapshot(r.Context(), inb.NodeUUID)
 		s.attachInboundSyncState(inb)
 		recordAudit(r, auditSvc, "nodemgt.inbound.resync", "inbound", id, map[string]any{
@@ -258,6 +263,22 @@ func (s *Service) handleResyncInbound(auditSvc *audit.Service) http.HandlerFunc 
 		})
 		apierr.WriteJSON(w, http.StatusOK, inb)
 	}
+}
+
+func (s *Service) handleParseInboundShareURI(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URI string `json:"uri"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid json payload"))
+		return
+	}
+	draft, err := ParseShareURIForInbound(body.URI)
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, draft)
 }
 
 func (s *Service) handleReorderInbounds(auditSvc *audit.Service) http.HandlerFunc {

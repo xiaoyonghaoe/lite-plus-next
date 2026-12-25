@@ -553,16 +553,16 @@ func TestFullEndToEndAcceptanceSmoke(t *testing.T) {
 		t.Fatalf("create anytls outbound failed: %d %v", status, outRes)
 	}
 
-	// Cross-core xray -> anytls route MUST be blocked with CROSS_CORE_ROUTE_CONFLICT!
-	status, crossErr, _ := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/v1/routes", "", map[string]any{
-		"name":                "bad-cross-core",
+	// Cross-core xray -> anytls route now succeeds (transparent on-demand cross-core bridge on Agent).
+	status, crossRes, _ := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/v1/routes", "", map[string]any{
+		"name":                "xray-to-chicago-anytls",
 		"node_uuids":          []string{relayUUID},
 		"route_sources":       []map[string]any{{"inbound_id": xrayInbID}},
 		"domains":             []string{"geosite:openai"},
 		"target_outbound_tag": "to-chicago-anytls",
 	})
-	if status != http.StatusBadRequest || crossErr["code"] != "CROSS_CORE_ROUTE_CONFLICT" {
-		t.Fatalf("expected CROSS_CORE_ROUTE_CONFLICT (400), got status=%d body=%v", status, crossErr)
+	if status != http.StatusCreated {
+		t.Fatalf("expected cross-core route created (201), got status=%d body=%v", status, crossRes)
 	}
 
 	// Valid sing-box -> anytls route succeeds.

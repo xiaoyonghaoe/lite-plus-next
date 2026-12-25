@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
-import { authKeys, useInstallStatus, useMe } from './api/auth';
+import { authKeys, clearAuthenticatedQueryCache, useInstallStatus, useMe } from './api/auth';
 import { setUnauthorizedHandler } from './api/client';
 import { ConfirmDialogHost } from './components/ui/confirm-dialog';
 import { LoadingBar } from './components/ui/Feedback';
@@ -67,6 +67,7 @@ function RootGate() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      clearAuthenticatedQueryCache(qc);
       qc.setQueryData(authKeys.me, null);
     });
     return () => setUnauthorizedHandler(null);

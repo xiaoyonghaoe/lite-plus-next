@@ -129,20 +129,60 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
 
+		sqlText := string(content)
+		disableFK := strings.HasPrefix(strings.TrimSpace(sqlText), "-- no_foreign_keys")
+		if disableFK {
+			if _, err := s.DB.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+				return fmt.Errorf("disable foreign_keys for migration %s: %w", name, err)
+			}
+		}
+
 		tx, err := s.DB.BeginTx(ctx, nil)
 		if err != nil {
+			if disableFK {
+				_, _ = s.DB.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+			}
 			return fmt.Errorf("begin migration tx %s: %w", name, err)
 		}
-		if _, err := tx.ExecContext(ctx, string(content)); err != nil {
+		if _, err := tx.ExecContext(ctx, sqlText); err != nil {
 			_ = tx.Rollback()
+			if disableFK {
+				_, _ = s.DB.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+			}
 			return fmt.Errorf("exec migration %s: %w", name, err)
+		}
+		if disableFK {
+			rows, fkErr := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+			if fkErr != nil {
+				_ = tx.Rollback()
+				_, _ = s.DB.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+				return fmt.Errorf("foreign_key_check after migration %s: %w", name, fkErr)
+			}
+			hasViolation := rows.Next()
+			_ = rows.Close()
+			if hasViolation {
+				_ = tx.Rollback()
+				_, _ = s.DB.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+				return fmt.Errorf("foreign_key_check failed after migration %s", name)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)`, name, FormatUTC(NowUTC())); err != nil {
 			_ = tx.Rollback()
+			if disableFK {
+				_, _ = s.DB.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+			}
 			return fmt.Errorf("record migration %s: %w", name, err)
 		}
 		if err := tx.Commit(); err != nil {
+			if disableFK {
+				_, _ = s.DB.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+			}
 			return fmt.Errorf("commit migration %s: %w", name, err)
+		}
+		if disableFK {
+			if _, err := s.DB.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+				return fmt.Errorf("re-enable foreign_keys after migration %s: %w", name, err)
+			}
 		}
 	}
 	return nil

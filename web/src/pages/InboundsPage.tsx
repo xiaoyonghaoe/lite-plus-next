@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Check,
   Copy,
   Dices,
+  Globe,
   GripVertical,
+  Link2,
   Loader2,
   Pencil,
   Plus,
@@ -25,6 +29,8 @@ import {
   useDeleteInboundMutation,
   useDeleteVirtualInboundMutation,
   useInbounds,
+  useOutbounds,
+  useParseInboundUriMutation,
   useRealityBatchProbeMutation,
   useRealityProbeMutation,
   useRealitySniCatalog,
@@ -38,6 +44,7 @@ import {
 } from '../api/endpoints';
 import type {
   InboundItem,
+  InboundLinkedOutbound,
   InboundStaticAccount,
   RealityProbeResult,
   RealityScanTargetResult,
@@ -57,7 +64,7 @@ import {
   TableRow,
 } from '@/components/ui/card';
 import { EmptyState, FeedbackBanner, LoadingBar } from '@/components/ui/Feedback';
-import { Input, Textarea } from '@/components/ui/input';
+import { Input, SecretInput, Textarea } from '@/components/ui/input';
 import { Modal } from '@/components/ui/Modal';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { Pill } from '@/components/ui/Pill';
@@ -104,7 +111,26 @@ const PROTO_DISPLAY: Record<ProxyProtocol, string> = {
   tuic: 'TUIC',
   http: 'HTTP',
   socks: 'SOCKS5',
+  mtproto: 'MTProto',
 };
+
+function generateMtprotoFakeTlsSecret(domain: string): string {
+  const cleanDom = (domain.trim() || 'www.cloudflare.com').toLowerCase();
+  const keyBytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(keyBytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) keyBytes[i] = Math.floor(Math.random() * 256);
+  }
+  const domBytes = new TextEncoder().encode(cleanDom);
+  const all = new Uint8Array(1 + 16 + domBytes.length);
+  all[0] = 0xee;
+  all.set(keyBytes, 1);
+  all.set(domBytes, 17);
+  return Array.from(all)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 function randomBase64Key(byteLen: number): string {
   const bytes = new Uint8Array(byteLen);
@@ -157,7 +183,10 @@ interface InboundDraft {
   public_host: string;
   public_port: number;
   firewall_allow: boolean;
+  firewall_public: boolean;
   firewall_allow_nodes: string[];
+  firewall_allow_external_inbounds: string[];
+  firewall_linked_outbounds: InboundLinkedOutbound[];
   max_conns_per_ip: number;
   ss_method: string;
   ss_network: SsNetwork;
@@ -200,6 +229,10 @@ interface InboundDraft {
   zero_rtt_handshake: boolean;
   heartbeat: string;
   allow_transparent: boolean;
+  mtproto_domain: string;
+  mtproto_secret: string;
+  mtproto_ad_tag: string;
+  mtproto_outbound_tag: string;
   virtual_inbounds: VirtualInboundItem[];
 }
 
@@ -222,7 +255,10 @@ function makeNewDraft(defaultNodeUuid: string): InboundDraft {
     public_host: '',
     public_port: 0,
     firewall_allow: true,
+    firewall_public: true,
     firewall_allow_nodes: [],
+    firewall_allow_external_inbounds: [],
+    firewall_linked_outbounds: [],
     max_conns_per_ip: 200,
     ss_method: SS_2022_MULTIUSER_CIPHERS[0],
     ss_network: 'tcp,udp',
@@ -265,6 +301,10 @@ function makeNewDraft(defaultNodeUuid: string): InboundDraft {
     zero_rtt_handshake: false,
     heartbeat: '',
     allow_transparent: false,
+    mtproto_domain: 'www.cloudflare.com',
+    mtproto_secret: '',
+    mtproto_ad_tag: '',
+    mtproto_outbound_tag: '',
     virtual_inbounds: [],
   };
 }
@@ -306,7 +346,14 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     public_host: item.public_host ?? '',
     public_port: item.public_port ?? 0,
     firewall_allow: item.firewall_allow,
+    firewall_public:
+      item.firewall_public ??
+      (item.firewall_allow &&
+        (item.firewall_allow_nodes ?? []).length === 0 &&
+        (item.firewall_allow_external_inbounds ?? []).length === 0),
     firewall_allow_nodes: (item.firewall_allow_nodes ?? []).filter((u) => u && u !== item.node_uuid),
+    firewall_allow_external_inbounds: [...(item.firewall_allow_external_inbounds ?? [])],
+    firewall_linked_outbounds: [...(item.firewall_linked_outbounds ?? [])],
     max_conns_per_ip: item.max_conns_per_ip ?? 200,
     ss_method: item.settings.ss_method ?? SS_2022_MULTIUSER_CIPHERS[0],
     ss_network: item.settings.ss_network ?? 'tcp,udp',
@@ -349,16 +396,158 @@ function inboundToDraft(item: InboundItem): InboundDraft {
     zero_rtt_handshake: item.settings.zero_rtt_handshake ?? false,
     heartbeat: item.settings.heartbeat ?? '',
     allow_transparent: item.settings.allow_transparent ?? false,
+    mtproto_domain: item.settings.mtproto_domain ?? 'www.cloudflare.com',
+    mtproto_secret: item.mtproto_secret ?? '',
+    mtproto_ad_tag: item.settings.mtproto_ad_tag ?? '',
+    mtproto_outbound_tag: item.settings.mtproto_outbound_tag ?? '',
     virtual_inbounds: [...(item.virtual_inbounds ?? [])],
   };
 }
 
+interface ExternalInboundDraft {
+  id?: string;
+  name: string;
+  enabled: boolean;
+  sort_index: number;
+  protocol: Exclude<ProxyProtocol, 'mtproto'>;
+  public_host: string;
+  port: number;
+  transport: InboundTransport;
+  security: InboundSecurity;
+  flow: string;
+  ss_method: string;
+  external_uuid: string;
+  external_password: string;
+  external_username: string;
+  has_external_secret: boolean;
+  sni: string;
+  alpn: string;
+  fingerprint: string;
+  reality_public_key: string;
+  reality_short_id: string;
+  spider_x: string;
+  ws_path: string;
+  ws_host: string;
+  grpc_service: string;
+  http_path: string;
+  http_host: string;
+  http_mode: 'auto' | 'packet-up' | 'stream-up' | 'stream-one';
+  obfs_type: Hysteria2ObfsType;
+  obfs_password: string;
+  congestion_control: TuicCongestionControl;
+  anytls_keepalive: string;
+  vless_encryption: string;
+  xhttp_extra: string;
+  insecure: boolean;
+  egress_ips_text: string;
+  external_remark: string;
+}
+
+const EXTERNAL_PROTOCOLS: readonly Exclude<ProxyProtocol, 'mtproto'>[] = [
+  'vless',
+  'vmess',
+  'trojan',
+  'anytls',
+  'shadowsocks',
+  'hysteria2',
+  'tuic',
+  'http',
+  'socks',
+];
+
+function makeNewExternalDraft(sortIndex: number): ExternalInboundDraft {
+  return {
+    name: '',
+    enabled: true,
+    sort_index: sortIndex,
+    protocol: 'vless',
+    public_host: '',
+    port: 443,
+    transport: 'tcp',
+    security: 'reality',
+    flow: '',
+    ss_method: 'aes-256-gcm',
+    external_uuid: '',
+    external_password: '',
+    external_username: '',
+    has_external_secret: false,
+    sni: '',
+    alpn: '',
+    fingerprint: 'edge',
+    reality_public_key: '',
+    reality_short_id: '',
+    spider_x: '',
+    ws_path: '/',
+    ws_host: '',
+    grpc_service: '',
+    http_path: '/',
+    http_host: '',
+    http_mode: 'auto',
+    obfs_type: '',
+    obfs_password: '',
+    congestion_control: 'bbr',
+    anytls_keepalive: '',
+    vless_encryption: '',
+    xhttp_extra: '',
+    insecure: false,
+    egress_ips_text: '',
+    external_remark: '',
+  };
+}
+
+function externalInboundToDraft(item: InboundItem): ExternalInboundDraft {
+  const proto = item.protocol === 'mtproto' ? 'vless' : item.protocol;
+  const cc = item.settings.congestion_control;
+  return {
+    id: item.id,
+    name: item.name,
+    enabled: item.enabled,
+    sort_index: item.sort_index,
+    protocol: proto,
+    public_host: item.public_host ?? '',
+    port: item.port || 443,
+    transport: item.transport || 'tcp',
+    security: item.security || 'none',
+    flow: item.flow ?? '',
+    ss_method: item.settings.ss_method || 'aes-256-gcm',
+    external_uuid: '',
+    external_password: '',
+    external_username: '',
+    has_external_secret: Boolean(item.has_external_secret),
+    sni: item.settings.sni || item.settings.tls_domain || '',
+    alpn: item.settings.alpn || '',
+    fingerprint: item.settings.fingerprint || 'edge',
+    reality_public_key: item.reality_public_key || item.settings.reality_public_key || '',
+    reality_short_id: item.settings.reality_short_id || '',
+    spider_x: item.settings.spider_x || '',
+    ws_path: item.settings.ws_path || '/',
+    ws_host: item.settings.ws_host || '',
+    grpc_service: item.settings.grpc_service || '',
+    http_path: item.settings.http_path || '/',
+    http_host: item.settings.http_host || '',
+    http_mode: item.settings.http_mode || 'auto',
+    obfs_type: item.settings.obfs_type === 'salamander' ? 'salamander' : '',
+    obfs_password: item.settings.obfs_password || '',
+    congestion_control: cc === 'cubic' || cc === 'new_reno' ? cc : 'bbr',
+    anytls_keepalive: item.settings.anytls_keepalive || '',
+    vless_encryption: item.settings.vless_encryption || '',
+    xhttp_extra: item.settings.xhttp_extra || '',
+    insecure: Boolean(item.settings.insecure),
+    egress_ips_text: (item.settings.egress_ips ?? []).join('\n'),
+    external_remark: item.settings.external_remark || '',
+  };
+}
+
 export function InboundsPage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const inboundsQuery = useInbounds();
   const serversQuery = useServers();
+  const outboundsQuery = useOutbounds();
   const certsQuery = useCerts();
   const decoysQuery = useDecoySites();
   const upsertMutation = useUpsertInboundMutation();
+  const parseInboundUriMutation = useParseInboundUriMutation();
   const reorderMutation = useReorderInboundsMutation();
   const resyncMutation = useResyncInboundMutation();
   const toggleMutation = useToggleInboundMutation();
@@ -378,6 +567,13 @@ export function InboundsPage() {
   const [dragInboundId, setDragInboundId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [externalModalOpen, setExternalModalOpen] = useState(false);
+  const [externalDraft, setExternalDraft] = useState<ExternalInboundDraft>(() =>
+    makeNewExternalDraft(1),
+  );
+  const [extShareUri, setExtShareUri] = useState('');
+  const [extImportHint, setExtImportHint] = useState<string | null>(null);
+  const [extModalError, setExtModalError] = useState<unknown>(null);
   const [activeTab, setActiveTab] = useState<ModalTab>('basic');
   const [draft, setDraft] = useState<InboundDraft>(() => makeNewDraft(''));
   const [newVirtName, setNewVirtName] = useState('');
@@ -435,10 +631,19 @@ export function InboundsPage() {
     [inbounds],
   );
 
+  const externalInbounds = useMemo(
+    () => sortedInbounds.filter((i) => i.source_type === 'external'),
+    [sortedInbounds],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return sortedInbounds.filter((inb) => {
-      if (nodeFilter !== 'all' && inb.node_uuid !== nodeFilter) return false;
+      if (nodeFilter === '__external__') {
+        if (inb.source_type !== 'external') return false;
+      } else if (nodeFilter !== 'all' && inb.node_uuid !== nodeFilter) {
+        return false;
+      }
       if (protoFilter !== 'all' && inb.protocol !== protoFilter) return false;
       if (!q) return true;
       const virtMatch = inb.virtual_inbounds.some((v) => v.name.toLowerCase().includes(q));
@@ -446,11 +651,18 @@ export function InboundsPage() {
         inb.name.toLowerCase().includes(q) ||
         inb.protocol.toLowerCase().includes(q) ||
         (inb.public_host ?? '').toLowerCase().includes(q) ||
+        (inb.settings.egress_ips ?? []).some((ip) => ip.toLowerCase().includes(q)) ||
         String(inb.port).includes(q) ||
         virtMatch
       );
     });
   }, [sortedInbounds, nodeFilter, protoFilter, search]);
+
+  const activeLinkedOutboundCount = useMemo(
+    () =>
+      draft.firewall_linked_outbounds.filter((o) => o.enabled && (o.nodes?.length ?? 0) > 0).length,
+    [draft.firewall_linked_outbounds],
+  );
 
   const cap = useMemo(
     () =>
@@ -461,7 +673,11 @@ export function InboundsPage() {
         security: draft.security,
         ssNetwork: draft.ss_network,
         flow: draft.flow,
-        firewallAllowNodesCount: draft.firewall_allow ? draft.firewall_allow_nodes.length : 0,
+        firewallAllowNodesCount: draft.firewall_public
+          ? 0
+          : draft.firewall_allow_nodes.length +
+            draft.firewall_allow_external_inbounds.length +
+            activeLinkedOutboundCount,
       }),
     [
       draft.protocol,
@@ -470,8 +686,10 @@ export function InboundsPage() {
       draft.security,
       draft.ss_network,
       draft.flow,
-      draft.firewall_allow,
+      draft.firewall_public,
       draft.firewall_allow_nodes.length,
+      draft.firewall_allow_external_inbounds.length,
+      activeLinkedOutboundCount,
     ],
   );
 
@@ -488,16 +706,18 @@ export function InboundsPage() {
           port: draft.port,
           ss_network: draft.ss_network,
         },
-        inbounds.map((i) => ({
-          id: i.id,
-          node_uuid: i.node_uuid,
-          name: i.name,
-          enabled: i.enabled,
-          protocol: i.protocol,
-          stack: i.stack,
-          port: i.port,
-          ss_network: i.settings.ss_network,
-        })),
+        inbounds
+          .filter((i) => i.source_type !== 'external')
+          .map((i) => ({
+            id: i.id,
+            node_uuid: i.node_uuid,
+            name: i.name,
+            enabled: i.enabled,
+            protocol: i.protocol,
+            stack: i.stack,
+            port: i.port,
+            ss_network: i.settings.ss_network,
+          })),
       ),
     [draft, inbounds],
   );
@@ -531,7 +751,7 @@ export function InboundsPage() {
     const nextCore = getDefaultCore(nextProto);
     const nextTransports = getSupportedTransports(nextProto, nextCore);
     const nextTransport = nextTransports[0] ?? 'tcp';
-    const nextSecs = getSupportedSecurities(nextProto, nextTransport);
+    const nextSecs = getSupportedSecurities(nextProto, nextTransport, nextCore);
     const nextSec = nextSecs.includes('reality')
       ? 'reality'
       : nextSecs.includes('tls')
@@ -560,7 +780,12 @@ export function InboundsPage() {
   };
 
   const handleSecurityChange = (nextSec: InboundSecurity) => {
-    const nextTransport = nextSec === 'reality' ? 'tcp' : draft.transport;
+    const currentSupports = getSupportedSecurities(
+      draft.protocol,
+      draft.transport,
+      draft.core,
+    ).includes(nextSec);
+    const nextTransport = currentSupports ? draft.transport : 'tcp';
     const nextCap = evaluateInboundCapabilities({
       protocol: draft.protocol,
       core: draft.core,
@@ -634,6 +859,7 @@ export function InboundsPage() {
     nextDraft.sort_index = inbounds.length + 1;
     if (isFirewallCapabilityUnsupported(firstSrv)) {
       nextDraft.firewall_allow = false;
+      nextDraft.firewall_public = false;
     }
     setDraft(nextDraft);
     setActiveTab('basic');
@@ -650,7 +876,23 @@ export function InboundsPage() {
     setModalOpen(true);
   };
 
+  const openNewExternal = () => {
+    setExternalDraft(makeNewExternalDraft(inbounds.length + 1));
+    setExtShareUri('');
+    setExtImportHint(null);
+    setExtModalError(null);
+    setExternalModalOpen(true);
+  };
+
   const openEdit = (inb: InboundItem, focusVirtId?: number) => {
+    if (inb.source_type === 'external') {
+      setExternalDraft(externalInboundToDraft(inb));
+      setExtShareUri('');
+      setExtImportHint(null);
+      setExtModalError(null);
+      setExternalModalOpen(true);
+      return;
+    }
     setDraft(inboundToDraft(inb));
     setActiveTab('basic');
     setVirtErr(null);
@@ -672,6 +914,90 @@ export function InboundsPage() {
       setEditingVirtId(null);
     }
     setModalOpen(true);
+  };
+
+  // Support deep-link ?edit=<inbound_id> (e.g. from FirewallPage rules or dynamic protection policies)
+  useEffect(() => {
+    const editId = searchParams.get('edit');
+    if (!editId || !inboundsQuery.data) return;
+    const target = inbounds.find((i) => i.id === editId);
+    if (target) {
+      openEdit(target);
+    }
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('edit');
+    setSearchParams(nextParams, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, inboundsQuery.data]);
+
+  const handleRequestDeleteInbound = (inb: InboundItem) => {
+    const linkedOutboundsMap = new Map<
+      string,
+      { tag: string; firewallAutoAllow: boolean; enabled: boolean }
+    >();
+    for (const o of outboundsQuery.data ?? []) {
+      if (o.source_inbound_id === inb.id) {
+        linkedOutboundsMap.set(o.id, {
+          tag: o.tag || o.id.slice(0, 8),
+          firewallAutoAllow: Boolean(o.firewall_auto_allow),
+          enabled: o.enabled,
+        });
+      }
+    }
+    for (const lo of inb.firewall_linked_outbounds ?? []) {
+      const existing = linkedOutboundsMap.get(lo.outbound_id);
+      linkedOutboundsMap.set(lo.outbound_id, {
+        tag: lo.tag || existing?.tag || lo.outbound_id.slice(0, 8),
+        firewallAutoAllow: true,
+        enabled: lo.enabled,
+      });
+    }
+    const linkedOutboundsList = Array.from(linkedOutboundsMap.values());
+
+    const referencingLandings =
+      inb.source_type === 'external'
+        ? inbounds.filter(
+            (x) =>
+              x.source_type !== 'external' &&
+              (x.firewall_allow_external_inbounds ?? []).includes(inb.id),
+          )
+        : [];
+
+    const warningParts: string[] = [];
+    if (linkedOutboundsList.length > 0) {
+      const labels = linkedOutboundsList.map((o) => {
+        const flags: string[] = [];
+        if (o.firewallAutoAllow) flags.push('已开防火墙白名单');
+        if (!o.enabled) flags.push('已禁用');
+        return flags.length > 0 ? `「${o.tag}」(${flags.join('·')})` : `「${o.tag}」`;
+      });
+      warningParts.push(
+        `⚠️ 当前有 ${linkedOutboundsList.length} 个关联出站指向此入站：${labels.join('、')}。删除后这些出站将无法继续连通此入站，且相关防火墙白名单联动会被自动解除。`,
+      );
+    }
+    if (referencingLandings.length > 0) {
+      const names = referencingLandings.map((x) => `「${x.name}」`).join('、');
+      warningParts.push(
+        `⚠️ 当前有 ${referencingLandings.length} 个自有落地入站引用了此非托管入站的出口 IP 白名单：${names}，删除后将从这些落地机防火墙白名单中移除。`,
+      );
+    }
+
+    const description =
+      warningParts.length > 0
+        ? `${warningParts.join('\n')}\n确认继续删除入站「${inb.name}」？`
+        : `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`;
+
+    void confirmAction({
+      title: linkedOutboundsList.length > 0 ? '删除入站（存在关联出站）' : '删除入站',
+      description,
+      confirmText: '确认删除',
+    }).then((ok) => {
+      if (!ok) return;
+      deleteMutation.mutate(inb.id, {
+        onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
+        onError: (err) => setErrorState(err),
+      });
+    });
   };
 
   const handleDropReorder = (sourceId: string, targetId: string) => {
@@ -881,18 +1207,178 @@ export function InboundsPage() {
     setPendingDeleteVirt(null);
   };
 
-  const handleToggleAllowNode = (uuid: string) => {
+  const handleToggleAllowExternalInbound = (extId: string) => {
     setDraft((prev) => {
-      const exists = prev.firewall_allow_nodes.includes(uuid);
-      const nextNodes = exists
-        ? prev.firewall_allow_nodes.filter((id) => id !== uuid)
-        : [...prev.firewall_allow_nodes, uuid];
+      const exists = prev.firewall_allow_external_inbounds.includes(extId);
+      const next = exists
+        ? prev.firewall_allow_external_inbounds.filter((id) => id !== extId)
+        : [...prev.firewall_allow_external_inbounds, extId];
       return {
         ...prev,
-        firewall_allow_nodes: nextNodes,
-        max_conns_per_ip: nextNodes.length > 0 ? 0 : prev.max_conns_per_ip || 200,
+        firewall_allow_external_inbounds: next,
+        max_conns_per_ip: next.length > 0 ? 0 : prev.max_conns_per_ip || 200,
       };
     });
+  };
+
+  const handleParseExternalUri = async () => {
+    const trimmed = extShareUri.trim();
+    if (!trimmed) return;
+    setExtModalError(null);
+    try {
+      const parsed = await parseInboundUriMutation.mutateAsync(trimmed);
+      const st = parsed.settings ?? {};
+      const nextProto = (
+        parsed.protocol && parsed.protocol !== 'mtproto' ? parsed.protocol : 'vless'
+      ) as Exclude<ProxyProtocol, 'mtproto'>;
+      const cc = st.congestion_control;
+      const hostTrim = (parsed.public_host ?? '').trim();
+      const isIPLiteral =
+        /^(\d{1,3}\.){3}\d{1,3}$/.test(hostTrim) ||
+        (hostTrim.includes(':') && /^[0-9a-fA-F:]+$/.test(hostTrim));
+      const detectedEgress =
+        (st.egress_ips ?? []).length > 0
+          ? (st.egress_ips ?? [])
+          : isIPLiteral
+            ? [hostTrim]
+            : [];
+      setExternalDraft((prev) => ({
+        ...prev,
+        name: parsed.name || prev.name,
+        protocol: nextProto,
+        public_host: parsed.public_host ?? prev.public_host,
+        port: parsed.port ?? prev.port,
+        transport: parsed.transport ?? prev.transport,
+        security: parsed.security ?? prev.security,
+        flow: parsed.flow ?? '',
+        ss_method: st.ss_method || prev.ss_method,
+        external_uuid: parsed.external_uuid ?? '',
+        external_password: parsed.external_password ?? '',
+        external_username: parsed.external_username ?? '',
+        sni: st.sni || '',
+        alpn: st.alpn || '',
+        fingerprint: st.fingerprint || 'edge',
+        reality_public_key: st.reality_public_key || '',
+        reality_short_id: st.reality_short_id || '',
+        spider_x: st.spider_x || '',
+        ws_path: st.ws_path || '/',
+        ws_host: st.ws_host || '',
+        grpc_service: st.grpc_service || '',
+        http_path: st.http_path || '/',
+        http_host: st.http_host || '',
+        http_mode: st.http_mode || 'auto',
+        obfs_type: st.obfs_type === 'salamander' ? 'salamander' : '',
+        obfs_password: st.obfs_password || '',
+        congestion_control: cc === 'cubic' || cc === 'new_reno' ? cc : 'bbr',
+        anytls_keepalive: st.anytls_keepalive || '',
+        vless_encryption: st.vless_encryption || '',
+        xhttp_extra: st.xhttp_extra || '',
+        insecure: Boolean(st.insecure),
+        egress_ips_text: detectedEgress.length > 0 ? detectedEgress.join('\n') : prev.egress_ips_text,
+      }));
+      setExtImportHint(
+        `✓ 已解析 ${nextProto.toUpperCase()} (${parsed.public_host}:${parsed.port})${
+          detectedEgress.length > 0
+            ? ` · 已自动写入下方出口 IP：${detectedEgress.join(', ')}`
+            : ' · 服务器地址为域名，如需防火墙联动请手动填写下方出口 IP'
+        }`,
+      );
+    } catch (err) {
+      setExtModalError(err);
+    }
+  };
+
+  const handleSaveExternal = async () => {
+    setExtModalError(null);
+    setErrorState(null);
+    setNotice(null);
+    if (!externalDraft.name.trim()) {
+      setExtModalError(new Error('请填写「外部入站名称」'));
+      return;
+    }
+    if (!externalDraft.public_host.trim()) {
+      setExtModalError(new Error('请填写「服务器地址 / 域名」'));
+      return;
+    }
+    if (!Number.isInteger(externalDraft.port) || externalDraft.port < 1 || externalDraft.port > 65535) {
+      setExtModalError(new Error('端口必须是 1 ~ 65535 之间的整数'));
+      return;
+    }
+    const egressIps = externalDraft.egress_ips_text
+      .split(/[\n,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      await upsertMutation.mutateAsync({
+        id: externalDraft.id,
+        source_type: 'external',
+        name: externalDraft.name.trim(),
+        enabled: externalDraft.enabled,
+        sort_index: externalDraft.sort_index,
+        protocol: externalDraft.protocol,
+        core: 'external',
+        public_host: externalDraft.public_host.trim(),
+        port: externalDraft.port,
+        transport: externalDraft.transport,
+        security: externalDraft.security,
+        flow: externalDraft.flow.trim(),
+        share_strategy: 'other',
+        external_uuid: externalDraft.external_uuid.trim() || undefined,
+        external_password: externalDraft.external_password.trim() || undefined,
+        external_username: externalDraft.external_username.trim() || undefined,
+        settings: {
+          ss_method: externalDraft.protocol === 'shadowsocks' ? externalDraft.ss_method.trim() : undefined,
+          sni: externalDraft.sni.trim() || undefined,
+          alpn: externalDraft.alpn.trim() || undefined,
+          fingerprint: externalDraft.security === 'reality' ? externalDraft.fingerprint || 'edge' : undefined,
+          reality_public_key:
+            externalDraft.security === 'reality' ? externalDraft.reality_public_key.trim() : undefined,
+          reality_short_id:
+            externalDraft.security === 'reality' ? externalDraft.reality_short_id.trim() : undefined,
+          spider_x: externalDraft.security === 'reality' ? externalDraft.spider_x.trim() : undefined,
+          ws_path: externalDraft.transport === 'ws' ? externalDraft.ws_path.trim() || '/' : undefined,
+          ws_host: externalDraft.transport === 'ws' ? externalDraft.ws_host.trim() : undefined,
+          grpc_service:
+            externalDraft.transport === 'grpc' ? externalDraft.grpc_service.trim() : undefined,
+          http_path:
+            externalDraft.transport === 'httpupgrade' || externalDraft.transport === 'xhttp'
+              ? externalDraft.http_path.trim() || '/'
+              : undefined,
+          http_host:
+            externalDraft.transport === 'httpupgrade' || externalDraft.transport === 'xhttp'
+              ? externalDraft.http_host.trim()
+              : undefined,
+          http_mode: externalDraft.transport === 'xhttp' ? externalDraft.http_mode : undefined,
+          obfs_type:
+            externalDraft.protocol === 'hysteria2' && externalDraft.obfs_type
+              ? externalDraft.obfs_type
+              : undefined,
+          obfs_password:
+            externalDraft.protocol === 'hysteria2' && externalDraft.obfs_type === 'salamander'
+              ? externalDraft.obfs_password.trim()
+              : undefined,
+          congestion_control:
+            externalDraft.protocol === 'tuic' ? externalDraft.congestion_control : undefined,
+          anytls_keepalive:
+            externalDraft.protocol === 'anytls' ? externalDraft.anytls_keepalive.trim() : undefined,
+          vless_encryption:
+            externalDraft.protocol === 'vless' && externalDraft.vless_encryption.trim()
+              ? externalDraft.vless_encryption.trim()
+              : undefined,
+          xhttp_extra:
+            externalDraft.transport === 'xhttp' && externalDraft.xhttp_extra.trim()
+              ? externalDraft.xhttp_extra.trim()
+              : undefined,
+          insecure: externalDraft.insecure,
+          egress_ips: egressIps,
+          external_remark: externalDraft.external_remark.trim() || undefined,
+        },
+      });
+      setExternalModalOpen(false);
+      setNotice(`外部入站「${externalDraft.name.trim()}」已保存（仅用于订阅下发，不推送给节点 Agent）`);
+    } catch (err) {
+      setExtModalError(err);
+    }
   };
 
   const handleSave = async () => {
@@ -1024,14 +1510,17 @@ export function InboundsPage() {
         share_strategy: draft.share_strategy,
         public_host: draft.public_host.trim(),
         public_port: draft.public_port,
-        firewall_allow: draft.firewall_allow,
-        firewall_allow_nodes: draft.firewall_allow
-          ? draft.firewall_allow_nodes.filter((u) => u && u !== draft.node_uuid)
-          : [],
+        firewall_public: draft.firewall_public,
+        firewall_allow_nodes: draft.firewall_allow_nodes.filter((u) => u && u !== draft.node_uuid),
+        firewall_allow_external_inbounds: draft.firewall_allow_external_inbounds,
         max_conns_per_ip: cap.supportsTcpConnLimit ? Math.max(0, draft.max_conns_per_ip) : 0,
         ss_server_key:
           draft.protocol === 'shadowsocks' && draft.ss_server_key.trim()
             ? draft.ss_server_key.trim()
+            : undefined,
+        mtproto_secret:
+          draft.protocol === 'mtproto' && draft.mtproto_secret.trim()
+            ? draft.mtproto_secret.trim()
             : undefined,
         accounts: cleanedAccounts.length > 0 ? cleanedAccounts : undefined,
         settings: {
@@ -1078,6 +1567,18 @@ export function InboundsPage() {
           zero_rtt_handshake: isTuic ? draft.zero_rtt_handshake : undefined,
           heartbeat: isTuic && draft.heartbeat.trim() ? draft.heartbeat.trim() : undefined,
           allow_transparent: cap.showAllowTransparent ? draft.allow_transparent : false,
+          mtproto_domain:
+            draft.protocol === 'mtproto'
+              ? draft.mtproto_domain.trim() || 'www.cloudflare.com'
+              : undefined,
+          mtproto_ad_tag:
+            draft.protocol === 'mtproto' && draft.mtproto_ad_tag.trim()
+              ? draft.mtproto_ad_tag.trim()
+              : undefined,
+          mtproto_outbound_tag:
+            draft.protocol === 'mtproto' && draft.mtproto_outbound_tag.trim()
+              ? draft.mtproto_outbound_tag.trim()
+              : undefined,
         },
       });
       if (!draft.id && saved?.id && draft.virtual_inbounds.length > 0) {
@@ -1230,6 +1731,7 @@ export function InboundsPage() {
               className="w-full sm:w-36"
               options={[
                 { value: 'all', label: '全部节点' },
+                { value: '__external__', label: '外部入站（非托管）' },
                 ...servers.map((s) => ({ value: s.uuid, label: s.name })),
               ]}
             />
@@ -1244,10 +1746,16 @@ export function InboundsPage() {
               ]}
             />
           </div>
-          <Button onClick={openNew} className="w-full sm:w-auto">
-            <Plus className="h-3.5 w-3.5" />
-            新建入站
-          </Button>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <Button variant="outline" onClick={openNewExternal} className="flex-1 sm:flex-initial">
+              <Globe className="h-3.5 w-3.5" />
+              录入外部入站
+            </Button>
+            <Button onClick={openNew} className="flex-1 sm:flex-initial">
+              <Plus className="h-3.5 w-3.5" />
+              新建入站
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -1324,29 +1832,51 @@ export function InboundsPage() {
             </TableHeader>
             <TableBody>
               {filtered.map((inb) => {
+                const isExternal = inb.source_type === 'external';
+                const linkedOutboundsCount = (inb.firewall_linked_outbounds ?? []).filter(
+                  (o) => o.enabled && (o.nodes?.length ?? 0) > 0,
+                ).length;
+                const linkedExtCount = (inb.firewall_allow_external_inbounds ?? []).length;
+                const legacyNodesCount = (inb.firewall_allow_nodes ?? []).length;
+                const totalWhitelistSources =
+                  linkedOutboundsCount + linkedExtCount + legacyNodesCount;
+                const isPublicFw =
+                  inb.firewall_public ?? (inb.firewall_allow && totalWhitelistSources === 0);
                 const secVariant =
-                  inb.security === 'reality'
+                  inb.protocol === 'mtproto'
                     ? 'primary'
-                    : inb.security === 'tls'
-                      ? 'success'
-                      : 'muted';
+                    : inb.security === 'reality'
+                      ? 'primary'
+                      : inb.security === 'tls'
+                        ? 'success'
+                        : 'muted';
                 const secLabel =
-                  inb.security === 'reality'
-                    ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : ''}`
-                    : inb.security === 'tls'
-                      ? inb.settings.fallback ||
-                        inb.settings.masquerade ||
-                        inb.settings.fallback_enabled
-                        ? 'TLS · 明文回落 :8080'
-                        : 'TLS'
-                      : 'NONE';
+                  inb.protocol === 'mtproto'
+                    ? `Fake-TLS · ${inb.settings.mtproto_domain || 'www.cloudflare.com'}${
+                        inb.settings.mtproto_outbound_tag
+                          ? ` → ${inb.settings.mtproto_outbound_tag}`
+                          : ''
+                      }`
+                    : inb.security === 'reality'
+                      ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : inb.settings.sni ? ` · ${inb.settings.sni}` : ''}`
+                      : inb.security === 'tls'
+                        ? inb.settings.fallback ||
+                          inb.settings.masquerade ||
+                          inb.settings.fallback_enabled
+                          ? 'TLS · 明文回落 :8080'
+                          : inb.settings.insecure
+                            ? 'TLS · 跳过证书'
+                            : 'TLS'
+                        : 'NONE';
                 const supportsTcpLimit =
+                  !isExternal &&
                   inb.protocol !== 'hysteria2' &&
                   inb.protocol !== 'tuic' &&
                   !(inb.protocol === 'shadowsocks' && inb.settings.ss_network === 'udp');
                 const syncStatus = inb.sync_status ?? 'pending';
-                const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' =
-                  syncStatus === 'synced'
+                const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' = isExternal
+                  ? 'muted'
+                  : syncStatus === 'synced'
                     ? 'success'
                     : syncStatus === 'syncing'
                       ? 'primary'
@@ -1355,8 +1885,9 @@ export function InboundsPage() {
                         : syncStatus === 'offline'
                           ? 'muted'
                           : 'warning';
-                const syncLabel =
-                  syncStatus === 'synced'
+                const syncLabel = isExternal
+                  ? '非托管 · 仅订阅'
+                  : syncStatus === 'synced'
                     ? '已生效'
                     : syncStatus === 'syncing'
                       ? '执行中'
@@ -1365,7 +1896,9 @@ export function InboundsPage() {
                         : syncStatus === 'offline'
                           ? '节点离线'
                           : '待同步';
-                const bindAddr = `${inb.listen || '0.0.0.0'}:${inb.port}`;
+                const bindAddr = isExternal
+                  ? `${inb.public_host}:${inb.port}`
+                  : `${inb.listen || '0.0.0.0'}:${inb.port}`;
                 const isDragging = dragInboundId === inb.id;
                 const isDragOver = dragOverId === inb.id && dragInboundId !== inb.id;
 
@@ -1413,7 +1946,14 @@ export function InboundsPage() {
                       </div>
                     </TableCell>
                     <TableCell className="py-3 px-3 whitespace-nowrap font-medium">
-                      {inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid}
+                      {isExternal ? (
+                        <Pill variant="warning" className="gap-1">
+                          <Globe className="h-3 w-3" />
+                          <span>外部入站</span>
+                        </Pill>
+                      ) : (
+                        inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid
+                      )}
                     </TableCell>
                     <TableCell className="py-3 px-3 whitespace-nowrap">
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted/60 border border-border font-mono text-[11px]">
@@ -1421,23 +1961,41 @@ export function InboundsPage() {
                           {PROTO_DISPLAY[inb.protocol]}
                         </span>
                         <span className="text-muted-foreground">/</span>
-                        <span className="text-muted-foreground">{inb.core}</span>
+                        <span className="text-muted-foreground">
+                          {isExternal ? 'external' : inb.core}
+                        </span>
                       </span>
                     </TableCell>
                     <TableCell className="py-3 px-3 whitespace-nowrap font-mono tabular-nums text-muted-foreground">
                       {bindAddr}
                     </TableCell>
                     <TableCell className="py-3 px-4">
-                      {!inb.firewall_allow ? (
-                        <Pill variant="muted">
-                          未联动防火墙
-                          {supportsTcpLimit && inb.max_conns_per_ip > 0
-                            ? ` · TCP限${inb.max_conns_per_ip}`
-                            : ''}
+                      {isExternal ? (
+                        (inb.settings.egress_ips ?? []).length > 0 ? (
+                          <span title={`出口 IP：${(inb.settings.egress_ips ?? []).join(', ')}`}>
+                            <Pill variant="primary">
+                              出口 IP ×{(inb.settings.egress_ips ?? []).length}
+                            </Pill>
+                          </span>
+                        ) : (
+                          <Pill variant="muted">无权限控制 · 仅订阅</Pill>
+                        )
+                      ) : isPublicFw ? (
+                        <Pill variant="success">
+                          公开访问
+                          {totalWhitelistSources > 0 ? ` · 已录${totalWhitelistSources}联动` : ''}
+                          {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
                         </Pill>
-                      ) : inb.firewall_allow_nodes.length > 0 ? (
+                      ) : totalWhitelistSources > 0 ? (
                         <Pill variant="warning">
-                          仅放行{inb.firewall_allow_nodes.length}中转
+                          仅放行
+                          {[
+                            linkedOutboundsCount > 0 ? `${linkedOutboundsCount}出站` : '',
+                            linkedExtCount > 0 ? `${linkedExtCount}外部` : '',
+                            legacyNodesCount > 0 ? `${legacyNodesCount}中转` : '',
+                          ]
+                            .filter(Boolean)
+                            .join('+')}
                           {supportsTcpLimit
                             ? inb.max_conns_per_ip > 0
                               ? ` · TCP限${inb.max_conns_per_ip}`
@@ -1445,9 +2003,11 @@ export function InboundsPage() {
                             : ''}
                         </Pill>
                       ) : (
-                        <Pill variant="success">
-                          全公网放行
-                          {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
+                        <Pill variant="muted">
+                          未公开
+                          {supportsTcpLimit && inb.max_conns_per_ip > 0
+                            ? ` · TCP限${inb.max_conns_per_ip}`
+                            : ''}
                         </Pill>
                       )}
                     </TableCell>
@@ -1465,7 +2025,7 @@ export function InboundsPage() {
                         >
                           <Pill variant={syncVariant}>{syncLabel}</Pill>
                         </span>
-                        {(syncStatus === 'failed' || syncStatus === 'pending') && (
+                        {!isExternal && (syncStatus === 'failed' || syncStatus === 'pending') && (
                           <Button
                             variant="outline"
                             size="xs"
@@ -1478,7 +2038,7 @@ export function InboundsPage() {
                           </Button>
                         )}
                       </div>
-                      {syncStatus === 'failed' && inb.sync_detail && (
+                      {!isExternal && syncStatus === 'failed' && inb.sync_detail && (
                         <div
                           className="text-[10px] text-[var(--error)] mt-0.5 max-w-[160px] truncate"
                           title={inb.sync_detail}
@@ -1510,15 +2070,42 @@ export function InboundsPage() {
                     </TableCell>
                     <TableCell className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => void handleSelfCheck(inb)}
-                          title="连通性自检"
-                          aria-label={`自检 ${inb.name}`}
-                        >
-                          <Activity className="h-3.5 w-3.5" />
-                        </Button>
+                        {!isExternal &&
+                          (inb.protocol === 'mtproto' ? (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => {
+                                const srv = servers.find((s) => s.uuid === inb.node_uuid);
+                                const host =
+                                  inb.share_strategy === 'other' && inb.public_host
+                                    ? inb.public_host
+                                    : srv?.ipv4 || srv?.ipv6 || inb.listen || '';
+                                const port = inb.public_port > 0 ? inb.public_port : inb.port;
+                                const secret = inb.mtproto_secret || '';
+                                const link = `tg://proxy?server=${encodeURIComponent(host)}&port=${port}&secret=${encodeURIComponent(secret)}`;
+                                void copyText(link).then((ok) => {
+                                  if (ok) {
+                                    setNotice(`已复制 Telegram MTProto 链接：${link}`);
+                                  }
+                                });
+                              }}
+                              title="复制 tg://proxy 链接"
+                              aria-label={`复制 ${inb.name} Telegram 链接`}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => void handleSelfCheck(inb)}
+                              title="连通性自检"
+                              aria-label={`自检 ${inb.name}`}
+                            >
+                              <Activity className="h-3.5 w-3.5" />
+                            </Button>
+                          ))}
                         <Button
                           variant="ghost"
                           size="icon"
@@ -1531,19 +2118,7 @@ export function InboundsPage() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => {
-                            void confirmAction({
-                              title: '删除入站',
-                              description: `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
-                              confirmText: '删除',
-                            }).then((ok) => {
-                              if (!ok) return;
-                              deleteMutation.mutate(inb.id, {
-                                onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
-                                onError: (err) => setErrorState(err),
-                              });
-                            });
-                          }}
+                          onClick={() => handleRequestDeleteInbound(inb)}
                           title="删除"
                           aria-label={`删除 ${inb.name}`}
                           className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
@@ -1562,29 +2137,50 @@ export function InboundsPage() {
         {/* Mobile Inbound Card List */}
         <div className="md:hidden space-y-2.5">
           {filtered.map((inb, idx) => {
+            const isExternal = inb.source_type === 'external';
+            const linkedOutboundsCount = (inb.firewall_linked_outbounds ?? []).filter(
+              (o) => o.enabled && (o.nodes?.length ?? 0) > 0,
+            ).length;
+            const linkedExtCount = (inb.firewall_allow_external_inbounds ?? []).length;
+            const legacyNodesCount = (inb.firewall_allow_nodes ?? []).length;
+            const totalWhitelistSources = linkedOutboundsCount + linkedExtCount + legacyNodesCount;
+            const isPublicFw =
+              inb.firewall_public ?? (inb.firewall_allow && totalWhitelistSources === 0);
             const secVariant =
-              inb.security === 'reality'
+              inb.protocol === 'mtproto'
                 ? 'primary'
-                : inb.security === 'tls'
-                  ? 'success'
-                  : 'muted';
+                : inb.security === 'reality'
+                  ? 'primary'
+                  : inb.security === 'tls'
+                    ? 'success'
+                    : 'muted';
             const secLabel =
-              inb.security === 'reality'
-                ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : ''}`
-                : inb.security === 'tls'
-                  ? inb.settings.fallback ||
-                    inb.settings.masquerade ||
-                    inb.settings.fallback_enabled
-                    ? 'TLS · 明文回落 :8080'
-                    : 'TLS'
-                  : 'NONE';
+              inb.protocol === 'mtproto'
+                ? `Fake-TLS · ${inb.settings.mtproto_domain || 'www.cloudflare.com'}${
+                    inb.settings.mtproto_outbound_tag
+                      ? ` → ${inb.settings.mtproto_outbound_tag}`
+                      : ''
+                  }`
+                : inb.security === 'reality'
+                  ? `REALITY${inb.settings.reality_dest ? ` · ${inb.settings.reality_dest.includes('8443') ? ':8443' : inb.settings.sni || inb.settings.reality_sni || inb.settings.reality_dest}` : inb.settings.sni ? ` · ${inb.settings.sni}` : ''}`
+                  : inb.security === 'tls'
+                    ? inb.settings.fallback ||
+                      inb.settings.masquerade ||
+                      inb.settings.fallback_enabled
+                      ? 'TLS · 明文回落 :8080'
+                      : inb.settings.insecure
+                        ? 'TLS · 跳过证书'
+                        : 'TLS'
+                    : 'NONE';
             const supportsTcpLimit =
+              !isExternal &&
               inb.protocol !== 'hysteria2' &&
               inb.protocol !== 'tuic' &&
               !(inb.protocol === 'shadowsocks' && inb.settings.ss_network === 'udp');
             const syncStatus = inb.sync_status ?? 'pending';
-            const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' =
-              syncStatus === 'synced'
+            const syncVariant: 'success' | 'primary' | 'error' | 'warning' | 'muted' = isExternal
+              ? 'muted'
+              : syncStatus === 'synced'
                 ? 'success'
                 : syncStatus === 'syncing'
                   ? 'primary'
@@ -1593,8 +2189,9 @@ export function InboundsPage() {
                     : syncStatus === 'offline'
                       ? 'muted'
                       : 'warning';
-            const syncLabel =
-              syncStatus === 'synced'
+            const syncLabel = isExternal
+              ? '非托管 · 仅订阅'
+              : syncStatus === 'synced'
                 ? '已生效'
                 : syncStatus === 'syncing'
                   ? '执行中'
@@ -1603,8 +2200,12 @@ export function InboundsPage() {
                     : syncStatus === 'offline'
                       ? '节点离线'
                       : '待同步';
-            const bindAddr = `${inb.listen || '0.0.0.0'}:${inb.port}`;
-            const nodeName = inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid;
+            const bindAddr = isExternal
+              ? `${inb.public_host}:${inb.port}`
+              : `${inb.listen || '0.0.0.0'}:${inb.port}`;
+            const nodeName = isExternal
+              ? '外部入站（非托管）'
+              : inb.node_name || serverNameMap.get(inb.node_uuid) || inb.node_uuid;
 
             return (
               <Card
@@ -1696,16 +2297,30 @@ export function InboundsPage() {
                   <div className="col-span-2 min-w-0">
                     <div className="text-muted-foreground">防火墙联动与并发限流</div>
                     <div className="mt-1">
-                      {!inb.firewall_allow ? (
-                        <Pill variant="muted">
-                          未联动防火墙
-                          {supportsTcpLimit && inb.max_conns_per_ip > 0
-                            ? ` · TCP限${inb.max_conns_per_ip}`
-                            : ''}
+                      {isExternal ? (
+                        (inb.settings.egress_ips ?? []).length > 0 ? (
+                          <Pill variant="primary">
+                            出口 IP：{(inb.settings.egress_ips ?? []).join(', ')}
+                          </Pill>
+                        ) : (
+                          <Pill variant="muted">无权限控制 · 仅订阅</Pill>
+                        )
+                      ) : isPublicFw ? (
+                        <Pill variant="success">
+                          公开访问
+                          {totalWhitelistSources > 0 ? ` · 已录${totalWhitelistSources}联动` : ''}
+                          {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
                         </Pill>
-                      ) : inb.firewall_allow_nodes.length > 0 ? (
+                      ) : totalWhitelistSources > 0 ? (
                         <Pill variant="warning">
-                          仅放行{inb.firewall_allow_nodes.length}中转
+                          仅放行
+                          {[
+                            linkedOutboundsCount > 0 ? `${linkedOutboundsCount}出站` : '',
+                            linkedExtCount > 0 ? `${linkedExtCount}外部` : '',
+                            legacyNodesCount > 0 ? `${legacyNodesCount}中转` : '',
+                          ]
+                            .filter(Boolean)
+                            .join('+')}
                           {supportsTcpLimit
                             ? inb.max_conns_per_ip > 0
                               ? ` · TCP限${inb.max_conns_per_ip}`
@@ -1713,9 +2328,11 @@ export function InboundsPage() {
                             : ''}
                         </Pill>
                       ) : (
-                        <Pill variant="success">
-                          全公网放行
-                          {supportsTcpLimit ? ` · TCP限${inb.max_conns_per_ip}` : ''}
+                        <Pill variant="muted">
+                          未公开
+                          {supportsTcpLimit && inb.max_conns_per_ip > 0
+                            ? ` · TCP限${inb.max_conns_per_ip}`
+                            : ''}
                         </Pill>
                       )}
                     </div>
@@ -1749,15 +2366,41 @@ export function InboundsPage() {
                     </Button>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleSelfCheck(inb)}
-                    >
-                      <Activity className="h-3.5 w-3.5" />
-                      自检
-                    </Button>
-                    {(syncStatus === 'failed' || syncStatus === 'pending') && (
+                    {!isExternal &&
+                      (inb.protocol === 'mtproto' ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            const srv = servers.find((s) => s.uuid === inb.node_uuid);
+                            const host =
+                              inb.share_strategy === 'other' && inb.public_host
+                                ? inb.public_host
+                                : srv?.ipv4 || srv?.ipv6 || inb.listen || '';
+                            const port = inb.public_port > 0 ? inb.public_port : inb.port;
+                            const secret = inb.mtproto_secret || '';
+                            const link = `tg://proxy?server=${encodeURIComponent(host)}&port=${port}&secret=${encodeURIComponent(secret)}`;
+                            void copyText(link).then((ok) => {
+                              if (ok) {
+                                setNotice(`已复制 Telegram MTProto 链接：${link}`);
+                              }
+                            });
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          复制链接
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleSelfCheck(inb)}
+                        >
+                          <Activity className="h-3.5 w-3.5" />
+                          自检
+                        </Button>
+                      ))}
+                    {!isExternal && (syncStatus === 'failed' || syncStatus === 'pending') && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1779,19 +2422,7 @@ export function InboundsPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => {
-                        void confirmAction({
-                          title: '删除入站',
-                          description: `确认删除入站「${inb.name}」？关联防火墙规则将先自动解除联动。`,
-                          confirmText: '删除',
-                        }).then((ok) => {
-                          if (!ok) return;
-                          deleteMutation.mutate(inb.id, {
-                            onSuccess: () => setNotice(`入站「${inb.name}」已删除`),
-                            onError: (err) => setErrorState(err),
-                          });
-                        });
-                      }}
+                      onClick={() => handleRequestDeleteInbound(inb)}
                       className="text-destructive border-destructive/30 hover:text-destructive hover:bg-destructive/10"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -2217,6 +2848,133 @@ export function InboundsPage() {
                   )}
                 </div>
               )}
+
+              {/* MTProto Fake-TLS (embedded mtg-multi) */}
+              {draft.protocol === 'mtproto' && (
+                <div className="p-3.5 rounded-lg border border-border bg-card space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-foreground">
+                        MTProto Fake-TLS 配置（内嵌 mtg-multi · 单端口多用户）
+                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        支持粘贴 3x-ui 原有 ee... 密钥无缝迁移，或填伪装域名一键生成；授权给多个用户后同端口自动分发独立密钥
+                      </div>
+                    </div>
+                    <Pill variant="primary">Fake-TLS ee</Pill>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1">
+                      <span className="block text-muted-foreground">伪装域名 (Fake-TLS SNI)</span>
+                      <Input
+                        value={draft.mtproto_domain}
+                        onChange={(e) => setDraft({ ...draft, mtproto_domain: e.target.value })}
+                        placeholder="www.cloudflare.com"
+                        className="font-mono"
+                      />
+                    </label>
+                    <div className="space-y-1">
+                      <span className="block text-muted-foreground">
+                        转发出口（可选，默认本机直连 Telegram）
+                      </span>
+                      <AppSelect
+                        value={draft.mtproto_outbound_tag}
+                        onValueChange={(val) => setDraft({ ...draft, mtproto_outbound_tag: val })}
+                        ariaLabel="选择 MTProto 转发出口"
+                        className="bg-card"
+                        options={[
+                          { value: '', label: '本机直连 Telegram DC（默认）' },
+                          ...(outboundsQuery.data ?? [])
+                            .filter(
+                              (o) =>
+                                o.enabled &&
+                                o.protocol !== 'freedom' &&
+                                o.node_uuids.includes(draft.node_uuid),
+                            )
+                            .map((o) => ({
+                              value: o.tag,
+                              label: `${o.tag} (${o.protocol.toUpperCase()} · ${o.address}:${o.port})`,
+                            })),
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">
+                      默认 Fake-TLS 密钥 (ee... Hex / Base64，留空保存时自动生成)
+                    </span>
+                    <div className="flex gap-1.5">
+                      <Input
+                        value={draft.mtproto_secret}
+                        onChange={(e) => setDraft({ ...draft, mtproto_secret: e.target.value })}
+                        placeholder="留空自动生成，或粘贴 3x-ui 现有 ee... 密钥"
+                        className="flex-1 min-w-0 font-mono"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            mtproto_secret: generateMtprotoFakeTlsSecret(draft.mtproto_domain),
+                          })
+                        }
+                        className="shrink-0"
+                      >
+                        <Dices className="h-3.5 w-3.5" />
+                        生成
+                      </Button>
+                    </div>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="block text-muted-foreground">
+                      推广频道标签 Ad-Tag（可选，@MTProxybot 提供的 32 位 Hex）
+                    </span>
+                    <Input
+                      value={draft.mtproto_ad_tag}
+                      onChange={(e) => setDraft({ ...draft, mtproto_ad_tag: e.target.value })}
+                      placeholder="留空不使用推广标签"
+                      className="font-mono"
+                    />
+                  </label>
+                  {draft.mtproto_secret.trim() && (
+                    <div className="p-2.5 rounded-lg bg-muted/40 border border-border flex items-center justify-between gap-2">
+                      <code className="text-[11px] font-mono break-all text-foreground">
+                        {`tg://proxy?server=${encodeURIComponent(
+                          draft.share_strategy === 'other' && draft.public_host.trim()
+                            ? draft.public_host.trim()
+                            : selectedServer?.ipv4 || selectedServer?.ipv6 || draft.listen || 'SERVER_IP',
+                        )}&port=${draft.public_port > 0 ? draft.public_port : draft.port}&secret=${encodeURIComponent(
+                          draft.mtproto_secret.trim(),
+                        )}`}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        className="shrink-0"
+                        onClick={() => {
+                          const host =
+                            draft.share_strategy === 'other' && draft.public_host.trim()
+                              ? draft.public_host.trim()
+                              : selectedServer?.ipv4 || selectedServer?.ipv6 || draft.listen || '';
+                          const port = draft.public_port > 0 ? draft.public_port : draft.port;
+                          const link = `tg://proxy?server=${encodeURIComponent(host)}&port=${port}&secret=${encodeURIComponent(
+                            draft.mtproto_secret.trim(),
+                          )}`;
+                          void copyText(link).then((ok) => {
+                            if (ok) setNotice('已复制 Telegram MTProto 代理链接');
+                          });
+                        }}
+                      >
+                        <Copy className="h-3 w-3" />
+                        复制
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Section 2: Listen & Subscription Share Address */}
@@ -2427,20 +3185,30 @@ export function InboundsPage() {
               {virtOk && <div className="text-[11px] text-[var(--success)]">{virtOk}</div>}
             </div>
 
-            {/* Section 4: Firewall Linkage & Single-IP TCP Conn Limit */}
+            {/* Section 4: Firewall Public Toggle, Read-Only Outbound Linkage & External Inbound Whitelist */}
             <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <div className="font-semibold">防火墙联动 · 同时放行该端口</div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5">
-                    按高级配置的地址栈自动同步 nftables，关闭或删除入站时自动清理规则
+                  <div className="font-semibold">公网公开访问（允许所有人直连此端口）</div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
+                    开启公开后放行全公网流量，但仍会完整保留下方已关联的出站与外部入站记录；关闭公开后若存在已关联的出站或外部入站，将自动保留白名单并追加{' '}
+                    <code className="font-mono">[deny-others]</code> 防止断流。
                   </div>
                 </div>
                 <Switch
-                  checked={draft.firewall_allow}
-                  disabled={firewallUnsupported && !draft.firewall_allow}
-                  onChange={(next) => setDraft({ ...draft, firewall_allow: next })}
-                  ariaLabel="同时放行该端口"
+                  checked={draft.firewall_public}
+                  disabled={firewallUnsupported && !draft.firewall_public}
+                  onChange={(next) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      firewall_public: next,
+                      max_conns_per_ip:
+                        next && cap.supportsTcpConnLimit && prev.max_conns_per_ip === 0
+                          ? 200
+                          : prev.max_conns_per_ip,
+                    }))
+                  }
+                  ariaLabel="开启公网公开访问"
                 />
               </div>
 
@@ -2450,39 +3218,141 @@ export function InboundsPage() {
                 </div>
               )}
 
-              {draft.firewall_allow && (
-                <div className="space-y-2 pt-2.5 border-t border-border">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="font-medium">仅放行指定中转节点（留空 = 面向全公网）</span>
-                    <span className="text-[11px] text-muted-foreground">
-                      勾选后自动追加 <code className="font-mono">[deny-others]</code>
-                    </span>
+              {/* Read-only Outbound Auto-Firewall Linkage */}
+              <div className="space-y-2 pt-2.5 border-t border-border">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <Link2 className="h-3.5 w-3.5 text-primary" />
+                    <span>出站自动放行白名单（只读展示）</span>
                   </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setModalOpen(false);
+                      navigate('/outbounds');
+                    }}
+                  >
+                    <span>去出站管理</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </Button>
+                </div>
+                {draft.firewall_linked_outbounds.length === 0 ? (
+                  <div className="text-[11px] text-muted-foreground">
+                    暂无出站自动联动；在「出站管理」导入此入站并开启「自动为落地入站开防火墙白名单」后，将自动展示在此处。
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {draft.firewall_linked_outbounds.map((ob) => (
+                      <div
+                        key={ob.outbound_id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-card border border-border text-[11px]"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <Pill variant={ob.enabled ? 'success' : 'muted'}>
+                            出站 · {ob.tag}
+                          </Pill>
+                          {!ob.enabled && <Pill variant="muted">已禁用</Pill>}
+                          {ob.nodes.map((n) => (
+                            <span
+                              key={n.uuid}
+                              className="px-1.5 py-0.5 rounded bg-muted/60 font-mono text-[10px] text-foreground"
+                            >
+                              {n.name}
+                              {n.ipv4 ? ` (${n.ipv4})` : ''}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] text-muted-foreground">
+                            仅在出站删除/关开关后撤回
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => {
+                              setModalOpen(false);
+                              navigate(`/outbounds?edit=${encodeURIComponent(ob.outbound_id)}`);
+                            }}
+                          >
+                            <span>编辑出站</span>
+                            <ArrowRight className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* External (Unmanaged) Inbound Whitelist */}
+              <div className="space-y-2 pt-2.5 border-t border-border">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-medium">关联非托管（外部）入站白名单（支持调整）</span>
+                  <span className="text-[11px] text-muted-foreground">
+                    仅展示已配置出口 IP 的非托管入站
+                  </span>
+                </div>
+                {externalInbounds.filter((e) => (e.settings.egress_ips ?? []).length > 0).length ===
+                0 ? (
+                  <div className="text-[11px] text-muted-foreground">
+                    暂无带出口 IP 的非托管入站；可先通过顶部「录入外部入站」填写出口 IP 后在此勾选关联。
+                  </div>
+                ) : (
                   <div className="flex flex-wrap gap-1.5">
-                    {servers.map((s) => {
-                      const isSelf = s.uuid === draft.node_uuid;
-                      const active = !isSelf && draft.firewall_allow_nodes.includes(s.uuid);
-                      return (
-                        <button
-                          key={s.uuid}
-                          type="button"
-                          disabled={isSelf}
-                          title={isSelf ? '当前入站所属节点，不可选作中转白名单' : undefined}
-                          onClick={() => {
-                            if (!isSelf) handleToggleAllowNode(s.uuid);
-                          }}
-                          className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
-                            isSelf
-                              ? 'border-border bg-muted/60 text-muted-foreground opacity-60 cursor-not-allowed'
-                              : active
+                    {externalInbounds
+                      .filter((e) => (e.settings.egress_ips ?? []).length > 0)
+                      .map((ext) => {
+                        const active = draft.firewall_allow_external_inbounds.includes(ext.id);
+                        return (
+                          <button
+                            key={ext.id}
+                            type="button"
+                            onClick={() => handleToggleAllowExternalInbound(ext.id)}
+                            title={`出口 IP：${(ext.settings.egress_ips ?? []).join(', ')}`}
+                            className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
+                              active
                                 ? 'pill-primary font-medium'
                                 : 'border-border bg-card text-foreground hover:bg-accent'
-                          }`}
-                        >
-                          {isSelf ? `${s.name} (当前节点)` : `${active ? '✓ ' : '+ '}${s.name}`}
-                        </button>
-                      );
-                    })}
+                            }`}
+                          >
+                            {active ? '✓ ' : '+ '}
+                            {ext.name} ({(ext.settings.egress_ips ?? [])[0]}
+                            {(ext.settings.egress_ips ?? []).length > 1
+                              ? ` +${(ext.settings.egress_ips ?? []).length - 1}`
+                              : ''}
+                            )
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+
+              {/* Legacy manual relay nodes compatibility strip (only shown if pre-existing data had manual nodes) */}
+              {draft.firewall_allow_nodes.length > 0 && (
+                <div className="space-y-1.5 pt-2.5 border-t border-border">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-muted-foreground">
+                      旧版手动放行节点（已兼容保留，推荐迁移到出站自动联动）：
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setDraft((prev) => ({ ...prev, firewall_allow_nodes: [] }))}
+                    >
+                      清空旧手动项
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {draft.firewall_allow_nodes.map((uid) => (
+                      <Pill key={uid} variant="muted">
+                        {serverNameMap.get(uid) || uid}
+                      </Pill>
+                    ))}
                   </div>
                 </div>
               )}
@@ -2543,11 +3413,22 @@ export function InboundsPage() {
                   className="bg-card"
                   onValueChange={(val) => {
                     const t = val as InboundTransport;
-                    const secs = getSupportedSecurities(draft.protocol, t);
+                    const secs = getSupportedSecurities(draft.protocol, t, draft.core);
+                    const nextSec = secs.includes(draft.security) ? draft.security : (secs[0] ?? 'none');
+                    const nextCap = evaluateInboundCapabilities({
+                      protocol: draft.protocol,
+                      core: draft.core,
+                      transport: t,
+                      security: nextSec,
+                      ssNetwork: draft.ss_network,
+                      firewallAllowNodesCount: draft.firewall_allow_nodes.length,
+                    });
                     setDraft({
                       ...draft,
                       transport: t,
-                      security: secs.includes(draft.security) ? draft.security : (secs[0] ?? 'none'),
+                      security: nextSec,
+                      flow: nextCap.showFlowField ? draft.flow || nextCap.defaultFlow : '',
+                      route_only: nextCap.forceSniffRouteOnly ? true : draft.route_only,
                     });
                   }}
                   options={cap.supportedTransports.map((t) => ({
@@ -3697,6 +4578,502 @@ export function InboundsPage() {
                 </Card>
               </>
             )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* External (Unmanaged, Subscription-Only) Inbound Modal */}
+      <Modal
+        open={externalModalOpen}
+        onClose={() => setExternalModalOpen(false)}
+        title={externalDraft.id ? `编辑外部入站 · ${externalDraft.name}` : '录入外部（非托管）入站'}
+        subtitle="不在 Lite-Plus 托管服务器上运行 · 仅用于订阅下发与落地白名单出口 IP 记录"
+        size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="outline" onClick={() => setExternalModalOpen(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={upsertMutation.isPending}
+              onClick={() => void handleSaveExternal()}
+            >
+              {upsertMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {upsertMutation.isPending ? '保存中...' : '保存外部入站'}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <FeedbackBanner
+            error={extModalError}
+            onDismiss={() => setExtModalError(null)}
+          />
+
+          <div className="p-3 rounded-xl soft-warning-box text-[11px] leading-relaxed">
+            ⚠️ <strong>无服务端权限控制</strong>：此入站不会下发给任何托管服务器 Agent，面板无法为其做流量统计、单用户独立密码、连接数限流或踢下线。它仅用于在「用户管理」中勾选后下发到订阅；若填写了出口 IP，可在托管落地入站中关联开白名单。
+          </div>
+
+          {/* One-click share URI import */}
+          <div className="p-3.5 rounded-xl soft-primary-box space-y-2">
+            <div className="font-semibold">粘贴分享链接一键填入（可选）</div>
+            <div className="flex flex-col sm:flex-row gap-1.5">
+              <Input
+                value={extShareUri}
+                onChange={(e) => setExtShareUri(e.target.value)}
+                placeholder="vless:// / vmess:// / trojan:// / ss:// / hy2:// / tuic:// / anytls:// ..."
+                className="flex-1 bg-card font-mono"
+              />
+              <Button
+                type="button"
+                disabled={parseInboundUriMutation.isPending || !extShareUri.trim()}
+                onClick={() => void handleParseExternalUri()}
+                className="w-full sm:w-auto shrink-0"
+              >
+                {parseInboundUriMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                解析填入
+              </Button>
+            </div>
+            {extImportHint && <div className="text-[var(--success)]">{extImportHint}</div>}
+          </div>
+
+          {/* Core fields */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="block text-muted-foreground">外部入站名称 *</span>
+              <Input
+                value={externalDraft.name}
+                onChange={(e) => setExternalDraft({ ...externalDraft, name: e.target.value })}
+                placeholder="例如：香港外部中转 · 3x-ui"
+              />
+            </label>
+            <div className="space-y-1">
+              <span className="block text-muted-foreground">协议 *</span>
+              <AppSelect
+                value={externalDraft.protocol}
+                onValueChange={(val) => {
+                  const p = val as Exclude<ProxyProtocol, 'mtproto'>;
+                  const nextSec: InboundSecurity =
+                    p === 'trojan' || p === 'hysteria2' || p === 'tuic' || p === 'anytls'
+                      ? 'tls'
+                      : p === 'vless'
+                        ? externalDraft.security
+                        : 'none';
+                  const nextTr: InboundTransport =
+                    p === 'hysteria2' || p === 'tuic' ? 'quic' : 'tcp';
+                  setExternalDraft((prev) => ({
+                    ...prev,
+                    protocol: p,
+                    security: nextSec,
+                    transport: nextTr,
+                  }));
+                }}
+                ariaLabel="选择外部入站协议"
+                options={EXTERNAL_PROTOCOLS.map((p) => ({ value: p, label: PROTO_DISPLAY[p] }))}
+              />
+            </div>
+            <label className="space-y-1">
+              <span className="block text-muted-foreground">服务器地址 / 域名 *</span>
+              <Input
+                value={externalDraft.public_host}
+                onChange={(e) =>
+                  setExternalDraft({ ...externalDraft, public_host: e.target.value })
+                }
+                placeholder="IP 或域名"
+                className="font-mono"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-muted-foreground">端口 *</span>
+              <NumberInput
+                min={1}
+                max={65535}
+                value={externalDraft.port}
+                onChange={(v) => setExternalDraft({ ...externalDraft, port: v })}
+                className={NUMBER_INPUT_CLASS}
+              />
+            </label>
+
+            {/* Protocol-specific credentials */}
+            {(externalDraft.protocol === 'vless' ||
+              externalDraft.protocol === 'vmess' ||
+              externalDraft.protocol === 'tuic') && (
+              <label className="space-y-1 sm:col-span-2">
+                <span className="block text-muted-foreground">
+                  UUID *{' '}
+                  {externalDraft.id && externalDraft.has_external_secret && (
+                    <span className="text-[var(--success)]">（已保存加密凭据，留空保持不变）</span>
+                  )}
+                </span>
+                <SecretInput
+                  value={externalDraft.external_uuid}
+                  onChange={(e) =>
+                    setExternalDraft({ ...externalDraft, external_uuid: e.target.value })
+                  }
+                  placeholder={externalDraft.id ? '留空保持已保存 UUID 不变' : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'}
+                  className="font-mono"
+                />
+              </label>
+            )}
+
+            {externalDraft.protocol === 'shadowsocks' && (
+              <label className="space-y-1">
+                <span className="block text-muted-foreground">SS 加密方式 *</span>
+                <Input
+                  value={externalDraft.ss_method}
+                  onChange={(e) =>
+                    setExternalDraft({ ...externalDraft, ss_method: e.target.value })
+                  }
+                  placeholder="aes-256-gcm / 2022-blake3-aes-128-gcm"
+                  className="font-mono"
+                />
+              </label>
+            )}
+
+            {(externalDraft.protocol === 'http' || externalDraft.protocol === 'socks') && (
+              <label className="space-y-1">
+                <span className="block text-muted-foreground">用户名（选填）</span>
+                <Input
+                  value={externalDraft.external_username}
+                  onChange={(e) =>
+                    setExternalDraft({ ...externalDraft, external_username: e.target.value })
+                  }
+                  placeholder={externalDraft.id ? '留空保持原用户名' : '可选'}
+                  className="font-mono"
+                />
+              </label>
+            )}
+
+            {externalDraft.protocol !== 'vless' && externalDraft.protocol !== 'vmess' && (
+              <label
+                className={`space-y-1 ${
+                  externalDraft.protocol === 'trojan' ||
+                  externalDraft.protocol === 'hysteria2' ||
+                  externalDraft.protocol === 'tuic' ||
+                  externalDraft.protocol === 'anytls'
+                    ? 'sm:col-span-2'
+                    : ''
+                }`}
+              >
+                <span className="block text-muted-foreground">
+                  {externalDraft.protocol === 'http' || externalDraft.protocol === 'socks'
+                    ? '密码（选填）'
+                    : '认证密码 / 密钥 *'}{' '}
+                  {externalDraft.id && externalDraft.has_external_secret && (
+                    <span className="text-[var(--success)]">（已保存加密凭据，留空保持不变）</span>
+                  )}
+                </span>
+                <SecretInput
+                  value={externalDraft.external_password}
+                  onChange={(e) =>
+                    setExternalDraft({ ...externalDraft, external_password: e.target.value })
+                  }
+                  placeholder={externalDraft.id ? '留空保持已保存密码不变' : '写入加密存储'}
+                  className="font-mono"
+                />
+              </label>
+            )}
+          </div>
+
+          {/* Transport & Security */}
+          <div className="p-3.5 rounded-xl border border-border bg-muted/40 space-y-3">
+            <div className="font-semibold">传输层与安全参数（用于生成客户端订阅）</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <span className="block text-muted-foreground">传输方式</span>
+                <AppSelect
+                  value={externalDraft.transport}
+                  onValueChange={(val) =>
+                    setExternalDraft({ ...externalDraft, transport: val as InboundTransport })
+                  }
+                  ariaLabel="外部入站传输方式"
+                  options={[
+                    { value: 'tcp', label: 'TCP' },
+                    { value: 'ws', label: 'WebSocket (WS)' },
+                    { value: 'grpc', label: 'gRPC' },
+                    { value: 'httpupgrade', label: 'HTTPUpgrade' },
+                    { value: 'xhttp', label: 'XHTTP' },
+                    { value: 'quic', label: 'QUIC' },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="block text-muted-foreground">安全模式</span>
+                <AppSelect
+                  value={externalDraft.security}
+                  onValueChange={(val) =>
+                    setExternalDraft({ ...externalDraft, security: val as InboundSecurity })
+                  }
+                  ariaLabel="外部入站安全模式"
+                  options={[
+                    { value: 'none', label: 'NONE' },
+                    { value: 'tls', label: 'TLS' },
+                    { value: 'reality', label: 'REALITY' },
+                  ]}
+                />
+              </div>
+              {externalDraft.protocol === 'vless' && (
+                <label className="space-y-1">
+                  <span className="block text-muted-foreground">Flow（选填）</span>
+                  <Input
+                    value={externalDraft.flow}
+                    onChange={(e) => setExternalDraft({ ...externalDraft, flow: e.target.value })}
+                    placeholder="xtls-rprx-vision"
+                    className="font-mono"
+                  />
+                </label>
+              )}
+              {externalDraft.protocol === 'vless' && externalDraft.vless_encryption && (
+                <label className="space-y-1 sm:col-span-3">
+                  <span className="block text-muted-foreground">
+                    VLESS Encryption（后量子加密参数，已从分享链接自动解析）
+                  </span>
+                  <Input
+                    value={externalDraft.vless_encryption}
+                    onChange={(e) =>
+                      setExternalDraft({ ...externalDraft, vless_encryption: e.target.value })
+                    }
+                    className="font-mono text-[11px]"
+                  />
+                </label>
+              )}
+            </div>
+
+            {externalDraft.transport === 'ws' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="block text-muted-foreground">WS Path</span>
+                  <Input
+                    value={externalDraft.ws_path}
+                    onChange={(e) => setExternalDraft({ ...externalDraft, ws_path: e.target.value })}
+                    placeholder="/"
+                    className="font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-muted-foreground">WS Host</span>
+                  <Input
+                    value={externalDraft.ws_host}
+                    onChange={(e) => setExternalDraft({ ...externalDraft, ws_host: e.target.value })}
+                    placeholder="可选"
+                    className="font-mono"
+                  />
+                </label>
+              </div>
+            )}
+
+            {externalDraft.transport === 'grpc' && (
+              <label className="block space-y-1">
+                <span className="block text-muted-foreground">gRPC ServiceName</span>
+                <Input
+                  value={externalDraft.grpc_service}
+                  onChange={(e) =>
+                    setExternalDraft({ ...externalDraft, grpc_service: e.target.value })
+                  }
+                  placeholder="gun"
+                  className="font-mono"
+                />
+              </label>
+            )}
+
+            {(externalDraft.transport === 'httpupgrade' || externalDraft.transport === 'xhttp') && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1">
+                  <span className="block text-muted-foreground">HTTP Path</span>
+                  <Input
+                    value={externalDraft.http_path}
+                    onChange={(e) =>
+                      setExternalDraft({ ...externalDraft, http_path: e.target.value })
+                    }
+                    placeholder="/"
+                    className="font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-muted-foreground">HTTP Host</span>
+                  <Input
+                    value={externalDraft.http_host}
+                    onChange={(e) =>
+                      setExternalDraft({ ...externalDraft, http_host: e.target.value })
+                    }
+                    placeholder="可选"
+                    className="font-mono"
+                  />
+                </label>
+                {externalDraft.transport === 'xhttp' && (
+                  <div className="space-y-1">
+                    <span className="block text-muted-foreground">XHTTP Mode</span>
+                    <AppSelect
+                      value={externalDraft.http_mode}
+                      onValueChange={(val) =>
+                        setExternalDraft({
+                          ...externalDraft,
+                          http_mode: val as ExternalInboundDraft['http_mode'],
+                        })
+                      }
+                      ariaLabel="XHTTP Mode"
+                      options={[
+                        { value: 'auto', label: 'auto' },
+                        { value: 'packet-up', label: 'packet-up' },
+                        { value: 'stream-up', label: 'stream-up' },
+                        { value: 'stream-one', label: 'stream-one' },
+                      ]}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(externalDraft.security === 'tls' || externalDraft.security === 'reality') && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="block text-muted-foreground">SNI</span>
+                  <Input
+                    value={externalDraft.sni}
+                    onChange={(e) => setExternalDraft({ ...externalDraft, sni: e.target.value })}
+                    placeholder="example.com"
+                    className="font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-muted-foreground">ALPN（选填）</span>
+                  <Input
+                    value={externalDraft.alpn}
+                    onChange={(e) => setExternalDraft({ ...externalDraft, alpn: e.target.value })}
+                    placeholder="h2,http/1.1"
+                    className="font-mono"
+                  />
+                </label>
+                {externalDraft.security === 'reality' && (
+                  <>
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="block text-muted-foreground">REALITY Public Key (pbk) *</span>
+                      <Input
+                        value={externalDraft.reality_public_key}
+                        onChange={(e) =>
+                          setExternalDraft({ ...externalDraft, reality_public_key: e.target.value })
+                        }
+                        className="font-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="block text-muted-foreground">REALITY Short ID (sid)</span>
+                      <Input
+                        value={externalDraft.reality_short_id}
+                        onChange={(e) =>
+                          setExternalDraft({ ...externalDraft, reality_short_id: e.target.value })
+                        }
+                        className="font-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="block text-muted-foreground">uTLS Fingerprint (fp)</span>
+                      <Input
+                        value={externalDraft.fingerprint}
+                        onChange={(e) =>
+                          setExternalDraft({ ...externalDraft, fingerprint: e.target.value })
+                        }
+                        placeholder="chrome / edge"
+                        className="font-mono"
+                      />
+                    </label>
+                  </>
+                )}
+                {externalDraft.security === 'tls' && (
+                  <div className="sm:col-span-2 flex items-center justify-between px-3 py-2 rounded-lg bg-card border border-border">
+                    <div>
+                      <div className="font-medium">跳过 TLS 证书校验 (insecure / skip-cert-verify)</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        外部节点使用自签证书时开启
+                      </div>
+                    </div>
+                    <Switch
+                      checked={externalDraft.insecure}
+                      onChange={(next) => setExternalDraft({ ...externalDraft, insecure: next })}
+                      ariaLabel="跳过 TLS 证书校验"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {externalDraft.protocol === 'hysteria2' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <span className="block text-muted-foreground">Hysteria2 混淆</span>
+                  <AppSelect
+                    value={externalDraft.obfs_type}
+                    onValueChange={(val) =>
+                      setExternalDraft({ ...externalDraft, obfs_type: val as Hysteria2ObfsType })
+                    }
+                    ariaLabel="Hysteria2 混淆"
+                    options={[
+                      { value: '', label: '无混淆' },
+                      { value: 'salamander', label: 'salamander' },
+                    ]}
+                  />
+                </div>
+                {externalDraft.obfs_type === 'salamander' && (
+                  <label className="space-y-1">
+                    <span className="block text-muted-foreground">混淆密码</span>
+                    <Input
+                      value={externalDraft.obfs_password}
+                      onChange={(e) =>
+                        setExternalDraft({ ...externalDraft, obfs_password: e.target.value })
+                      }
+                      className="font-mono"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Egress IPs for landing-node firewall whitelist linkage */}
+          <div className="p-3.5 rounded-xl border border-border bg-muted/40 space-y-2">
+            <div className="font-semibold">出口 IP / 防火墙白名单联动 IP（选填）</div>
+            <div className="text-[11px] text-muted-foreground space-y-1 leading-relaxed">
+              <div>
+                <span className="font-medium text-foreground">作用：</span>
+                仅用于给本面板内的<strong>自有落地入站</strong>自动放行防火墙（在落地入站关闭「公网开放」并勾选关联本入站时生效，同时豁免动态防护限流）；若只下发订阅、不转发到自有落地机，留空即可。
+              </div>
+              <div>
+                <span className="font-medium text-foreground">自动识别与填写：</span>
+                解析分享链接时，若协议里的服务器地址是公网 IP 会自动写入下方；如果该外部机器是
+                <strong>中转机（入口 IP ≠ 出口 IP）</strong>或链接中是<strong>域名</strong>
+                ，请修改或补充该机器连向你落地机时实际使用的出口 IPv4 / IPv6 / CIDR（每行或逗号分隔）。
+              </div>
+            </div>
+            <Textarea
+              rows={2}
+              value={externalDraft.egress_ips_text}
+              onChange={(e) =>
+                setExternalDraft({ ...externalDraft, egress_ips_text: e.target.value })
+              }
+              placeholder="解析到公网 IP 时会自动填入，也可手动修改/补充多行，例如：&#10;203.0.113.9&#10;2001:db8::1"
+              className="font-mono bg-card"
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <label className="space-y-1">
+                <span className="block text-muted-foreground">备注（选填）</span>
+                <Input
+                  value={externalDraft.external_remark}
+                  onChange={(e) =>
+                    setExternalDraft({ ...externalDraft, external_remark: e.target.value })
+                  }
+                  placeholder="例如：某厂商中转入口"
+                  className="bg-card"
+                />
+              </label>
+              <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-card border border-border self-end">
+                <span className="font-medium">启用下发订阅</span>
+                <Switch
+                  checked={externalDraft.enabled}
+                  onChange={(next) => setExternalDraft({ ...externalDraft, enabled: next })}
+                  ariaLabel="启用外部入站"
+                />
+              </div>
+            </div>
           </div>
         </div>
       </Modal>

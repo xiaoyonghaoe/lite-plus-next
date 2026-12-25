@@ -33,12 +33,16 @@ type SubNode struct {
 	GRPCService      string
 	HTTPPath         string
 	HTTPHost         string
+	HTTPMode         string
 	AnyTLSKeepalive  string
 	ObfsType         string
 	ObfsPassword     string
 	CongestionCtrl   string
 	UpMbps           int
 	DownMbps         int
+	VLESSEncryption  string // optional VLESS encryption (e.g. mlkem768x25519plus...) for external nodes
+	XHTTPExtra       string // optional XHTTP extra JSON
+	Insecure         bool   // skip TLS certificate verification (external self-signed nodes)
 	RawURI           string // optional preserved URI for external single links
 }
 
@@ -123,7 +127,35 @@ func filterNodesForTarget(target string, nodes []SubNode) ([]SubNode, []string) 
 	return kept, warnings
 }
 
+const TargetTelegram = "telegram"
+
+// SupportedLandingTargetsForNode returns the exact list of landing-page client targets
+// that support node n, guaranteed to match CompileTarget's per-client compatibility filter.
+func SupportedLandingTargetsForNode(n SubNode) []string {
+	if strings.EqualFold(strings.TrimSpace(n.Protocol), "mtproto") {
+		return []string{TargetTelegram}
+	}
+	candidates := []string{
+		TargetMihomo,
+		TargetSingBox,
+		TargetV2Ray,
+		TargetSurge,
+		TargetLoon,
+		TargetStash,
+	}
+	out := make([]string, 0, len(candidates))
+	for _, t := range candidates {
+		if nodeIncompatibleReason(t, n) == "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func nodeIncompatibleReason(target string, n SubNode) string {
+	if n.Protocol == "mtproto" {
+		return "MTProto uses tg://proxy links rather than proxy subscriptions"
+	}
 	switch target {
 	case TargetSurge, TargetSurgeMac:
 		if n.Protocol == "vless" {
@@ -289,6 +321,9 @@ func formatClashProxy(n SubNode) string {
 			if n.SNI != "" {
 				sb.WriteString("    servername: " + yamlQuote(n.SNI) + "\n")
 			}
+			if n.Insecure && n.Security == "tls" {
+				sb.WriteString("    skip-cert-verify: true\n")
+			}
 		}
 		if n.Security == "reality" {
 			sb.WriteString("    client-fingerprint: " + yamlQuote(defaultStr(n.Fingerprint, "edge")) + "\n")
@@ -307,6 +342,9 @@ func formatClashProxy(n SubNode) string {
 			if n.SNI != "" {
 				sb.WriteString("    servername: " + yamlQuote(n.SNI) + "\n")
 			}
+			if n.Insecure && n.Security == "tls" {
+				sb.WriteString("    skip-cert-verify: true\n")
+			}
 		}
 		writeClashTransport(&sb, n)
 	case "trojan":
@@ -314,6 +352,9 @@ func formatClashProxy(n SubNode) string {
 		sb.WriteString("    udp: true\n")
 		if n.SNI != "" {
 			sb.WriteString("    sni: " + yamlQuote(n.SNI) + "\n")
+		}
+		if n.Insecure && n.Security != "reality" {
+			sb.WriteString("    skip-cert-verify: true\n")
 		}
 		writeClashTransport(&sb, n)
 	case "shadowsocks":
@@ -325,6 +366,9 @@ func formatClashProxy(n SubNode) string {
 		if n.SNI != "" {
 			sb.WriteString("    sni: " + yamlQuote(n.SNI) + "\n")
 		}
+		if n.Insecure {
+			sb.WriteString("    skip-cert-verify: true\n")
+		}
 		if n.ObfsType != "" {
 			sb.WriteString("    obfs: " + yamlQuote(n.ObfsType) + "\n")
 			sb.WriteString("    obfs-password: " + yamlQuote(n.ObfsPassword) + "\n")
@@ -335,6 +379,9 @@ func formatClashProxy(n SubNode) string {
 		if n.SNI != "" {
 			sb.WriteString("    sni: " + yamlQuote(n.SNI) + "\n")
 		}
+		if n.Insecure {
+			sb.WriteString("    skip-cert-verify: true\n")
+		}
 		if n.CongestionCtrl != "" {
 			sb.WriteString("    congestion-controller: " + yamlQuote(n.CongestionCtrl) + "\n")
 		}
@@ -343,6 +390,9 @@ func formatClashProxy(n SubNode) string {
 		sb.WriteString("    udp: true\n")
 		if n.SNI != "" {
 			sb.WriteString("    sni: " + yamlQuote(n.SNI) + "\n")
+		}
+		if n.Insecure && n.Security != "reality" {
+			sb.WriteString("    skip-cert-verify: true\n")
 		}
 		if n.Security == "reality" {
 			sb.WriteString("    client-fingerprint: " + yamlQuote(defaultStr(n.Fingerprint, "edge")) + "\n")
@@ -687,6 +737,9 @@ func buildSingBoxOutbound(n SubNode) map[string]any {
 		if n.SNI != "" {
 			tlsObj["server_name"] = n.SNI
 		}
+		if n.Insecure && n.Security == "tls" {
+			tlsObj["insecure"] = true
+		}
 		if n.Security == "reality" {
 			tlsObj["utls"] = map[string]any{"enabled": true, "fingerprint": defaultStr(n.Fingerprint, "edge")}
 			tlsObj["reality"] = map[string]any{
@@ -751,7 +804,7 @@ func FormatNodeShareURI(n SubNode) string {
 	switch n.Protocol {
 	case "vless":
 		q := url.Values{}
-		q.Set("encryption", "none")
+		q.Set("encryption", defaultStr(n.VLESSEncryption, "none"))
 		q.Set("type", defaultStr(n.Transport, "tcp"))
 		q.Set("security", defaultStr(n.Security, "none"))
 		if n.Flow != "" {
@@ -759,6 +812,9 @@ func FormatNodeShareURI(n SubNode) string {
 		}
 		if n.SNI != "" {
 			q.Set("sni", n.SNI)
+		}
+		if n.Insecure && n.Security == "tls" {
+			q.Set("allowInsecure", "1")
 		}
 		if n.Security == "reality" {
 			q.Set("fp", defaultStr(n.Fingerprint, "edge"))
@@ -782,10 +838,26 @@ func FormatNodeShareURI(n SubNode) string {
 			if n.HTTPHost != "" {
 				q.Set("host", n.HTTPHost)
 			}
+			if n.Transport == "xhttp" && n.HTTPMode != "" {
+				q.Set("mode", n.HTTPMode)
+			}
+			if n.Transport == "xhttp" && n.XHTTPExtra != "" {
+				q.Set("extra", n.XHTTPExtra)
+			}
 		}
 		return fmt.Sprintf("vless://%s@%s?%s#%s", url.User(n.UUID).String(), hostPort, q.Encode(), frag)
 
 	case "vmess":
+		vmHost := n.WSHost
+		vmPath := n.WSPath
+		if n.Transport == "httpupgrade" || n.Transport == "xhttp" {
+			if n.HTTPHost != "" {
+				vmHost = n.HTTPHost
+			}
+			if n.HTTPPath != "" {
+				vmPath = n.HTTPPath
+			}
+		}
 		obj := map[string]any{
 			"v":    "2",
 			"ps":   n.Name,
@@ -796,8 +868,8 @@ func FormatNodeShareURI(n SubNode) string {
 			"scy":  "auto",
 			"net":  defaultStr(n.Transport, "tcp"),
 			"type": "none",
-			"host": n.WSHost,
-			"path": n.WSPath,
+			"host": vmHost,
+			"path": vmPath,
 			"tls":  "",
 			"sni":  n.SNI,
 		}
@@ -814,6 +886,9 @@ func FormatNodeShareURI(n SubNode) string {
 		if n.SNI != "" {
 			q.Set("sni", n.SNI)
 		}
+		if n.Insecure {
+			q.Set("allowInsecure", "1")
+		}
 		return fmt.Sprintf("trojan://%s@%s?%s#%s", url.QueryEscape(n.Password), hostPort, q.Encode(), frag)
 
 	case "shadowsocks":
@@ -824,6 +899,9 @@ func FormatNodeShareURI(n SubNode) string {
 		q := url.Values{}
 		if n.SNI != "" {
 			q.Set("sni", n.SNI)
+		}
+		if n.Insecure {
+			q.Set("insecure", "1")
 		}
 		if n.ObfsType != "" {
 			q.Set("obfs", n.ObfsType)
@@ -836,6 +914,9 @@ func FormatNodeShareURI(n SubNode) string {
 		if n.SNI != "" {
 			q.Set("sni", n.SNI)
 		}
+		if n.Insecure {
+			q.Set("allow_insecure", "1")
+		}
 		if n.CongestionCtrl != "" {
 			q.Set("congestion_control", n.CongestionCtrl)
 		}
@@ -845,6 +926,9 @@ func FormatNodeShareURI(n SubNode) string {
 		q := url.Values{}
 		if n.SNI != "" {
 			q.Set("sni", n.SNI)
+		}
+		if n.Insecure && n.Security != "reality" {
+			q.Set("insecure", "1")
 		}
 		if n.Security == "reality" {
 			q.Set("security", "reality")
@@ -868,6 +952,14 @@ func FormatNodeShareURI(n SubNode) string {
 
 	case "socks":
 		return fmt.Sprintf("socks5://%s:%s@%s#%s", url.QueryEscape(n.Username), url.QueryEscape(n.Password), hostPort, frag)
+
+	case "mtproto":
+		q := url.Values{}
+		q.Set("server", n.Server)
+		q.Set("port", strconv.Itoa(n.Port))
+		q.Set("secret", n.Password)
+		return "tg://proxy?" + q.Encode()
+
 	default:
 		return ""
 	}

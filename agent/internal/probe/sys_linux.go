@@ -7,14 +7,36 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
+var (
+	linuxOSOnce sync.Once
+	linuxOSName string
+)
+
+func readLinuxOSName() string {
+	linuxOSOnce.Do(func() {
+		for _, p := range []string{"/etc/os-release", "/usr/lib/os-release"} {
+			if raw, err := os.ReadFile(p); err == nil {
+				if parsed := ParseLinuxOSRelease(string(raw)); parsed != "" {
+					linuxOSName = parsed
+					return
+				}
+			}
+		}
+		linuxOSName = "linux"
+	})
+	return linuxOSName
+}
+
 func collectPlatformMetrics(c *Collector, cfg Config) wsproto.SystemMetricsPayload {
 	var m wsproto.SystemMetricsPayload
+	m.OS = readLinuxOSName()
 
 	// 1. CPU usage + model + physical cores
 	m.CPUUsage = sampleLinuxCPU(c)

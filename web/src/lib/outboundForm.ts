@@ -8,6 +8,8 @@ export interface OutboundDraft {
   address: string;
   port: number;
   source_inbound_id: string;
+  via_outbound_id: string;
+  firewall_auto_allow: boolean;
   node_uuids: string[];
   username: string;
   uuid: string;
@@ -43,6 +45,8 @@ export const EMPTY_OUTBOUND_DRAFT: OutboundDraft = {
   address: '',
   port: 443,
   source_inbound_id: '',
+  via_outbound_id: '',
+  firewall_auto_allow: false,
   node_uuids: [],
   username: '',
   uuid: '',
@@ -193,6 +197,8 @@ export function draftFromSavedOutbound(o: OutboundItem): OutboundDraft {
     address: o.address ?? '',
     port: o.port,
     source_inbound_id: o.source_inbound_id ?? '',
+    via_outbound_id: o.via_outbound_id ?? '',
+    firewall_auto_allow: Boolean(o.firewall_auto_allow),
     node_uuids: [...(o.node_uuids ?? [])],
     username: strVal(st, 'username'),
     uuid: strVal(st, 'uuid'),

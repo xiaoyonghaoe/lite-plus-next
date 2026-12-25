@@ -233,27 +233,27 @@ func (s *Service) LoadUserSubContext(ctx context.Context, userID, subID, rawToke
 	}, nil
 }
 
-// collectUserNodes compiles all enabled granted physical/virtual inbounds plus active extra links.
+// collectUserNodes compiles all enabled granted physical/virtual/external inbounds plus active extra links.
 func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNode, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT g.inbound_id, g.virtual_inbound_id,
-		       i.name, i.protocol, i.listen, i.port, i.transport, i.security, i.flow,
+		       i.source_type, i.name, i.protocol, i.listen, i.port, i.transport, i.security, i.flow,
 		       i.share_strategy, i.public_host, i.public_port, i.settings_json, i.secrets_enc,
-		       sv.ipv4, sv.ipv6,
+		       COALESCE(sv.ipv4, ''), COALESCE(sv.ipv6, ''),
 		       COALESCE(ct.share_domain, ''), COALESCE(ct.domain, ''),
 		       COALESCE(v.name, ''),
-		       c.uuid, c.secret_enc
+		       COALESCE(c.uuid, ''), COALESCE(c.secret_enc, '')
 		FROM user_grants g
 		JOIN inbounds i ON i.id = g.inbound_id
-		JOIN servers sv ON sv.uuid = i.node_uuid
+		LEFT JOIN servers sv ON sv.uuid = i.node_uuid
 		LEFT JOIN certs ct ON ct.id = i.cert_id
 		LEFT JOIN virtual_inbounds v ON v.id = g.virtual_inbound_id
-		JOIN user_inbound_credentials c
+		LEFT JOIN user_inbound_credentials c
 		  ON c.user_id = g.user_id
 		 AND c.inbound_id = g.inbound_id
 		 AND ((g.virtual_inbound_id IS NULL AND c.virtual_inbound_id IS NULL)
 		      OR g.virtual_inbound_id = c.virtual_inbound_id)
-		WHERE g.user_id = ? AND i.enabled = 1 AND c.enabled = 1
+		WHERE g.user_id = ? AND i.enabled = 1 AND (i.source_type = 'external' OR c.enabled = 1)
 		ORDER BY i.sort_index ASC, g.id ASC
 	`, userID)
 	if err != nil {
@@ -263,7 +263,7 @@ func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNod
 
 	nodes := make([]SubNode, 0)
 	for rows.Next() {
-		var inboundID, inbName, protocol, listen, transport, security, flow string
+		var inboundID, sourceType, inbName, protocol, listen, transport, security, flow string
 		var shareStrategy, publicHost, settingsJSON, inbSecEnc string
 		var ipv4, ipv6, certShareDomain, certDomain, virtName string
 		var credUUID, credSecEnc string
@@ -272,7 +272,7 @@ func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNod
 
 		if err := rows.Scan(
 			&inboundID, &vid,
-			&inbName, &protocol, &listen, &port, &transport, &security, &flow,
+			&sourceType, &inbName, &protocol, &listen, &port, &transport, &security, &flow,
 			&shareStrategy, &publicHost, &publicPort, &settingsJSON, &inbSecEnc,
 			&ipv4, &ipv6,
 			&certShareDomain, &certDomain,
@@ -282,7 +282,8 @@ func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNod
 			return nil, err
 		}
 
-		// Respect share_strategy == "none" (exclude from subscription).
+		// Respect share_strategy == "none" (MTProto is kept here so landing page shows per-user tg://proxy,
+		// while proxy subscription targets still filter out mtproto via nodeIncompatibleReason).
 		if shareStrategy == "none" {
 			continue
 		}
@@ -300,58 +301,97 @@ func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNod
 			GRPCService      string `json:"grpc_service"`
 			HTTPPath         string `json:"http_path"`
 			HTTPHost         string `json:"http_host"`
+			HTTPMode         string `json:"http_mode"`
 			SSMethod         string `json:"ss_method"`
 			AnyTLSKeepalive  string `json:"anytls_keepalive"`
 			ObfsType         string `json:"obfs_type"`
 			ObfsPassword     string `json:"obfs_password"`
 			CongestionCtrl   string `json:"congestion_control"`
+			MTProtoDomain    string `json:"mtproto_domain"`
+			VLESSEncryption  string `json:"vless_encryption"`
+			XHTTPExtra       string `json:"xhttp_extra"`
+			Insecure         bool   `json:"insecure"`
 		}
 		_ = json.Unmarshal([]byte(settingsJSON), &st)
 
-		// Resolve share host according to share_strategy: node / listen / other.
-		serverHost := resolveShareHost(shareStrategy, publicHost, listen, st.TLSDomain, certShareDomain, certDomain, ipv4, ipv6)
-		if serverHost == "" {
-			continue
-		}
 		outPort := port
 		if publicPort > 0 {
 			outPort = publicPort
 		}
 
-		// Decrypt user's independent credential (zero derivation!).
-		vKey := "phys"
-		if vid.Valid {
-			vKey = fmt.Sprintf("v%d", vid.Int64)
-		}
-		aad := []byte("user_inbound_credentials:" + userID + ":" + inboundID + ":" + vKey)
-		plainBytes, err := s.keys.Decrypt(crypto.PurposeUserCreds, credSecEnc, aad)
-		if err != nil {
-			continue
-		}
-		plainSecret := string(plainBytes)
-
-		// For SS-2022 EIH multi-user, client password is "<server_key>:<user_key>".
-		password := plainSecret
-		var staticUser string
-		if inbSecEnc != "" {
-			if rawSec, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, inbSecEnc, []byte("inbounds:secrets:"+inboundID)); derr == nil {
-				var inbSec struct {
-					SSServerKey string `json:"ss_server_key"`
-					Accounts    []struct {
-						User string `json:"user"`
-						Pass string `json:"pass"`
-					} `json:"accounts"`
-				}
-				if json.Unmarshal(rawSec, &inbSec) == nil {
-					if protocol == "shadowsocks" && strings.HasPrefix(st.SSMethod, "2022-blake3-") && inbSec.SSServerKey != "" {
-						password = inbSec.SSServerKey + ":" + plainSecret
+		var serverHost, nodeUUID, password, staticUser string
+		if sourceType == "external" {
+			serverHost = strings.TrimSpace(publicHost)
+			if serverHost == "" {
+				continue
+			}
+			if inbSecEnc != "" {
+				if rawSec, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, inbSecEnc, []byte("inbounds:secrets:"+inboundID)); derr == nil {
+					var extSec struct {
+						ExternalUUID     string `json:"external_uuid"`
+						ExternalPassword string `json:"external_password"`
+						ExternalUsername string `json:"external_username"`
 					}
-					if (protocol == "http" || protocol == "socks") && len(inbSec.Accounts) > 0 {
-						staticUser = inbSec.Accounts[0].User
-						password = inbSec.Accounts[0].Pass
+					if json.Unmarshal(rawSec, &extSec) == nil {
+						nodeUUID = extSec.ExternalUUID
+						password = extSec.ExternalPassword
+						staticUser = extSec.ExternalUsername
 					}
 				}
 			}
+		} else {
+			// Resolve share host according to share_strategy: node / listen / other.
+			serverHost = resolveShareHost(shareStrategy, publicHost, listen, st.TLSDomain, certShareDomain, certDomain, ipv4, ipv6)
+			if serverHost == "" {
+				continue
+			}
+			// Decrypt user's independent credential (zero derivation!).
+			vKey := "phys"
+			if vid.Valid {
+				vKey = fmt.Sprintf("v%d", vid.Int64)
+			}
+			aad := []byte("user_inbound_credentials:" + userID + ":" + inboundID + ":" + vKey)
+			plainBytes, err := s.keys.Decrypt(crypto.PurposeUserCreds, credSecEnc, aad)
+			if err != nil {
+				continue
+			}
+			plainSecret := string(plainBytes)
+			nodeUUID = credUUID
+			password = plainSecret
+
+			// For SS-2022 EIH multi-user, client password is "<server_key>:<user_key>".
+			if inbSecEnc != "" {
+				if rawSec, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, inbSecEnc, []byte("inbounds:secrets:"+inboundID)); derr == nil {
+					var inbSec struct {
+						SSServerKey   string `json:"ss_server_key"`
+						MTProtoSecret string `json:"mtproto_secret"`
+						Accounts      []struct {
+							User string `json:"user"`
+							Pass string `json:"pass"`
+						} `json:"accounts"`
+					}
+					if json.Unmarshal(rawSec, &inbSec) == nil {
+						if protocol == "shadowsocks" && strings.HasPrefix(st.SSMethod, "2022-blake3-") && inbSec.SSServerKey != "" {
+							password = inbSec.SSServerKey + ":" + plainSecret
+						}
+						if protocol == "mtproto" && password == "" && inbSec.MTProtoSecret != "" {
+							password = inbSec.MTProtoSecret
+						}
+						if (protocol == "http" || protocol == "socks") && len(inbSec.Accounts) > 0 {
+							staticUser = inbSec.Accounts[0].User
+							password = inbSec.Accounts[0].Pass
+						}
+					}
+				}
+			}
+			if (protocol == "vless" || protocol == "vmess") && nodeUUID == "" {
+				nodeUUID = plainSecret
+			}
+		}
+
+		if protocol == "mtproto" {
+			transport = "tcp"
+			security = "faketls"
 		}
 
 		// Display name: "<inbound_name>" or "<inbound_name> [<virtual_name>]".
@@ -366,19 +406,24 @@ func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNod
 			fp = ""
 		}
 
+		sniVal := defaultStr(st.SNI, st.TLSDomain)
+		if protocol == "mtproto" && sniVal == "" {
+			sniVal = defaultStr(st.MTProtoDomain, "www.cloudflare.com")
+		}
+
 		node := SubNode{
 			Name:             displayName,
 			Protocol:         protocol,
 			Server:           serverHost,
 			Port:             outPort,
-			UUID:             credUUID,
+			UUID:             nodeUUID,
 			Password:         password,
 			Username:         staticUser,
 			Method:           st.SSMethod,
 			Transport:        transport,
 			Security:         security,
 			Flow:             flow,
-			SNI:              defaultStr(st.SNI, st.TLSDomain),
+			SNI:              sniVal,
 			ALPN:             st.ALPN,
 			Fingerprint:      fp,
 			RealityPublicKey: st.RealityPublicKey,
@@ -389,13 +434,14 @@ func (s *Service) collectUserNodes(ctx context.Context, userID string) ([]SubNod
 			GRPCService:      st.GRPCService,
 			HTTPPath:         st.HTTPPath,
 			HTTPHost:         st.HTTPHost,
+			HTTPMode:         st.HTTPMode,
 			AnyTLSKeepalive:  st.AnyTLSKeepalive,
 			ObfsType:         st.ObfsType,
 			ObfsPassword:     st.ObfsPassword,
 			CongestionCtrl:   st.CongestionCtrl,
-		}
-		if (protocol == "vless" || protocol == "vmess") && node.UUID == "" {
-			node.UUID = plainSecret
+			VLESSEncryption:  st.VLESSEncryption,
+			XHTTPExtra:       st.XHTTPExtra,
+			Insecure:         st.Insecure,
 		}
 		nodes = append(nodes, node)
 	}
@@ -643,6 +689,7 @@ func parseExtraURI(raw, remarkOverride, prefix string) (SubNode, bool) {
 		if tr == "httpupgrade" || tr == "xhttp" || tr == "splithttp" {
 			n.HTTPPath = q.Get("path")
 			n.HTTPHost = q.Get("host")
+			n.HTTPMode = q.Get("mode")
 		} else {
 			n.WSPath = q.Get("path")
 			n.WSHost = q.Get("host")

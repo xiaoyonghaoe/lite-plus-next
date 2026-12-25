@@ -27,19 +27,21 @@ type ApplyResult struct {
 // the unified single-layer Interceptor, Geodata sync, local CertManager,
 // AnyTLS hot-reload pool draining, and automatic rollback to last known good snapshot.
 type Manager struct {
-	layout      *agentrt.Layout
-	logger      *slog.Logger
-	singRunner  CoreRunner
-	xrayRunner  CoreRunner
-	interceptor *Interceptor
-	geo         *GeoManager
-	certs       *CertManager
-	canOverlap  bool
+	layout        *agentrt.Layout
+	logger        *slog.Logger
+	singRunner    CoreRunner
+	xrayRunner    CoreRunner
+	mtprotoRunner *MTProtoRunner
+	interceptor   *Interceptor
+	geo           *GeoManager
+	certs         *CertManager
+	canOverlap    bool
 
 	mu            sync.Mutex
 	lastGood      *wsproto.ProxyConfigApplyPayload
 	lastGoodSing  []byte
 	lastGoodXray  []byte
+	lastGoodBridges *BridgePlan
 	onDecoyApply  func(context.Context, []wsproto.DecoySiteSpec) error
 	onInboundsChg func(activeInbounds int)
 }
@@ -75,6 +77,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		logger:        cfg.Logger,
 		singRunner:    cfg.SingRunner,
 		xrayRunner:    cfg.XrayRunner,
+		mtprotoRunner: NewMTProtoRunner(interceptor, cfg.Logger),
 		interceptor:   interceptor,
 		geo:           NewGeoManager(layout.GeodataDir(), cfg.Logger),
 		certs:         NewCertManager(layout.CertsDir()),
@@ -125,10 +128,16 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 		}
 	}
 
+	bridgePlan, err := PlanCrossCoreBridges(payload)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("plan cross-core bridges: %w", err)
+	}
+
 	opts := CompileOptions{
 		CertsDir:            m.layout.CertsDir(),
 		GeodataDir:          m.layout.GeodataDir(),
 		DualStackCanOverlap: m.canOverlap,
+		BridgePlan:          bridgePlan,
 	}
 	singCfg, hasSing, err := CompileSingBoxConfig(payload, opts)
 	if err != nil {
@@ -137,6 +146,13 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 	xrayCfg, hasXray, err := CompileXrayConfig(payload, opts)
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("compile xray config: %w", err)
+	}
+	hasMTProto := false
+	for _, inb := range payload.Inbounds {
+		if effectiveCore(inb) == CoreMTProto {
+			hasMTProto = true
+			break
+		}
 	}
 
 	// Register any local file certificates (for both inbounds and decoy sites) for 1-minute SHA256 hot-watch.
@@ -172,21 +188,25 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 	m.interceptor.SetStatsEnabled(payload.StatsOn)
 	m.interceptor.ApplyCredentials(payload.Inbounds)
 
-	// Detect cross-core port handoff (e.g., switching an inbound on :443 from xray -> sing-box
-	// or vice versa). Release ports held by the other core BEFORE reloading the target core so
-	// bind() never fails with "address already in use".
-	newSingPorts, newXrayPorts := collectCorePorts(payload.Inbounds)
-	var oldSingPorts, oldXrayPorts map[int]struct{}
+	// Detect cross-core port handoff across sing-box, xray, and mtproto (e.g., switching :443
+	// from xray -> sing-box or mtproto). Release ports held by the old core BEFORE reloading
+	// the new core so bind() never fails with "address already in use".
+	newSingPorts, newXrayPorts, newMTPorts := collectCorePorts(payload.Inbounds)
+	var oldSingPorts, oldXrayPorts, oldMTPorts map[int]struct{}
 	if m.lastGood != nil {
-		oldSingPorts, oldXrayPorts = collectCorePorts(m.lastGood.Inbounds)
+		oldSingPorts, oldXrayPorts, oldMTPorts = collectCorePorts(m.lastGood.Inbounds)
 	}
-	stopXrayFirst := m.xrayRunner.Running() && (!hasXray || m.lastGood == nil || portsOverlap(oldXrayPorts, newSingPorts))
-	stopSingFirst := m.singRunner.Running() && (!hasSing || m.lastGood == nil || portsOverlap(oldSingPorts, newXrayPorts))
+	stopXrayFirst := m.xrayRunner.Running() && (!hasXray || m.lastGood == nil || portsOverlap(oldXrayPorts, newSingPorts) || portsOverlap(oldXrayPorts, newMTPorts))
+	stopSingFirst := m.singRunner.Running() && (!hasSing || m.lastGood == nil || portsOverlap(oldSingPorts, newXrayPorts) || portsOverlap(oldSingPorts, newMTPorts))
+	stopMTFirst := m.mtprotoRunner != nil && m.mtprotoRunner.Running() && (!hasMTProto || m.lastGood == nil || portsOverlap(oldMTPorts, newSingPorts) || portsOverlap(oldMTPorts, newXrayPorts))
 	if stopXrayFirst {
 		_ = m.xrayRunner.Stop(ctx)
 	}
 	if stopSingFirst {
 		_ = m.singRunner.Stop(ctx)
+	}
+	if stopMTFirst {
+		_ = m.mtprotoRunner.Stop(ctx)
 	}
 
 	// Apply sing-box core.
@@ -203,6 +223,19 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 			applyErr = m.xrayRunner.Reload(ctx, xrayCfg)
 		} else if m.xrayRunner.Running() {
 			applyErr = m.xrayRunner.Stop(ctx)
+		}
+	}
+
+	// Apply embedded mtg-multi MTProto inbounds after sing-box & xray so optional outbound bridges are ready.
+	if applyErr == nil && m.mtprotoRunner != nil {
+		var mtBridges map[string]*CrossCoreBridge
+		if bridgePlan != nil {
+			mtBridges = bridgePlan.MTProtoOutbounds
+		}
+		if hasMTProto {
+			applyErr = m.mtprotoRunner.Reload(ctx, payload.Inbounds, mtBridges, m.canOverlap)
+		} else if m.mtprotoRunner.Running() {
+			applyErr = m.mtprotoRunner.Stop(ctx)
 		}
 	}
 
@@ -228,6 +261,7 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 	m.lastGood = &cp
 	m.lastGoodSing = singCfg
 	m.lastGoodXray = xrayCfg
+	m.lastGoodBridges = bridgePlan
 	if raw, err := json.MarshalIndent(payload, "", "  "); err == nil {
 		_ = agentrt.AtomicWriteFile(m.layout.ProxySnapshotPath(), raw, 0o600)
 	}
@@ -244,20 +278,24 @@ func (m *Manager) ApplyConfig(ctx context.Context, payload wsproto.ProxyConfigAp
 	}, nil
 }
 
-func collectCorePorts(inbounds []wsproto.ProxyInboundSpec) (singPorts, xrayPorts map[int]struct{}) {
+func collectCorePorts(inbounds []wsproto.ProxyInboundSpec) (singPorts, xrayPorts, mtPorts map[int]struct{}) {
 	singPorts = make(map[int]struct{})
 	xrayPorts = make(map[int]struct{})
+	mtPorts = make(map[int]struct{})
 	for _, inb := range inbounds {
 		if inb.Port <= 0 {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(inb.Core), "xray") {
+		switch effectiveCore(inb) {
+		case CoreXray:
 			xrayPorts[inb.Port] = struct{}{}
-		} else {
+		case CoreMTProto:
+			mtPorts[inb.Port] = struct{}{}
+		default:
 			singPorts[inb.Port] = struct{}{}
 		}
 	}
-	return singPorts, xrayPorts
+	return singPorts, xrayPorts, mtPorts
 }
 
 func portsOverlap(a, b map[int]struct{}) bool {
@@ -273,11 +311,17 @@ func (m *Manager) rollbackLocked(ctx context.Context) bool {
 	if m.lastGood == nil {
 		_ = m.singRunner.Stop(ctx)
 		_ = m.xrayRunner.Stop(ctx)
+		if m.mtprotoRunner != nil {
+			_ = m.mtprotoRunner.Stop(ctx)
+		}
 		return false
 	}
-	// Stop both cores first so cross-core port swaps roll back without bind conflicts.
+	// Stop all cores first so cross-core port swaps roll back without bind conflicts.
 	_ = m.singRunner.Stop(ctx)
 	_ = m.xrayRunner.Stop(ctx)
+	if m.mtprotoRunner != nil {
+		_ = m.mtprotoRunner.Stop(ctx)
+	}
 	ok := true
 	if len(m.lastGoodSing) > 0 {
 		if err := m.singRunner.Reload(ctx, m.lastGoodSing); err != nil {
@@ -286,6 +330,15 @@ func (m *Manager) rollbackLocked(ctx context.Context) bool {
 	}
 	if len(m.lastGoodXray) > 0 {
 		if err := m.xrayRunner.Reload(ctx, m.lastGoodXray); err != nil {
+			ok = false
+		}
+	}
+	if m.mtprotoRunner != nil {
+		var mtBridges map[string]*CrossCoreBridge
+		if m.lastGoodBridges != nil {
+			mtBridges = m.lastGoodBridges.MTProtoOutbounds
+		}
+		if err := m.mtprotoRunner.Reload(ctx, m.lastGood.Inbounds, mtBridges, m.canOverlap); err != nil {
 			ok = false
 		}
 	}
@@ -326,8 +379,11 @@ func (m *Manager) ReloadLastGood(ctx context.Context) error {
 	return nil
 }
 
-// Stop cleanly shuts down both proxy cores.
+// Stop cleanly shuts down all embedded proxy cores.
 func (m *Manager) Stop(ctx context.Context) {
 	_ = m.singRunner.Stop(ctx)
 	_ = m.xrayRunner.Stop(ctx)
+	if m.mtprotoRunner != nil {
+		_ = m.mtprotoRunner.Stop(ctx)
+	}
 }

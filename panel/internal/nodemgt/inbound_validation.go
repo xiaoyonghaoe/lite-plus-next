@@ -2,7 +2,9 @@ package nodemgt
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -11,9 +13,9 @@ import (
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 )
 
-// Allowed 9 inbound protocols (Spec Section 2.1; wireguard explicitly excluded).
+// Allowed 10 inbound protocols (wireguard explicitly excluded).
 var allowedInboundProtocols = []string{
-	"vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "http", "socks",
+	"vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "http", "socks", "mtproto",
 }
 
 var allowedInboundProtocolSet = map[string]struct{}{
@@ -26,6 +28,7 @@ var allowedInboundProtocolSet = map[string]struct{}{
 	"anytls":      {},
 	"http":        {},
 	"socks":       {},
+	"mtproto":     {},
 }
 
 var singBoxOnlyProtocols = map[string]struct{}{
@@ -80,17 +83,34 @@ type InboundSettings struct {
 	AllowTransparent  bool   `json:"allow_transparent,omitempty"` // xray http only
 	UDP               bool   `json:"udp,omitempty"`               // socks5 udp associate
 
+	// MTProto Fake-TLS (embedded mtg-multi)
+	MTProtoDomain      string `json:"mtproto_domain,omitempty"`       // Fake-TLS SNI camouflage domain
+	MTProtoAdTag       string `json:"mtproto_ad_tag,omitempty"`       // optional 32-hex @MTProxybot ad tag
+	MTProtoOutboundTag string `json:"mtproto_outbound_tag,omitempty"` // optional proxy outbound tag (empty = direct)
+
 	// Sniffing
 	Sniffing     *bool    `json:"sniffing,omitempty"`
 	DestOverride []string `json:"dest_override,omitempty"`
 	RouteOnly    *bool    `json:"route_only,omitempty"`
+
+	// External / unified egress metadata
+	VLESSEncryption string   `json:"vless_encryption,omitempty"` // optional VLESS encryption (e.g. mlkem768x25519plus...) for external nodes
+	XHTTPExtra      string   `json:"xhttp_extra,omitempty"`      // optional XHTTP extra JSON (e.g. xPaddingBytes / Shadowrocket obfsParam)
+	Insecure        bool     `json:"insecure,omitempty"`         // skip TLS cert verification (external self-signed nodes)
+	EgressIPs       []string `json:"egress_ips,omitempty"`       // egress IPv4/IPv6/CIDR for landing firewall whitelist linkage
+	ExternalRemark  string   `json:"external_remark,omitempty"`  // optional operator remark for external inbound
 }
 
 // InboundSecrets holds sensitive inbound-level secrets stored encrypted in secrets_enc.
 type InboundSecrets struct {
 	RealityPrivateKey string          `json:"reality_private_key,omitempty"`
 	SSServerKey       string          `json:"ss_server_key,omitempty"`
+	MTProtoSecret     string          `json:"mtproto_secret,omitempty"` // default Fake-TLS ee... secret
 	Accounts          []StaticAccount `json:"accounts,omitempty"`
+	// Fixed connection credentials for external (unmanaged, subscription-only) inbounds.
+	ExternalUUID     string `json:"external_uuid,omitempty"`
+	ExternalPassword string `json:"external_password,omitempty"`
+	ExternalUsername string `json:"external_username,omitempty"`
 }
 
 // StaticAccount is a username/password pair for http or socks inbounds.
@@ -189,14 +209,25 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 	// Core defaults & locks
 	in.Core = strings.ToLower(strings.TrimSpace(in.Core))
 	if in.Core == "" {
-		if _, isSB := singBoxOnlyProtocols[in.Protocol]; isSB {
+		if in.Protocol == "mtproto" {
+			in.Core = "mtproto"
+		} else if _, isSB := singBoxOnlyProtocols[in.Protocol]; isSB {
 			in.Core = "sing-box"
 		} else {
 			in.Core = "xray"
 		}
 	}
-	if in.Core != "xray" && in.Core != "sing-box" {
+	if in.Core != "xray" && in.Core != "sing-box" && in.Core != "mtproto" {
 		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("unsupported core %q", in.Core)).
+			WithField("core").WithAllowedValues("xray", "sing-box", "mtproto")
+	}
+	if in.Protocol == "mtproto" && in.Core != "mtproto" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, "protocol \"mtproto\" is locked to mtproto core").
+			WithField("core").WithAllowedValues("mtproto").
+			WithSuggestion("set core to 'mtproto'")
+	}
+	if in.Protocol != "mtproto" && in.Core == "mtproto" {
+		return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("core \"mtproto\" is only valid for protocol \"mtproto\", not %q", in.Protocol)).
 			WithField("core").WithAllowedValues("xray", "sing-box")
 	}
 	if _, isSB := singBoxOnlyProtocols[in.Protocol]; isSB && in.Core != "sing-box" {
@@ -287,10 +318,6 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 				in.Security = "none"
 			}
 		}
-		// REALITY forces tcp transport for full client compatibility (Spec 2.1.B).
-		if in.Security == "reality" && in.Transport != "tcp" {
-			in.Transport = "tcp"
-		}
 		allowedT := []string{"tcp", "ws", "grpc", "httpupgrade"}
 		if in.Core == "xray" {
 			allowedT = append(allowedT, "xhttp")
@@ -309,12 +336,12 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 			}
 		} else {
 			allowedS := []string{"none", "tls"}
-			if in.Transport == "tcp" {
+			if in.Transport == "tcp" || (in.Core == "xray" && (in.Transport == "xhttp" || in.Transport == "grpc")) {
 				allowedS = append(allowedS, "reality")
 			}
 			if !containsString(allowedS, in.Security) {
 				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
-					fmt.Sprintf("security %q is not allowed for %s with transport %q", in.Security, in.Protocol, in.Transport)).
+					fmt.Sprintf("security %q is not allowed for %s with transport %q on core %q", in.Security, in.Protocol, in.Transport, in.Core)).
 					WithField("security").WithAllowedValues(allowedS...)
 			}
 		}
@@ -538,6 +565,46 @@ func (s *Service) validateAndNormalizeInbound(ctx context.Context, in *InboundIn
 		}
 		in.Security = "none"
 		st.UDP = true
+
+	case "mtproto":
+		in.Transport = "tcp"
+		in.Security = "none"
+		emptyFlow := ""
+		in.Flow = &emptyFlow
+		st.MTProtoDomain = strings.ToLower(strings.TrimSpace(st.MTProtoDomain))
+		st.MTProtoAdTag = strings.ToLower(strings.TrimSpace(st.MTProtoAdTag))
+		st.MTProtoOutboundTag = strings.TrimSpace(st.MTProtoOutboundTag)
+		if st.MTProtoAdTag != "" {
+			if len(st.MTProtoAdTag) != 32 {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "mtproto_ad_tag must be 32 hex characters").
+					WithField("settings.mtproto_ad_tag")
+			}
+			if _, err := hex.DecodeString(st.MTProtoAdTag); err != nil {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed, "mtproto_ad_tag must be valid hex").
+					WithField("settings.mtproto_ad_tag")
+			}
+		}
+		if strings.TrimSpace(in.MTProtoSecret) != "" {
+			normSec, domFromSec, err := NormalizeAndValidateMTProtoSecret(in.MTProtoSecret)
+			if err != nil {
+				return nil, err
+			}
+			in.MTProtoSecret = normSec
+			if st.MTProtoDomain == "" {
+				st.MTProtoDomain = domFromSec
+			}
+		}
+		if st.MTProtoDomain == "" {
+			st.MTProtoDomain = "www.cloudflare.com"
+		}
+		if st.MTProtoOutboundTag != "" && !isBuiltinOutboundTag(st.MTProtoOutboundTag) {
+			if _, ok := s.findNodeOutboundProtocol(ctx, in.NodeUUID, st.MTProtoOutboundTag); !ok {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("mtproto_outbound_tag %q is not bound to this server", st.MTProtoOutboundTag)).
+					WithField("settings.mtproto_outbound_tag").
+					WithSuggestion("bind the selected outbound to this server first, or leave empty for direct")
+			}
+		}
 	}
 
 	// Dual-loopback fallback strict validation (Spec Section 2.1.B2)
@@ -858,4 +925,279 @@ func normalizeHostCIDR(raw string, wantV6 bool) (string, bool) {
 		return "", false
 	}
 	return addr.String() + "/32", true
+}
+
+// GenerateMTProtoFakeTLSSecret generates a standard Fake-TLS ("ee" + 16 random bytes + domain UTF-8) hex secret.
+func GenerateMTProtoFakeTLSSecret(domain string) (string, error) {
+	dom := strings.ToLower(strings.TrimSpace(domain))
+	if dom == "" {
+		dom = "www.cloudflare.com"
+	}
+	var key [16]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return "", err
+	}
+	raw := make([]byte, 0, 1+16+len(dom))
+	raw = append(raw, 0xee)
+	raw = append(raw, key[:]...)
+	raw = append(raw, []byte(dom)...)
+	return hex.EncodeToString(raw), nil
+}
+
+// NormalizeAndValidateMTProtoSecret accepts either hex ("ee...") or base64/base64url encoded Fake-TLS secrets
+// and returns the canonical lowercase hex secret plus its embedded SNI camouflage domain.
+func NormalizeAndValidateMTProtoSecret(raw string) (string, string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", apierr.BadRequest(apierr.CodeValidationFailed, "mtproto secret cannot be empty").WithField("mtproto_secret")
+	}
+	var decoded []byte
+	var err error
+	if decoded, err = hex.DecodeString(s); err != nil {
+		for _, enc := range []*base64.Encoding{
+			base64.RawURLEncoding,
+			base64.URLEncoding,
+			base64.RawStdEncoding,
+			base64.StdEncoding,
+		} {
+			if b, berr := enc.DecodeString(s); berr == nil {
+				decoded = b
+				err = nil
+				break
+			}
+		}
+	}
+	if err != nil || len(decoded) < 18 {
+		return "", "", apierr.BadRequest(apierr.CodeValidationFailed,
+			"mtproto secret must be a valid Fake-TLS ee... secret (hex or base64: 0xee + 16-byte key + domain)").
+			WithField("mtproto_secret")
+	}
+	if decoded[0] != 0xee {
+		return "", "", apierr.BadRequest(apierr.CodeValidationFailed,
+			"only Fake-TLS (ee...) MTProto secrets are supported by embedded mtg-multi").
+			WithField("mtproto_secret").
+			WithSuggestion("leave empty to auto-generate an ee... Fake-TLS secret from mtproto_domain, or paste an existing ee... secret")
+	}
+	dom := strings.ToLower(strings.TrimSpace(string(decoded[17:])))
+	if dom == "" || strings.ContainsAny(dom, " \t\r\n/:") {
+		return "", "", apierr.BadRequest(apierr.CodeValidationFailed,
+			"mtproto Fake-TLS secret contains an invalid camouflage domain").
+			WithField("mtproto_secret")
+	}
+	return hex.EncodeToString(decoded), dom, nil
+}
+
+// NormalizeEgressIPs validates and normalizes a list of IPv4/IPv6 addresses or CIDRs used for
+// landing-node firewall whitelist linkage.
+func NormalizeEgressIPs(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		s := strings.TrimSpace(entry)
+		if s == "" {
+			continue
+		}
+		var norm string
+		if strings.Contains(s, "/") {
+			pfx, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("invalid egress CIDR %q", s)).WithField("settings.egress_ips")
+			}
+			addr := pfx.Addr().Unmap()
+			if addr.IsLoopback() || addr.IsUnspecified() || addr.IsMulticast() {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("egress CIDR %q cannot be loopback, unspecified, or multicast", s)).WithField("settings.egress_ips")
+			}
+			norm = netip.PrefixFrom(addr, pfx.Bits()).Masked().String()
+		} else {
+			addr, err := netip.ParseAddr(s)
+			if err != nil {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("invalid egress IP %q", s)).WithField("settings.egress_ips")
+			}
+			addr = addr.Unmap()
+			if addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+				return nil, apierr.BadRequest(apierr.CodeValidationFailed,
+					fmt.Sprintf("egress IP %q cannot be loopback, unspecified, link-local, or multicast", s)).WithField("settings.egress_ips")
+			}
+			norm = addr.String()
+		}
+		if _, dup := seen[norm]; !dup {
+			seen[norm] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	return out, nil
+}
+
+// normalizeEgressEntryCIDR converts an egress IP or CIDR into a canonical CIDR matching stack (wantV6).
+func normalizeEgressEntryCIDR(raw string, wantV6 bool) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if strings.Contains(s, "/") {
+		pfx, err := netip.ParsePrefix(s)
+		if err != nil {
+			return "", false
+		}
+		addr := pfx.Addr().Unmap()
+		if wantV6 != addr.Is6() {
+			return "", false
+		}
+		return netip.PrefixFrom(addr, pfx.Bits()).Masked().String(), true
+	}
+	return normalizeHostCIDR(s, wantV6)
+}
+
+var allowedExternalInboundProtocols = map[string]struct{}{
+	"vless":       {},
+	"vmess":       {},
+	"trojan":      {},
+	"shadowsocks": {},
+	"hysteria2":   {},
+	"tuic":        {},
+	"anytls":      {},
+	"http":        {},
+	"socks":       {},
+}
+
+func validateAndNormalizeExternalInbound(in *InboundInput, existing *Inbound, existingSec InboundSecrets) (InboundSecrets, error) {
+	in.SourceType = InboundSourceExternal
+	in.NodeUUID = ""
+	in.Core = "external"
+	in.ShareStrategy = "other"
+	in.Listen = ""
+	in.Stack = "ipv4"
+	in.CertID = ""
+	falseVal := false
+	in.FirewallAllow = &falseVal
+	in.FirewallPublic = &falseVal
+	in.FirewallAllowNodes = []string{}
+	in.FirewallAllowExternalInbounds = []string{}
+	zero := 0
+	in.MaxConnsPerIP = &zero
+
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "inbound name is required").WithField("name")
+	}
+	in.Protocol = strings.ToLower(strings.TrimSpace(in.Protocol))
+	if _, ok := allowedExternalInboundProtocols[in.Protocol]; !ok {
+		return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed,
+			fmt.Sprintf("external inbound protocol %q is not supported for subscription delivery", in.Protocol)).
+			WithField("protocol").
+			WithAllowedValues("vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "http", "socks")
+	}
+
+	in.PublicHost = strings.TrimSpace(in.PublicHost)
+	if in.PublicHost == "" {
+		return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "public_host (server address or domain) is required for external inbound").
+			WithField("public_host")
+	}
+	if in.Port < 1 || in.Port > 65535 {
+		return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "port must be between 1 and 65535").WithField("port")
+	}
+	if in.PublicPort < 0 || in.PublicPort > 65535 {
+		return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "public_port must be between 0 and 65535").WithField("public_port")
+	}
+
+	in.Transport = strings.ToLower(strings.TrimSpace(in.Transport))
+	if in.Transport == "" {
+		switch in.Protocol {
+		case "hysteria2", "tuic":
+			in.Transport = "quic"
+		default:
+			in.Transport = "tcp"
+		}
+	}
+	in.Security = strings.ToLower(strings.TrimSpace(in.Security))
+	if in.Security == "" {
+		switch in.Protocol {
+		case "trojan", "hysteria2", "tuic", "anytls":
+			in.Security = "tls"
+		default:
+			in.Security = "none"
+		}
+	}
+	if in.Security != "none" && in.Security != "tls" && in.Security != "reality" {
+		return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "security must be none, tls, or reality").
+			WithField("security").WithAllowedValues("none", "tls", "reality")
+	}
+	if in.Security == "reality" && strings.TrimSpace(in.Settings.RealityPublicKey) == "" {
+		return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "reality_public_key is required for external REALITY inbound").
+			WithField("settings.reality_public_key")
+	}
+
+	egress, err := NormalizeEgressIPs(in.Settings.EgressIPs)
+	if err != nil {
+		return InboundSecrets{}, err
+	}
+	in.Settings.EgressIPs = egress
+	in.Settings.ExternalRemark = strings.TrimSpace(in.Settings.ExternalRemark)
+
+	sec := existingSec
+	if strings.TrimSpace(in.ExternalUUID) != "" {
+		sec.ExternalUUID = strings.TrimSpace(in.ExternalUUID)
+	}
+	if strings.TrimSpace(in.ExternalPassword) != "" {
+		sec.ExternalPassword = strings.TrimSpace(in.ExternalPassword)
+	}
+	if strings.TrimSpace(in.ExternalUsername) != "" {
+		sec.ExternalUsername = strings.TrimSpace(in.ExternalUsername)
+	}
+	// If protocol changed on update, keep only supplied fields unless preserved cleanly.
+	if existing != nil && existing.Protocol != in.Protocol {
+		if strings.TrimSpace(in.ExternalUUID) == "" {
+			sec.ExternalUUID = ""
+		}
+		if strings.TrimSpace(in.ExternalPassword) == "" {
+			sec.ExternalPassword = ""
+		}
+		if strings.TrimSpace(in.ExternalUsername) == "" {
+			sec.ExternalUsername = ""
+		}
+	}
+
+	switch in.Protocol {
+	case "vless", "vmess":
+		if sec.ExternalUUID == "" {
+			return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed,
+				fmt.Sprintf("external_uuid is required for external %s inbound", in.Protocol)).
+				WithField("external_uuid")
+		}
+	case "trojan", "hysteria2", "anytls":
+		if sec.ExternalPassword == "" {
+			return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed,
+				fmt.Sprintf("external_password is required for external %s inbound", in.Protocol)).
+				WithField("external_password")
+		}
+	case "tuic":
+		if sec.ExternalUUID == "" {
+			return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "external_uuid is required for external tuic inbound").
+				WithField("external_uuid")
+		}
+		if sec.ExternalPassword == "" {
+			return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "external_password is required for external tuic inbound").
+				WithField("external_password")
+		}
+	case "shadowsocks":
+		in.Settings.SSMethod = strings.TrimSpace(in.Settings.SSMethod)
+		if in.Settings.SSMethod == "" {
+			return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "settings.ss_method is required for external shadowsocks inbound").
+				WithField("settings.ss_method")
+		}
+		if sec.ExternalPassword == "" {
+			return InboundSecrets{}, apierr.BadRequest(apierr.CodeValidationFailed, "external_password is required for external shadowsocks inbound").
+				WithField("external_password")
+		}
+	case "http", "socks":
+		// Optional username/password.
+	}
+
+	return sec, nil
 }

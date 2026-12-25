@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from './client';
 import type { components } from './generated/schema';
 
@@ -19,6 +19,19 @@ export const authKeys = {
   health: ['health'] as const,
   me: ['auth', 'me'] as const,
 };
+
+/**
+ * Cancels and removes all cached authenticated queries (including stale 401 errors
+ * left over from an expired session) without disturbing public install/health/auth state.
+ */
+export function clearAuthenticatedQueryCache(qc: QueryClient): void {
+  const isProtectedQuery = (query: { queryKey: readonly unknown[] }) => {
+    const root = query.queryKey[0];
+    return root !== 'install' && root !== 'health' && root !== 'auth';
+  };
+  void qc.cancelQueries({ predicate: isProtectedQuery });
+  qc.removeQueries({ predicate: isProtectedQuery });
+}
 
 export function useInstallStatus() {
   return useQuery({
@@ -55,6 +68,7 @@ export function useInstallSetupMutation() {
         body: payload,
       }),
     onSuccess: async () => {
+      clearAuthenticatedQueryCache(qc);
       await qc.invalidateQueries({ queryKey: authKeys.installStatus });
       await qc.invalidateQueries({ queryKey: authKeys.me });
     },
@@ -71,6 +85,7 @@ export function useLoginMutation() {
       }),
     onSuccess: async (res) => {
       if (!res.requires_totp) {
+        clearAuthenticatedQueryCache(qc);
         await qc.invalidateQueries({ queryKey: authKeys.me });
       }
     },
@@ -86,6 +101,7 @@ export function useLoginTotpMutation() {
         body: payload,
       }),
     onSuccess: async () => {
+      clearAuthenticatedQueryCache(qc);
       await qc.invalidateQueries({ queryKey: authKeys.me });
     },
   });
@@ -99,6 +115,7 @@ export function useLogoutMutation() {
         method: 'POST',
       }),
     onSuccess: () => {
+      clearAuthenticatedQueryCache(qc);
       qc.setQueryData(authKeys.me, null);
       void qc.invalidateQueries({ queryKey: authKeys.me });
     },

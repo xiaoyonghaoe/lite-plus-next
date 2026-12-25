@@ -86,7 +86,7 @@ export function ConfirmDialogHost() {
               <DialogPrimitive.Title className="text-sm font-semibold text-foreground">
                 {req?.title ?? '确认操作'}
               </DialogPrimitive.Title>
-              <DialogPrimitive.Description className="text-xs leading-relaxed text-muted-foreground break-words">
+              <DialogPrimitive.Description className="text-xs leading-relaxed text-muted-foreground break-words whitespace-pre-line">
                 {req?.description}
               </DialogPrimitive.Description>
             </div>

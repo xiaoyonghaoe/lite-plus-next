@@ -118,4 +118,39 @@ func TestOpenMigrateCascadeAndPartialUniqueIndexes(t *testing.T) {
 	`, now, now); err == nil {
 		t.Fatalf("expected CHECK constraint failure on forbidden billing type")
 	}
+
+	// Migration 0008: external inbound allows NULL node_uuid and core='external',
+	// while invalid combinations (external with node_uuid, or managed with NULL node_uuid) must fail.
+	if _, err := store.DB.ExecContext(ctx, `
+		INSERT INTO inbounds(id, source_type, node_uuid, name, protocol, core, port, share_strategy, public_host, created_at, updated_at)
+		VALUES('ext-1', 'external', NULL, '外部节点-1', 'vless', 'external', 443, 'other', 'ext.example.com', ?, ?)
+	`, now, now); err != nil {
+		t.Fatalf("insert external inbound: %v", err)
+	}
+	if _, err := store.DB.ExecContext(ctx, `
+		INSERT INTO inbounds(id, source_type, node_uuid, name, protocol, core, port, created_at, updated_at)
+		VALUES('ext-bad', 'external', 'node-1', '非法外部节点', 'vless', 'external', 443, ?, ?)
+	`, now, now); err == nil {
+		t.Fatalf("expected external inbound with non-null node_uuid to fail CHECK constraint")
+	}
+	if _, err := store.DB.ExecContext(ctx, `
+		INSERT INTO inbounds(id, source_type, node_uuid, name, protocol, core, port, created_at, updated_at)
+		VALUES('mng-bad', 'managed', NULL, '非法托管节点', 'vless', 'xray', 443, ?, ?)
+	`, now, now); err == nil {
+		t.Fatalf("expected managed inbound with NULL node_uuid to fail CHECK constraint")
+	}
+
+	// Outbound-origin firewall rule with outbound_id & source_inbound_id must be accepted.
+	if _, err := store.DB.ExecContext(ctx, `
+		INSERT INTO outbounds(id, tag, protocol, address, port, firewall_auto_allow, created_at, updated_at)
+		VALUES('out-1', 'to-landing', 'vless', '1.2.3.4', 443, 1, ?, ?)
+	`, now, now); err != nil {
+		t.Fatalf("insert outbound with firewall_auto_allow: %v", err)
+	}
+	if _, err := store.DB.ExecContext(ctx, `
+		INSERT INTO firewall_rules(id, node_uuid, origin, inbound_id, outbound_id, source_inbound_id, action, protocol, port, source, stack, priority, enabled, comment, created_at, updated_at)
+		VALUES('fw-out-1', 'node-1', 'outbound', NULL, 'out-1', 'ext-1', 'allow', 'tcp', '443', '1.2.3.4/32', 'v4', 101, 1, 'test', ?, ?)
+	`, now, now); err != nil {
+		t.Fatalf("insert outbound firewall rule: %v", err)
+	}
 }

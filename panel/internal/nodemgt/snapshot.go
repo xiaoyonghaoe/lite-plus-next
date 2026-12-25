@@ -82,6 +82,9 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 					settingsMap["ss_server_key"] = sec.SSServerKey
 					settingsMap["server_password"] = sec.SSServerKey
 				}
+				if sec.MTProtoSecret != "" {
+					settingsMap["mtproto_secret"] = sec.MTProtoSecret
+				}
 				if len(sec.Accounts) > 0 {
 					settingsMap["accounts"] = sec.Accounts
 					staticAccounts = sec.Accounts
@@ -171,53 +174,35 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 		})
 	}
 
-	// 2. Compile enabled single-hop Outbounds bound to nodeUUID.
+	// 2. Compile enabled Outbounds bound to nodeUUID + recursively bundle any upstream via_outbound hops.
 	outbounds, err := s.ListOutbounds(ctx, nodeUUID)
 	if err != nil {
 		return payload, err
 	}
-	for _, ob := range outbounds {
-		if !ob.Enabled {
-			continue
+	includedOutboundIDs := make(map[string]struct{})
+	includedOutboundTags := make(map[string]struct{})
+	var addOutboundWithChain func(ob *Outbound, depth int)
+	addOutboundWithChain = func(ob *Outbound, depth int) {
+		if ob == nil || !ob.Enabled || depth > maxOutboundChainDepth+1 {
+			return
 		}
-		merged := make(map[string]any, len(ob.Settings))
-		for k, v := range ob.Settings {
-			merged[k] = v
+		if _, seen := includedOutboundIDs[ob.ID]; seen {
+			return
 		}
-		var secEnc string
-		_ = s.db.QueryRowContext(ctx, `SELECT secrets_enc FROM outbounds WHERE id = ?`, ob.ID).Scan(&secEnc)
-		if secEnc != "" {
-			if raw, derr := s.keys.Decrypt(crypto.PurposeDBSecrets, secEnc, outboundSecretsAAD(ob.ID)); derr == nil {
-				var secMap map[string]any
-				if json.Unmarshal(raw, &secMap) == nil {
-					for k, v := range secMap {
-						merged[k] = v
-					}
-				}
+		includedOutboundIDs[ob.ID] = struct{}{}
+		if ob.ViaOutboundID != "" {
+			if viaOb, verr := s.GetOutbound(ctx, ob.ViaOutboundID); verr == nil && viaOb != nil && viaOb.Enabled {
+				addOutboundWithChain(viaOb, depth+1)
 			}
 		}
-		if ob.SourceInboundID != "" {
-			s.reconcileLinkedOutboundRuntimeSettings(ctx, ob.ID, ob.SourceInboundID, ob.Protocol, merged)
+		if _, tagDup := includedOutboundTags[strings.ToLower(ob.Tag)]; tagDup {
+			return
 		}
-		// Normalize outbound keys for Agent proxy compiler (method & password).
-		if _, hasMethod := merged["method"]; !hasMethod {
-			if sm, ok := merged["ss_method"]; ok && sm != "" {
-				merged["method"] = sm
-			}
-		}
-		if _, hasPassword := merged["password"]; !hasPassword {
-			if sk, ok := merged["server_key"]; ok && sk != "" {
-				merged["password"] = sk
-			}
-		}
-		payload.Outbounds = append(payload.Outbounds, wsproto.ProxyOutboundSpec{
-			ID:       ob.ID,
-			Tag:      ob.Tag,
-			Protocol: ob.Protocol,
-			Address:  ob.Address,
-			Port:     ob.Port,
-			Settings: merged,
-		})
+		includedOutboundTags[strings.ToLower(ob.Tag)] = struct{}{}
+		payload.Outbounds = append(payload.Outbounds, s.buildOutboundRuntimeSpec(ctx, ob))
+	}
+	for i := range outbounds {
+		addOutboundWithChain(&outbounds[i], 0)
 	}
 
 	// 3. Compile enabled Routes for nodeUUID, translating virtual_inbound sources into exact auth_users.

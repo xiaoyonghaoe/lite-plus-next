@@ -54,8 +54,13 @@ type UpdateFirewallPolicyRequest struct {
 type FirewallRule struct {
 	ID        string  `json:"id"`
 	NodeUUID  string  `json:"node_uuid"`
-	Origin    string  `json:"origin"` // web | imported | inbound | file | host
-	InboundID *string `json:"inbound_id,omitempty"`
+	Origin            string  `json:"origin"` // web | imported | inbound | outbound | file | host
+	InboundID         *string `json:"inbound_id,omitempty"`
+	InboundName       string  `json:"inbound_name,omitempty"`
+	OutboundID        *string `json:"outbound_id,omitempty"`
+	OutboundTag       string  `json:"outbound_tag,omitempty"`
+	SourceInboundID   *string `json:"source_inbound_id,omitempty"`
+	SourceInboundName string  `json:"source_inbound_name,omitempty"`
 	Action    string  `json:"action"`   // allow | deny
 	Protocol  string  `json:"protocol"` // tcp | udp
 	Port      string  `json:"port"`
@@ -302,16 +307,22 @@ func (s *Service) ListFirewallRules(ctx context.Context, nodeUUID, originFilter 
 		return nil, err
 	}
 	q := `
-		SELECT id, node_uuid, origin, inbound_id, action, protocol, port, source, stack, priority, enabled, comment, created_at, updated_at
-		FROM firewall_rules
-		WHERE node_uuid = ?
+		SELECT r.id, r.node_uuid, r.origin, r.inbound_id, COALESCE(li.name, ''),
+		       r.outbound_id, COALESCE(o.tag, ''),
+		       r.source_inbound_id, COALESCE(si.name, ''),
+		       r.action, r.protocol, r.port, r.source, r.stack, r.priority, r.enabled, r.comment, r.created_at, r.updated_at
+		FROM firewall_rules r
+		LEFT JOIN inbounds li ON li.id = r.inbound_id
+		LEFT JOIN outbounds o ON o.id = r.outbound_id
+		LEFT JOIN inbounds si ON si.id = r.source_inbound_id
+		WHERE r.node_uuid = ?
 	`
 	args := []any{nodeUUID}
 	if originFilter != "" {
-		q += " AND origin = ?"
+		q += " AND r.origin = ?"
 		args = append(args, originFilter)
 	}
-	q += " ORDER BY priority ASC, created_at ASC"
+	q += " ORDER BY r.priority ASC, r.created_at ASC"
 
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -322,10 +333,12 @@ func (s *Service) ListFirewallRules(ctx context.Context, nodeUUID, originFilter 
 	out := make([]FirewallRule, 0)
 	for rows.Next() {
 		var r FirewallRule
-		var inbID sql.NullString
+		var inbID, outID, srcInbID sql.NullString
 		var enabledInt int
 		if err := rows.Scan(
-			&r.ID, &r.NodeUUID, &r.Origin, &inbID, &r.Action, &r.Protocol, &r.Port,
+			&r.ID, &r.NodeUUID, &r.Origin, &inbID, &r.InboundName,
+			&outID, &r.OutboundTag, &srcInbID, &r.SourceInboundName,
+			&r.Action, &r.Protocol, &r.Port,
 			&r.Source, &r.Stack, &r.Priority, &enabledInt, &r.Comment, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -333,6 +346,14 @@ func (s *Service) ListFirewallRules(ctx context.Context, nodeUUID, originFilter 
 		if inbID.Valid && inbID.String != "" {
 			v := inbID.String
 			r.InboundID = &v
+		}
+		if outID.Valid && outID.String != "" {
+			v := outID.String
+			r.OutboundID = &v
+		}
+		if srcInbID.Valid && srcInbID.String != "" {
+			v := srcInbID.String
+			r.SourceInboundID = &v
 		}
 		r.Enabled = enabledInt == 1
 		// Hard Red Line: Tab 1 MUST NEVER leak SSH rules!
@@ -358,7 +379,7 @@ func (s *Service) CreateFirewallRule(ctx context.Context, nodeUUID string, req U
 
 	// Enforce max 200 manual rules per node.
 	var curCount int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM firewall_rules WHERE node_uuid = ? AND origin != 'inbound'`, nodeUUID).Scan(&curCount); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM firewall_rules WHERE node_uuid = ? AND origin NOT IN ('inbound', 'outbound')`, nodeUUID).Scan(&curCount); err != nil {
 		return nil, err
 	}
 	totalNew := len(protos) * len(stacks)
@@ -436,8 +457,8 @@ func (s *Service) UpdateFirewallRule(ctx context.Context, nodeUUID, ruleID strin
 	if err != nil {
 		return nil, err
 	}
-	if origin == "inbound" {
-		return nil, apierr.Conflict(apierr.CodeConflict, "inbound-linked firewall rules must be edited via inbound management")
+	if origin == "inbound" || origin == "outbound" {
+		return nil, apierr.Conflict(apierr.CodeConflict, "linked inbound/outbound firewall rules must be managed via inbound or outbound management")
 	}
 
 	protos, stacks, normSource, priority, enabled, err := validateFirewallRuleRequest(req, srv.SSHPort)
@@ -494,8 +515,8 @@ func (s *Service) DeleteFirewallRule(ctx context.Context, nodeUUID, ruleID strin
 	if err != nil {
 		return err
 	}
-	if origin == "inbound" {
-		return apierr.Conflict(apierr.CodeConflict, "cannot delete inbound-linked rule directly; disable firewall_allow in inbound management instead")
+	if origin == "inbound" || origin == "outbound" {
+		return apierr.Conflict(apierr.CodeConflict, "cannot delete linked inbound/outbound firewall rule directly; manage it via inbound or outbound management instead")
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM firewall_rules WHERE id = ? AND node_uuid = ?`, ruleID, nodeUUID); err != nil {
 		return err

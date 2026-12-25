@@ -185,7 +185,10 @@ export function RoutesPage() {
 
   const routes = useMemo(() => routesQuery.data ?? [], [routesQuery.data]);
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
-  const inbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
+  const inbounds = useMemo(
+    () => (inboundsQuery.data ?? []).filter((i) => i.source_type !== 'external'),
+    [inboundsQuery.data],
+  );
   const outbounds = useMemo(() => outboundsQuery.data ?? [], [outboundsQuery.data]);
   const users = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
 
@@ -252,11 +255,15 @@ export function RoutesPage() {
   };
 
   const outboundLookup = useMemo(() => {
-    const map = new Map<string, { tag: string; protocol: OutboundItemProto }>();
+    const map = new Map<string, { tag: string; protocol: OutboundItemProto; transport?: string }>();
     map.set('direct', { tag: 'direct', protocol: 'direct' });
     map.set('block', { tag: 'block', protocol: 'block' });
     for (const o of outbounds) {
-      map.set(o.tag, { tag: o.tag, protocol: o.protocol });
+      map.set(o.tag, {
+        tag: o.tag,
+        protocol: o.protocol,
+        transport: String(o.settings['transport'] ?? ''),
+      });
     }
     return map;
   }, [outbounds]);
@@ -1957,12 +1964,12 @@ export function RoutesPage() {
         open={modalOpen}
         size="lg"
         title={draft.id ? `编辑路由规则 · ${draft.name}` : '新建路由规则'}
-        subtitle="同规则内非空条件取 AND 关系 · 自动校验跨内核兼容性（Xray 源入站禁止指向 AnyTLS / HY2 / TUIC）"
+        subtitle="同规则内非空条件取 AND 关系 · 支持 Xray 原生 Hysteria2 及按需跨内核透明桥接"
         onClose={() => setModalOpen(false)}
         footerLeft={
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-            {crossCoreCheck.hasConflict ? (
-              <Pill variant="error">跨内核冲突</Pill>
+            {crossCoreCheck.needsBridge ? (
+              <Pill variant="primary">自动跨内核桥接</Pill>
             ) : draft.node_uuids.length === 0 ? (
               <Pill variant="warning">请选择至少 1 台节点</Pill>
             ) : (
@@ -1988,7 +1995,6 @@ export function RoutesPage() {
             <Button
               disabled={
                 upsertRouteMutation.isPending ||
-                crossCoreCheck.hasConflict ||
                 draft.node_uuids.length === 0
               }
               onClick={() => void handleSaveRoute()}
@@ -1999,13 +2005,13 @@ export function RoutesPage() {
           </div>
         }
       >
-        {crossCoreCheck.hasConflict && (
-          <div className="p-3 rounded-xl border border-[var(--error)] bg-[color-mix(in_srgb,var(--error)_8%,var(--card))] text-[var(--error)] space-y-1">
-            <div className="font-semibold flex items-center gap-1.5">
+        {crossCoreCheck.needsBridge && (
+          <div className="p-3 rounded-xl border border-primary/30 bg-primary/5 text-foreground space-y-1">
+            <div className="font-semibold flex items-center gap-1.5 text-primary">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span>{crossCoreCheck.message}</span>
             </div>
-            <div className="text-[11px]">{crossCoreCheck.suggestion}</div>
+            <div className="text-[11px] text-muted-foreground">{crossCoreCheck.suggestion}</div>
           </div>
         )}
 

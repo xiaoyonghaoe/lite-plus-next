@@ -19,6 +19,7 @@ import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import {
   authKeys,
+  clearAuthenticatedQueryCache,
   loginWithPasskey,
   useLoginMutation,
   useLoginTotpMutation,
@@ -127,6 +128,7 @@ export function LoginPage() {
     setPasskeyBusy(true);
     try {
       await loginWithPasskey();
+      clearAuthenticatedQueryCache(qc);
       await qc.invalidateQueries({ queryKey: authKeys.me });
       navigate('/dashboard', { replace: true });
     } catch (err) {

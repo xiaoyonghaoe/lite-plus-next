@@ -2,7 +2,6 @@ import type { ProxyCore, ProxyProtocol } from './inboundRules';
 
 export const SINGBOX_ONLY_OUTBOUND_PROTOCOLS: ReadonlySet<string> = new Set([
   'anytls',
-  'hysteria2',
   'tuic',
 ]);
 
@@ -15,18 +14,22 @@ export interface RouteSourceCheckItem {
 export interface RouteOutboundCheckItem {
   tag: string;
   protocol: ProxyProtocol | 'freedom' | 'direct' | 'block';
+  transport?: string;
 }
 
 export interface CrossCoreConflictResult {
   hasConflict: boolean;
+  needsBridge?: boolean;
   conflictingInbounds: string[];
   message: string;
   suggestion: string;
 }
 
 /**
- * Validates that NO `xray`-core source inbound routes to a `sing-box`-only outbound protocol
- * (`anytls` / `hysteria2` / `tuic`), matching Spec Section 2.5B.
+ * Evaluates cross-core routing compatibility:
+ * - Xray inbound -> Hysteria2 outbound now uses Xray native Hysteria2 (zero loopback overhead).
+ * - Xray inbound -> AnyTLS / TUIC outbound or sing-box inbound -> XHTTP outbound uses
+ *   transparent on-demand local loopback bridging on Agent (non-blocking info hint).
  */
 export function checkCrossCoreRouteConflict(
   sources: readonly RouteSourceCheckItem[],
@@ -39,25 +42,38 @@ export function checkCrossCoreRouteConflict(
   const singboxOnlyTargets = checkedOutbounds.filter((o) =>
     SINGBOX_ONLY_OUTBOUND_PROTOCOLS.has(o.protocol),
   );
-
-  if (singboxOnlyTargets.length === 0) {
-    return { hasConflict: false, conflictingInbounds: [], message: '', suggestion: '' };
-  }
+  const xrayOnlyTargets = checkedOutbounds.filter(
+    (o) => (o.transport ?? '').toLowerCase() === 'xhttp',
+  );
 
   const xraySources = sources.filter((s) => s.core === 'xray');
-  if (xraySources.length === 0) {
-    return { hasConflict: false, conflictingInbounds: [], message: '', suggestion: '' };
+  const singboxSources = sources.filter((s) => s.core === 'sing-box');
+
+  if (singboxOnlyTargets.length > 0 && xraySources.length > 0) {
+    const inboundNames = xraySources.map((s) => s.inbound_name);
+    const outboundLabels = singboxOnlyTargets.map((o) => `${o.tag} (${o.protocol})`).join('、');
+    return {
+      hasConflict: false,
+      needsBridge: true,
+      conflictingInbounds: inboundNames,
+      message: `跨内核自动桥接：Xray 入站 [${inboundNames.join('、')}] 将经由本机内部桥接转发至 sing-box 出站 [${outboundLabels}]`,
+      suggestion: 'Agent 将按需自动建立 127.0.0.1 内部回环通道（免双计流量，无需手动干预）',
+    };
   }
 
-  const inboundNames = xraySources.map((s) => s.inbound_name);
-  const outboundLabels = singboxOnlyTargets.map((o) => `${o.tag} (${o.protocol})`).join('、');
+  if (xrayOnlyTargets.length > 0 && singboxSources.length > 0) {
+    const inboundNames = singboxSources.map((s) => s.inbound_name);
+    const outboundLabels = xrayOnlyTargets.map((o) => `${o.tag} (xhttp)`).join('、');
+    return {
+      hasConflict: false,
+      needsBridge: true,
+      conflictingInbounds: inboundNames,
+      message: `跨内核自动桥接：sing-box 入站 [${inboundNames.join('、')}] 将经由本机内部桥接转发至 Xray XHTTP 出站 [${outboundLabels}]`,
+      suggestion: 'Agent 将按需自动建立 127.0.0.1 内部回环通道（免双计流量，无需手动干预）',
+    };
+  }
 
-  return {
-    hasConflict: true,
-    conflictingInbounds: inboundNames,
-    message: `跨内核路由冲突：Xray 内核入站 [${inboundNames.join('、')}] 严禁路由到 sing-box 专属出站 [${outboundLabels}]`,
-    suggestion: '请将对应源入站切换为 sing-box 内核，或更换为双内核均支持的出站协议（如 VLESS / Trojan / Shadowsocks）',
-  };
+  return { hasConflict: false, needsBridge: false, conflictingInbounds: [], message: '', suggestion: '' };
 }
 
 export interface BuiltinGeoRuleItem {

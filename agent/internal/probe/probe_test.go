@@ -121,3 +121,18 @@ func TestTrafficLedgerRebootMonthlyResetAnd31dRetention(t *testing.T) {
 		t.Fatalf("expected <= %d daily records retained, got %d", LedgerRetentionDays, gotDays)
 	}
 }
+
+func TestParseLinuxOSRelease(t *testing.T) {
+	deb := "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nID=debian\n"
+	if got := ParseLinuxOSRelease(deb); got != "Debian GNU/Linux 13 (trixie)" {
+		t.Fatalf("expected Debian GNU/Linux 13 (trixie), got %q", got)
+	}
+	fallbackName := "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\n"
+	if got := ParseLinuxOSRelease(fallbackName); got != "Ubuntu 24.04" {
+		t.Fatalf("expected Ubuntu 24.04, got %q", got)
+	}
+	fallbackID := "ID=alpine\n"
+	if got := ParseLinuxOSRelease(fallbackID); got != "alpine" {
+		t.Fatalf("expected alpine, got %q", got)
+	}
+}

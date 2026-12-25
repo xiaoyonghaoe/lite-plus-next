@@ -374,6 +374,7 @@ func TestNodeSilenceAndTelegramCallbacks(t *testing.T) {
 	// 2. Unauthorized chat callback is rejected.
 	svc.handleCallbackQuery(ctx, tgMock.URL, tok, "987654", &tgCallbackQuery{
 		ID:   "cb-unauth",
+		From: &tgUser{ID: 111111},
 		Data: "m:" + nodeUUID + ":l:24h",
 		Message: &struct {
 			MessageID int64 `json:"message_id"`
@@ -394,6 +395,7 @@ func TestNodeSilenceAndTelegramCallbacks(t *testing.T) {
 	// 3. Authorized callback sets latency silence for 24h and updates inline markup.
 	svc.handleCallbackQuery(ctx, tgMock.URL, tok, "987654", &tgCallbackQuery{
 		ID:   "cb-mute-lat",
+		From: &tgUser{ID: 987654},
 		Data: "m:" + nodeUUID + ":l:24h",
 		Message: &struct {
 			MessageID int64 `json:"message_id"`
@@ -444,6 +446,7 @@ func TestNodeSilenceAndTelegramCallbacks(t *testing.T) {
 
 	svc.handleCallbackQuery(ctx, tgMock.URL, tok, "987654", &tgCallbackQuery{
 		ID:   "cb-unmute",
+		From: &tgUser{ID: 987654},
 		Data: "u:" + nodeUUID + ":a",
 		Message: &struct {
 			MessageID int64 `json:"message_id"`

@@ -51,6 +51,7 @@ export interface SubNodePreview {
   address: string;
   port: number;
   uri: string;
+  targets?: string[];
 }
 
 export interface SubSnapshotKV {

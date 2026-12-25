@@ -218,8 +218,12 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     );
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.ok(html.includes('?target=mihomo'));
-    assert.ok(html.includes('?target=sing-box'));
+    assert.ok(html.includes('data-client-filter="mihomo"'));
+    assert.ok(html.includes('data-client-filter="sing-box"'));
+    assert.ok(html.includes('data-client-filter="surge"'));
+    assert.ok(html.includes('data-client-filter="telegram"'));
+    assert.equal(html.includes('一键导入'), false);
+    assert.equal(html.includes('复制直链'), false);
     assert.equal(html.includes('轮换 Token'), false);
     assert.equal(html.includes('换链接'), false);
 
@@ -454,6 +458,16 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
           port: 8443,
           uri: 'vless://11111111-1111-4111-8111-111111111111@[2001:db8::88]:8443?security=tls#JP-Tokyo',
         },
+        {
+          name: 'tg',
+          protocol: 'mtproto',
+          security: 'faketls',
+          transport: 'tcp',
+          address: '203.0.113.10',
+          port: 8444,
+          uri: 'tg://proxy?port=8444&secret=ee0123456789abcdef0123456789abcdef7777772e636c6f7564666c6172652e636f6d&server=203.0.113.10',
+          targets: ['telegram'],
+        },
       ],
       targets: {
         mihomo: 'proxies: []\n',
@@ -477,25 +491,33 @@ describe('CF Pages Dual-Page Isolation & Read-Only Subscription', () => {
     assert.equal(res.headers.get('Cache-Control'), 'no-store');
     const html = await res.text();
 
-    // Rich landing page features: theme toggle, expiry countdown, node count fallback, 6 clients
+    // Rich landing page features: theme toggle, expiry countdown, node count fallback, interactive client filter cards
     assert.ok(html.includes('id="theme-toggle"'));
     assert.ok(html.includes('2028-06-15'));
     assert.ok(html.includes('剩余 '));
     assert.ok(html.includes('可用节点列表'));
-    assert.ok(html.includes('2 个节点'));
-    assert.ok(html.includes('?target=mihomo'));
-    assert.ok(html.includes('?target=sing-box'));
-    assert.ok(html.includes('?target=v2ray'));
-    assert.ok(html.includes('?target=surge'));
-    assert.ok(html.includes('?target=loon'));
-    assert.ok(html.includes('?target=stash'));
+    assert.ok(html.includes('3 个节点'));
+    assert.ok(html.includes('data-client-filter="mihomo"'));
+    assert.ok(html.includes('data-client-filter="sing-box"'));
+    assert.ok(html.includes('data-client-filter="v2ray"'));
+    assert.ok(html.includes('data-client-filter="surge"'));
+    assert.ok(html.includes('data-client-filter="loon"'));
+    assert.ok(html.includes('data-client-filter="stash"'));
+    assert.ok(html.includes('data-client-filter="telegram"'));
+    assert.ok(html.includes('applyNodeFilters'));
+    assert.ok(html.includes('打开 Telegram'));
+    assert.equal(html.includes('一键导入'), false);
+    assert.equal(html.includes('复制直链'), false);
 
-    // Concrete nodes_preview rendering (names, badges, IPv4 & bracketed IPv6 endpoints, Copy URI & QR modal)
+    // Concrete nodes_preview rendering (names, badges, IPv4 & bracketed IPv6 endpoints, MTProto, Copy URI & QR modal)
     assert.ok(html.includes('美国芝加哥 · AnyTLS'));
     assert.ok(html.includes('ANYTLS'));
     assert.ok(html.includes('REALITY'));
+    assert.ok(html.includes('MTProto'));
+    assert.ok(html.includes('Fake-TLS'));
     assert.ok(html.includes('203.0.113.10:443'));
     assert.ok(html.includes('[2001:db8::88]:8443'));
+    assert.ok(html.includes('203.0.113.10:8444'));
     assert.ok(html.includes('data-copy="anytls://pass123@203.0.113.10:443?sni=example.com#US-Chicago"'));
     assert.ok(html.includes('data-qr="anytls://pass123@203.0.113.10:443?sni=example.com#US-Chicago"'));
     assert.ok(html.includes('id="qr-modal"'));

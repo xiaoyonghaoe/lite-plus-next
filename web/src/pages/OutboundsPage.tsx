@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Loader2, Pencil, Plus, RefreshCw, Search, Trash2, Zap } from 'lucide-react';
 import {
   useDeleteOutboundMutation,
@@ -59,17 +60,22 @@ function formatProtocolCore(o: OutboundItem): { proto: string; core: string } {
     socks: 'SOCKS5',
     http: 'HTTP',
     freedom: 'Freedom',
+    mtproto: 'MTProto',
   };
-  const strategy = String(o.settings['domain_strategy'] ?? '');
-  const core = strategy.startsWith('xray')
-    ? 'xray'
-    : o.protocol === 'freedom'
-      ? 'xray'
-      : 'sing-box';
+  const tr = String(o.settings['transport'] ?? '').toLowerCase();
+  let core = '双核原生';
+  if (o.protocol === 'anytls' || o.protocol === 'tuic') {
+    core = 'sing-box';
+  } else if (tr === 'xhttp' || tr === 'splithttp') {
+    core = 'xray';
+  } else if (o.protocol === 'freedom') {
+    core = '双核直连';
+  }
   return { proto: protoMap[o.protocol] ?? o.protocol.toUpperCase(), core };
 }
 
 export function OutboundsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const outboundsQuery = useOutbounds();
   const serversQuery = useServers();
   const inboundsQuery = useInbounds();
@@ -141,6 +147,30 @@ export function OutboundsPage() {
     return '';
   }, [draft.protocol, importServerUuid, draft.source_inbound_id, inbounds]);
 
+  // Eligible upstream via_outbound candidates: enabled, non-freedom, non-self, and cycle-free.
+  const eligibleViaOutbounds = useMemo(() => {
+    const byId = new Map(outbounds.map((o) => [o.id, o]));
+    const wouldCycle = (candidateId: string): boolean => {
+      if (!draft.id) return false;
+      let cur: string | null | undefined = candidateId;
+      const seen = new Set<string>();
+      for (let i = 0; i < 8 && cur; i += 1) {
+        if (cur === draft.id) return true;
+        if (seen.has(cur)) return true;
+        seen.add(cur);
+        cur = byId.get(cur)?.via_outbound_id;
+      }
+      return false;
+    };
+    return outbounds.filter(
+      (o) =>
+        o.enabled &&
+        o.protocol !== 'freedom' &&
+        o.id !== draft.id &&
+        !wouldCycle(o.id),
+    );
+  }, [outbounds, draft.id]);
+
   const openNew = () => {
     setDraft({
       ...EMPTY_OUTBOUND_DRAFT,
@@ -165,6 +195,20 @@ export function OutboundsPage() {
     setEditOpen(true);
   };
 
+  // Support deep-link ?edit=<outbound_id> (e.g. from FirewallPage or InboundsPage)
+  useEffect(() => {
+    const editId = searchParams.get('edit');
+    if (!editId || !outboundsQuery.data) return;
+    const target = outbounds.find((o) => o.id === editId);
+    if (target) {
+      openEdit(target);
+    }
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('edit');
+    setSearchParams(nextParams, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, outboundsQuery.data]);
+
   const handleSelectImportServer = (serverUuid: string) => {
     setImportServerUuid(serverUuid);
     setImportHint(null);
@@ -175,6 +219,7 @@ export function OutboundsPage() {
       return {
         ...prev,
         source_inbound_id: '',
+        firewall_auto_allow: false,
         node_uuids: filteredNodes,
       };
     });
@@ -182,25 +227,35 @@ export function OutboundsPage() {
 
   const handleImportInbound = async (inboundId: string) => {
     if (!inboundId) {
-      setDraft((prev) => ({ ...prev, source_inbound_id: '' }));
+      setDraft((prev) => ({ ...prev, source_inbound_id: '', firewall_auto_allow: false }));
       return;
     }
     setErrorState(null);
     const srcNode = inbounds.find((i) => i.id === inboundId)?.node_uuid ?? importServerUuid;
     try {
       const parsed = await fromInboundMutation.mutateAsync(inboundId);
+      const srcServer = servers.find((s) => s.uuid === srcNode) ?? null;
+      const fwUnsupported = Boolean(
+        srcServer &&
+          srcServer.online &&
+          srcServer.capabilities?.firewall !== undefined &&
+          !srcServer.capabilities.firewall,
+      );
       setDraft((prev) => {
         const next = applyParsedOutboundToDraft(prev, parsed, {
           sourceInboundId: inboundId,
           keepExistingTag: true,
         });
+        next.firewall_auto_allow = !fwUnsupported;
         if (srcNode) {
           next.node_uuids = next.node_uuids.filter((u) => u !== srcNode);
         }
         return next;
       });
       setImportHint(
-        `✓ 已从入站「${parsed.tag || inboundId}」填充参数（保存后将自动使用系统内部中转凭证，免用户双计）`,
+        `✓ 已从入站「${parsed.tag || inboundId}」填充参数${
+          fwUnsupported ? '' : '并默认开启防火墙白名单联动'
+        }（保存后将自动使用系统内部中转凭证，免用户双计）`,
       );
     } catch (err) {
       setErrorState(err);
@@ -217,6 +272,7 @@ export function OutboundsPage() {
       setDraft((prev) => ({
         ...applyParsedOutboundToDraft(prev, parsed),
         source_inbound_id: '',
+        firewall_auto_allow: false,
       }));
       setImportHint(
         `✓ 服务端已解析分享链接 ${String(parsed.protocol ?? '').toUpperCase()} (${parsed.address}:${parsed.port})`,
@@ -288,6 +344,7 @@ export function OutboundsPage() {
         protocol: draft.protocol,
         address: draft.address.trim(),
         port: draft.port,
+        via_outbound_id: draft.protocol === 'freedom' ? '' : draft.via_outbound_id,
         ...(secrets ? { secrets } : {}),
         settings,
       },
@@ -313,6 +370,11 @@ export function OutboundsPage() {
         address: draft.protocol === 'freedom' ? '' : draft.address.trim(),
         port: draft.protocol === 'freedom' ? 0 : draft.port,
         source_inbound_id: draft.protocol === 'freedom' ? null : draft.source_inbound_id || null,
+        via_outbound_id: draft.protocol === 'freedom' ? '' : draft.via_outbound_id,
+        firewall_auto_allow:
+          draft.protocol === 'freedom' || !draft.source_inbound_id
+            ? false
+            : draft.firewall_auto_allow,
         node_uuids: draft.node_uuids,
         enabled: draft.enabled,
         ...(secrets ? { secrets } : {}),
@@ -426,7 +488,16 @@ export function OutboundsPage() {
                 const meta = formatProtocolCore(o);
                 return (
                   <TableRow key={o.id}>
-                    <TableCell className="py-3 px-4 font-medium whitespace-nowrap">{o.tag}</TableCell>
+                    <TableCell className="py-3 px-4 font-medium whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span>{o.tag}</span>
+                        {o.via_outbound_tag && (
+                          <Pill variant="primary" className="text-[10px]">
+                            经由 {o.via_outbound_tag}
+                          </Pill>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell className="py-3 px-4">
                       <div className="flex flex-wrap gap-1">
                         {o.node_uuids.map((uid) => (
@@ -447,11 +518,18 @@ export function OutboundsPage() {
                       )}
                     </TableCell>
                     <TableCell className="py-3 px-4 whitespace-nowrap">
-                      <Pill variant={o.enabled ? 'success' : 'muted'}>
-                        {o.enabled
-                          ? `${o.node_uuids.length}/${o.node_uuids.length} 已生效`
-                          : '已禁用'}
-                      </Pill>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Pill variant={o.enabled ? 'success' : 'muted'}>
+                          {o.enabled
+                            ? `${o.node_uuids.length}/${o.node_uuids.length} 已生效`
+                            : '已禁用'}
+                        </Pill>
+                        {o.firewall_auto_allow && (
+                          <span title="已自动为落地入站开放白名单防火墙">
+                            <Pill variant="primary">防火墙联动</Pill>
+                          </span>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1">
@@ -543,6 +621,12 @@ export function OutboundsPage() {
                       <Pill variant="primary">
                         {meta.proto} · {meta.core}
                       </Pill>
+                      {o.via_outbound_tag && (
+                        <Pill variant="warning">经由 {o.via_outbound_tag}</Pill>
+                      )}
+                      {o.firewall_auto_allow && (
+                        <Pill variant="primary">防火墙联动</Pill>
+                      )}
                       <Pill variant={o.enabled ? 'success' : 'muted'}>
                         {o.enabled
                           ? `${o.node_uuids.length}/${o.node_uuids.length} 已生效`
@@ -791,6 +875,7 @@ export function OutboundsPage() {
                         ...prev,
                         protocol: nextProto,
                         source_inbound_id: '',
+                        firewall_auto_allow: false,
                       }));
                     } else {
                       setDraft((prev) => ({ ...prev, protocol: nextProto }));
@@ -800,7 +885,10 @@ export function OutboundsPage() {
                   className="bg-card"
                   options={[
                     { value: 'freedom', label: 'Freedom (直连出口)' },
-                    ...ALL_PROTOCOLS.map((p) => ({ value: p, label: p.toUpperCase() })),
+                    ...ALL_PROTOCOLS.filter((p) => p !== 'mtproto').map((p) => ({
+                      value: p,
+                      label: p.toUpperCase(),
+                    })),
                   ]}
                 />
               </div>
@@ -879,6 +967,30 @@ export function OutboundsPage() {
                       />
                     </label>
                   )}
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <span className="block text-muted-foreground">
+                      前置跳出站（多跳链式拨号，可选）
+                    </span>
+                    <AppSelect
+                      value={draft.via_outbound_id}
+                      onValueChange={(val) => setDraft({ ...draft, via_outbound_id: val })}
+                      ariaLabel="选择前置跳出站"
+                      className="bg-card"
+                      options={[
+                        { value: '', label: '无（单跳直连目标服务器）' },
+                        ...eligibleViaOutbounds.map((o) => ({
+                          value: o.id,
+                          label: `${o.tag} (${o.protocol.toUpperCase()} · ${o.address}:${o.port})${
+                            o.via_outbound_tag ? ` [经由 ${o.via_outbound_tag}]` : ''
+                          }`,
+                        })),
+                      ]}
+                    />
+                    <span className="block text-[11px] text-muted-foreground leading-relaxed">
+                      配置后将经由所选前置跳出站拨号连接当前落地（支持 2~5 跳无环链路，自动打包前置跳下发至目标节点，支持 sing-box detour / Xray dialerProxy 及跨内核透明桥接）。
+                    </span>
+                  </div>
                 </>
               )}
 
@@ -905,6 +1017,24 @@ export function OutboundsPage() {
                   <span className="block text-[11px] text-muted-foreground leading-relaxed">
                     仅对 Freedom 直连出口生效：决定该出站访问目标域名时优先使用 IPv4 还是 IPv6（例如服务器默认走 IPv4 时，可新建 direct-v6 并在路由中让指定网站走 IPv6 出口）。
                   </span>
+                </div>
+              )}
+
+              {draft.protocol !== 'freedom' && draft.source_inbound_id && (
+                <div className="sm:col-span-2 flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-primary/5 border border-primary/25">
+                  <div className="space-y-0.5">
+                    <div className="font-medium text-foreground">
+                      自动为落地入站开防火墙白名单
+                    </div>
+                    <div className="text-[11px] text-muted-foreground leading-relaxed">
+                      开启后将自动在目标落地入站放行当前绑定的中转节点 IP（即使落地入站当前已公开，也会持久记录此关联，关闭公开后无缝保留白名单不断流）；删除本出站或关闭此开关时自动撤回。
+                    </div>
+                  </div>
+                  <Switch
+                    checked={draft.firewall_auto_allow}
+                    onChange={(next) => setDraft({ ...draft, firewall_auto_allow: next })}
+                    ariaLabel="自动为落地入站开防火墙白名单"
+                  />
                 </div>
               )}
 

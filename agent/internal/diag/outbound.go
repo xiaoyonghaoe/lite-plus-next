@@ -89,8 +89,10 @@ func RunOutboundProbe(ctx context.Context, req wsproto.ProxyOutboundProbeRequest
 				ErrorDetail:   "invalid outbound address or port",
 			}
 		}
-		// Measure pure TCP RTT for TCP-based protocols (skip for UDP-only QUIC protocols hysteria2 & tuic).
-		if proto != "hysteria2" && proto != "tuic" {
+		// Measure pure TCP RTT for single-hop TCP-based protocols.
+		// Skip for UDP-only QUIC protocols (hysteria2/tuic) and multi-hop chained outbounds
+		// (where the landing server may only accept connections from the upstream hop).
+		if len(req.Chain) == 0 && proto != "hysteria2" && proto != "tuic" {
 			addr := net.JoinHostPort(req.Outbound.Address, fmt.Sprintf("%d", req.Outbound.Port))
 			d := net.Dialer{Timeout: timeout}
 			t0 := time.Now()
@@ -109,8 +111,17 @@ func RunOutboundProbe(ctx context.Context, req wsproto.ProxyOutboundProbeRequest
 		}
 	}
 
-	// Build real in-memory outbound dialer (sing-box / xray-core for proxy tunnel protocols).
-	dialFn, cleanup, err := buildInMemoryOutboundDialer(proto, req.Outbound, timeout)
+	// Build real in-memory outbound dialer (sing-box / xray-core for single-hop or multi-hop chains).
+	var (
+		dialFn  func(ctx context.Context, network, addr string) (net.Conn, error)
+		cleanup func()
+		err     error
+	)
+	if len(req.Chain) > 0 {
+		dialFn, cleanup, err = buildChainedOutboundDialer(req.Chain, req.Outbound, timeout)
+	} else {
+		dialFn, cleanup, err = buildInMemoryOutboundDialer(proto, req.Outbound, timeout)
+	}
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -243,6 +254,258 @@ func ClassifyProbeError(err error, duringTCP bool) string {
 		return wsproto.ProbeErrTCPTimeout
 	}
 	return wsproto.ProbeErrHTTPTimeout
+}
+
+func buildChainedOutboundDialer(chain []wsproto.ProxyOutboundSpec, target wsproto.ProxyOutboundSpec, timeout time.Duration) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+	probeTarget := target
+	probeTarget.Tag = "probe"
+	if probeTarget.ViaOutboundTag == "" && len(chain) > 0 {
+		probeTarget.ViaOutboundTag = chain[len(chain)-1].Tag
+	}
+	allHops := make([]wsproto.ProxyOutboundSpec, 0, len(chain)+1)
+	allHops = append(allHops, chain...)
+	allHops = append(allHops, probeTarget)
+
+	hasXHTTP := false
+	hasSingOnly := false
+	for _, h := range allHops {
+		p := strings.ToLower(strings.TrimSpace(h.Protocol))
+		if p == "anytls" || p == "tuic" {
+			hasSingOnly = true
+		}
+		tr := strings.ToLower(strVal(h.Settings, "transport"))
+		if tr == "xhttp" || tr == "splithttp" {
+			hasXHTTP = true
+		}
+	}
+
+	// Fast path 1: All hops natively supported by sing-box (detour chain).
+	if !hasXHTTP {
+		return buildSingBoxChainedDialer(allHops)
+	}
+	// Fast path 2: All hops natively supported by xray-core (sockopt.dialerProxy chain, incl. XHTTP + Hysteria2).
+	if !hasSingOnly {
+		return buildXrayChainedDialer(allHops)
+	}
+	// Mixed-core chain (e.g. XHTTP + AnyTLS/TUIC): spin up ephemeral bridged sing-box + xray-core instances.
+	return buildCrossCoreChainedDialer(allHops, timeout)
+}
+
+func buildSingBoxChainedDialer(hops []wsproto.ProxyOutboundSpec) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+	compiled := make([]map[string]any, 0, len(hops)+1)
+	compiled = append(compiled, map[string]any{"type": "direct", "tag": "direct"})
+	for _, h := range hops {
+		m, err := proxy.CompileSingBoxOutbound(h)
+		if err != nil {
+			return nil, nil, err
+		}
+		compiled = append(compiled, m)
+	}
+	cfg := map[string]any{
+		"log":       map[string]any{"disabled": true},
+		"outbounds": compiled,
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	boxCtx, cancel := context.WithCancel(proxy.NewSingBoxContext(context.Background()))
+	opts, err := singjson.UnmarshalExtendedContext[option.Options](boxCtx, raw)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	inst, err := box.New(box.Options{Context: boxCtx, Options: opts})
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	if err := inst.Start(); err != nil {
+		_ = inst.Close()
+		cancel()
+		return nil, nil, err
+	}
+	out, loaded := inst.Outbound().Outbound("probe")
+	if !loaded || out == nil {
+		_ = inst.Close()
+		cancel()
+		return nil, nil, fmt.Errorf("in-memory sing-box chained probe outbound not loaded")
+	}
+	cleanup := func() {
+		_ = inst.Close()
+		cancel()
+	}
+	dialFn := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		netName := N.NetworkTCP
+		if strings.HasPrefix(strings.ToLower(network), "udp") {
+			netName = N.NetworkUDP
+		}
+		dest := M.ParseSocksaddr(addr)
+		if !dest.IsValid() {
+			return nil, fmt.Errorf("invalid target address %q", addr)
+		}
+		return out.DialContext(ctx, netName, dest)
+	}
+	return dialFn, cleanup, nil
+}
+
+func buildXrayChainedDialer(hops []wsproto.ProxyOutboundSpec) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+	// Xray's core.Dial uses the FIRST outbound in the outbounds slice, so put "probe" first!
+	compiled := make([]map[string]any, 0, len(hops))
+	for i := len(hops) - 1; i >= 0; i-- {
+		m, err := proxy.CompileXrayOutbound(hops[i], "prefer_ipv4")
+		if err != nil {
+			return nil, nil, err
+		}
+		compiled = append(compiled, m)
+	}
+	cfg := map[string]any{
+		"log":       map[string]any{"loglevel": "none"},
+		"outbounds": compiled,
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	pbConfig, err := confserial.LoadJSONConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	inst, err := xraycore.New(pbConfig)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := inst.Start(); err != nil {
+		_ = inst.Close()
+		return nil, nil, err
+	}
+	cleanup := func() { _ = inst.Close() }
+	dialFn := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		var portNum uint16
+		_, _ = fmt.Sscanf(portStr, "%d", &portNum)
+		netType := xnet.Network_TCP
+		if strings.HasPrefix(strings.ToLower(network), "udp") {
+			netType = xnet.Network_UDP
+		}
+		dest := xnet.Destination{
+			Network: netType,
+			Address: xnet.ParseAddress(host),
+			Port:    xnet.Port(portNum),
+		}
+		return xraycore.Dial(ctx, inst, dest)
+	}
+	return dialFn, cleanup, nil
+}
+
+func buildCrossCoreChainedDialer(hops []wsproto.ProxyOutboundSpec, timeout time.Duration) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+	// Build a minimal virtual payload with an MTProto trigger pointing at "probe" so PlanCrossCoreBridges
+	// allocates an internal SOCKS5 entry bridge in whichever core natively hosts the terminal "probe" hop.
+	payload := wsproto.ProxyConfigApplyPayload{
+		DialStack: "prefer_ipv4",
+		Inbounds: []wsproto.ProxyInboundSpec{
+			{
+				ID:       "probe-virtual",
+				Tag:      "probe-virtual",
+				Core:     proxy.CoreMTProto,
+				Protocol: "mtproto",
+				Port:     1,
+				Settings: map[string]any{"mtproto_outbound_tag": "probe"},
+			},
+		},
+		Outbounds: hops,
+	}
+	bridgePlan, err := proxy.PlanCrossCoreBridges(payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	entryBridge := bridgePlan.MTProtoOutbounds["probe"]
+	if entryBridge == nil {
+		return nil, nil, fmt.Errorf("failed to plan cross-core probe bridge")
+	}
+	opts := proxy.CompileOptions{BridgePlan: bridgePlan}
+	singCfg, hasSing, err := proxy.CompileSingBoxConfig(payload, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	xrayCfg, hasXray, err := proxy.CompileXrayConfig(payload, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var singInst *box.Box
+	var singCancel context.CancelFunc
+	var xrayInst *xraycore.Instance
+	cleanup := func() {
+		if xrayInst != nil {
+			_ = xrayInst.Close()
+		}
+		if singInst != nil {
+			_ = singInst.Close()
+		}
+		if singCancel != nil {
+			singCancel()
+		}
+	}
+
+	if hasSing {
+		boxCtx, cancel := context.WithCancel(proxy.NewSingBoxContext(context.Background()))
+		sbOpts, err := singjson.UnmarshalExtendedContext[option.Options](boxCtx, singCfg)
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		inst, err := box.New(box.Options{Context: boxCtx, Options: sbOpts})
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		if err := inst.Start(); err != nil {
+			_ = inst.Close()
+			cancel()
+			return nil, nil, err
+		}
+		singInst = inst
+		singCancel = cancel
+	}
+	if hasXray {
+		pbCfg, err := confserial.LoadJSONConfig(bytes.NewReader(xrayCfg))
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		inst, err := xraycore.New(pbCfg)
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		if err := inst.Start(); err != nil {
+			_ = inst.Close()
+			cleanup()
+			return nil, nil, err
+		}
+		xrayInst = inst
+	}
+
+	proxyAddr := net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", entryBridge.Port))
+	baseDialer := &net.Dialer{Timeout: timeout}
+	dialFn := func(ctx context.Context, _, targetAddr string) (net.Conn, error) {
+		conn, err := baseDialer.DialContext(ctx, "tcp", proxyAddr)
+		if err != nil {
+			return nil, err
+		}
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		if err := socks5Handshake(conn, targetAddr, entryBridge.Username, entryBridge.Password); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		_ = conn.SetDeadline(time.Time{})
+		return conn, nil
+	}
+	return dialFn, cleanup, nil
 }
 
 func buildInMemoryOutboundDialer(proto string, ob wsproto.ProxyOutboundSpec, timeout time.Duration) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {

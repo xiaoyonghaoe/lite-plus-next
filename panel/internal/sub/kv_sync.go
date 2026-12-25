@@ -63,6 +63,10 @@ func (s *Service) BuildKVPayload(u *UserSubContext) KVSubPayload {
 	if u.ExpiresAt != nil {
 		_, _ = h.Write([]byte(db.FormatUTC(*u.ExpiresAt)))
 	}
+	nodesPreview := BuildNodesPreview(u.Nodes)
+	if rawPrev, err := json.Marshal(nodesPreview); err == nil {
+		_, _ = h.Write(rawPrev)
+	}
 	contentHash := hex.EncodeToString(h.Sum(nil))
 
 	var expPtr *string
@@ -72,7 +76,6 @@ func (s *Service) BuildKVPayload(u *UserSubContext) KVSubPayload {
 		expPtr = &iso
 		expText = u.ExpiresAt.UTC().Format("2006-01-02")
 	}
-	nodesPreview := BuildNodesPreview(u.Nodes)
 	landing := RenderLandingHTML(LandingPageData{
 		Username:      u.Username,
 		Status:        u.Status,

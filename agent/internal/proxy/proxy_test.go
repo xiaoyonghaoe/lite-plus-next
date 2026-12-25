@@ -205,14 +205,49 @@ func TestValidationCollisionsAndCrossCore(t *testing.T) {
 		t.Fatal("expected INBOUND_PORT_CONFLICT for cross-core TCP 443")
 	}
 
-	// 2. Xray inbound routing to sing-box-only outbound (hysteria2).
+	// 2. Xray inbound routing to hysteria2 outbound is now valid (native Xray Hysteria2, zero bridge).
 	crossRoute := wsproto.ProxyConfigApplyPayload{
-		Inbounds:  []wsproto.ProxyInboundSpec{{Tag: "x1", Core: "xray", Protocol: "vless", Stack: "ipv4", Port: 443}},
-		Outbounds: []wsproto.ProxyOutboundSpec{{Tag: "hy", Protocol: "hysteria2", Address: "1.1.1.1", Port: 443}},
+		Inbounds:  []wsproto.ProxyInboundSpec{{Tag: "x1", Core: "xray", Protocol: "vless", Transport: "xhttp", Security: "reality", Stack: "ipv4", Port: 443}},
+		Outbounds: []wsproto.ProxyOutboundSpec{{Tag: "hy", Protocol: "hysteria2", Address: "1.1.1.1", Port: 443, Settings: map[string]any{"password": "pw", "sni": "example.com"}}},
 		Routes:    []wsproto.ProxyRouteSpec{{ID: "r1", InboundTags: []string{"x1"}, OutboundTag: "hy"}},
 	}
-	if err := ValidateSnapshot(crossRoute); err == nil {
-		t.Fatal("expected CROSS_CORE_ROUTE_CONFLICT")
+	if err := ValidateSnapshot(crossRoute); err != nil {
+		t.Fatalf("expected xray -> hysteria2 route valid, got %v", err)
+	}
+	bpHy, err := PlanCrossCoreBridges(crossRoute)
+	if err != nil {
+		t.Fatalf("PlanCrossCoreBridges failed: %v", err)
+	}
+	if len(bpHy.SingBoxBridgeInbounds) != 0 || len(bpHy.XrayBridgeInbounds) != 0 {
+		t.Fatalf("expected zero bridges for native xray hysteria2, got sb=%d xr=%d", len(bpHy.SingBoxBridgeInbounds), len(bpHy.XrayBridgeInbounds))
+	}
+
+	// 2b. Xray inbound routing to sing-box-only outbound (anytls) plans an on-demand sing-box bridge.
+	crossAnyTLS := wsproto.ProxyConfigApplyPayload{
+		Inbounds:  []wsproto.ProxyInboundSpec{{Tag: "x1", Core: "xray", Protocol: "vless", Transport: "xhttp", Stack: "ipv4", Port: 443}},
+		Outbounds: []wsproto.ProxyOutboundSpec{{Tag: "at-out", Protocol: "anytls", Address: "2.2.2.2", Port: 443, Settings: map[string]any{"password": "pw", "sni": "example.com"}}},
+		Routes:    []wsproto.ProxyRouteSpec{{ID: "r1", InboundTags: []string{"x1"}, OutboundTag: "at-out"}},
+	}
+	bpAT, err := PlanCrossCoreBridges(crossAnyTLS)
+	if err != nil {
+		t.Fatalf("PlanCrossCoreBridges anytls failed: %v", err)
+	}
+	if bpAT.XrayToSingBox["at-out"] == nil || len(bpAT.SingBoxBridgeInbounds) != 1 {
+		t.Fatalf("expected 1 sing-box bridge for xray -> anytls, got %+v", bpAT)
+	}
+	if _, hasSing, err := CompileSingBoxConfig(crossAnyTLS, CompileOptions{BridgePlan: bpAT}); err != nil || !hasSing {
+		t.Fatalf("expected sing-box config active for cross-core bridge: hasSing=%v err=%v", hasSing, err)
+	}
+
+	// 2c. Cyclic via_outbound_tag rejected by ValidateSnapshot.
+	cyclicChain := wsproto.ProxyConfigApplyPayload{
+		Outbounds: []wsproto.ProxyOutboundSpec{
+			{Tag: "hop1", Protocol: "vless", Address: "1.1.1.1", Port: 443, ViaOutboundTag: "hop2"},
+			{Tag: "hop2", Protocol: "vless", Address: "2.2.2.2", Port: 443, ViaOutboundTag: "hop1"},
+		},
+	}
+	if err := ValidateSnapshot(cyclicChain); err == nil {
+		t.Fatal("expected error for cyclic via_outbound_tag")
 	}
 
 	// 3. AnyTLS + plain TLS with fallback rejected.

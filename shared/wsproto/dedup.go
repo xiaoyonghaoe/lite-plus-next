@@ -110,3 +110,12 @@ func InternalRelayAuthUser(outboundID string) string {
 func IsInternalRelayUser(id string) bool {
 	return strings.HasPrefix(strings.TrimSpace(id), InternalRelayAuthPrefix)
 }
+
+// InternalBridgeInboundPrefix identifies agent-internal loopback SOCKS5 bridge inbounds
+// used for transparent cross-core routing & chaining (never exposed publicly or billed).
+const InternalBridgeInboundPrefix = "__bridge_in_"
+
+// IsInternalBridgeTag reports whether inboundTag is an internal cross-core bridge listener.
+func IsInternalBridgeTag(tag string) bool {
+	return strings.HasPrefix(strings.TrimSpace(tag), InternalBridgeInboundPrefix)
+}

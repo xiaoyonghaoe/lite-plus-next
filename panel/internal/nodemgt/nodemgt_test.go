@@ -700,18 +700,11 @@ func TestCertsDecoysOutboundsCrossCoreRoutesAndSRSTest(t *testing.T) {
 		t.Fatalf("SECURITY VIOLATION: CF API token leaked into Agent snapshot!")
 	}
 
-	// 3. Outbounds: reserve direct/block, reject via_outbound, parse share URI, parallel probe (saved + draft).
+	// 3. Outbounds: reserve direct/block, multi-hop via_outbound_id DAG + cycle detection, parse share URI, parallel probe.
 	if _, _, err := svc.CreateOutbound(ctx, nodemgt.OutboundInput{
 		Tag: "direct", Protocol: "freedom", NodeUUIDs: []string{"node-relay"},
 	}); err == nil {
 		t.Fatalf("expected reserved tag 'direct' rejected")
-	}
-	if _, _, err := svc.CreateOutbound(ctx, nodemgt.OutboundInput{
-		Tag: "bad-chain", Protocol: "shadowsocks", Address: "1.2.3.4", Port: 8388,
-		NodeUUIDs: []string{"node-relay"},
-		Settings:  map[string]any{"via_outbound": "other"},
-	}); err == nil {
-		t.Fatalf("expected via_outbound rejected")
 	}
 
 	parsed, err := nodemgt.ParseShareURI("anytls://mysecret@hk.example.com:443?sni=hk.example.com#HK-AnyTLS")
@@ -741,21 +734,61 @@ func TestCertsDecoysOutboundsCrossCoreRoutesAndSRSTest(t *testing.T) {
 		t.Fatalf("create anytls outbound: %v", err)
 	}
 
-	// 4. Cross-core dialing guard: xray source inbound MUST NOT route to anytls/hysteria2/tuic outbound!
+	// Multi-hop 2-hop outbound: TW-Hy2 chaining via HK-AnyTLS
+	viaID := anytlsOB.ID
+	twHy2OB, _, err := svc.CreateOutbound(ctx, nodemgt.OutboundInput{
+		Tag: "TW-Hy2", Protocol: "hysteria2", Address: "tw.example.com", Port: 8443,
+		ViaOutboundID: &viaID,
+		NodeUUIDs:     []string{"node-relay"}, Secrets: map[string]any{"password": "hypw"},
+	})
+	if err != nil || twHy2OB.ViaOutboundID != anytlsOB.ID || twHy2OB.ViaOutboundTag != anytlsOB.Tag {
+		t.Fatalf("create 2-hop outbound failed: %+v err=%v", twHy2OB, err)
+	}
+	// Reject cycle: updating HK-AnyTLS to point back to TW-Hy2 must fail.
+	cycVia := twHy2OB.ID
+	if _, _, err := svc.UpdateOutbound(ctx, anytlsOB.ID, nodemgt.OutboundInput{
+		ViaOutboundID: &cycVia,
+	}); err == nil {
+		t.Fatalf("expected cyclic via_outbound_id rejected")
+	}
+	// Reject deleting upstream hop while referenced.
+	if err := svc.DeleteOutbound(ctx, anytlsOB.ID); err == nil {
+		t.Fatalf("expected deleting referenced upstream outbound rejected")
+	}
+
+	// 4. REALITY + XHTTP inbound + MTProto Fake-TLS inbound + Cross-core routing (now supported!).
 	xrayInb, _, err := svc.CreateInbound(ctx, nodemgt.InboundInput{
-		NodeUUID: "node-relay", Name: "Xray-Inb", Protocol: "vless", Core: "xray", Port: 2443,
+		NodeUUID: "node-relay", Name: "Xray-XHTTP-Reality", Protocol: "vless", Core: "xray",
+		Port: 2443, Transport: "xhttp", Security: "reality",
+		Settings: nodemgt.InboundSettings{HTTPPath: "/xh", HTTPMode: "auto", RealityDest: "www.apple.com:443"},
 	})
 	if err != nil {
-		t.Fatalf("create xray inbound: %v", err)
+		t.Fatalf("create xray xhttp+reality inbound: %v", err)
 	}
-	_, _, err = svc.CreateRoute(ctx, nodemgt.RouteInput{
-		Name:              "Bad-Cross-Core",
+	if xrayInb.Transport != "xhttp" || xrayInb.Security != "reality" || xrayInb.Flow != "" {
+		t.Fatalf("expected xhttp+reality with empty flow, got transport=%q security=%q flow=%q", xrayInb.Transport, xrayInb.Security, xrayInb.Flow)
+	}
+
+	mtInb, _, err := svc.CreateInbound(ctx, nodemgt.InboundInput{
+		NodeUUID: "node-relay", Name: "TG-MTProto", Protocol: "mtproto",
+		Port: 2444,
+		Settings: nodemgt.InboundSettings{MTProtoDomain: "www.cloudflare.com", MTProtoOutboundTag: twHy2OB.Tag},
+	})
+	if err != nil {
+		t.Fatalf("create mtproto inbound: %v", err)
+	}
+	if mtInb.Core != "mtproto" || !strings.HasPrefix(mtInb.MTProtoSecret, "ee") {
+		t.Fatalf("expected mtproto core with ee secret, got core=%q secret=%q", mtInb.Core, mtInb.MTProtoSecret)
+	}
+
+	// Cross-core route: Xray XHTTP inbound -> AnyTLS / Hysteria2 outbound succeeds!
+	if _, _, err = svc.CreateRoute(ctx, nodemgt.RouteInput{
+		Name:              "Xray-To-AnyTLS",
 		NodeUUIDs:         []string{"node-relay"},
 		Sources:           []nodemgt.RouteSourceRef{{InboundID: xrayInb.ID}},
 		TargetOutboundTag: anytlsOB.Tag,
-	})
-	if ae, ok := err.(*apierr.Error); !ok || ae.Code != apierr.CodeCrossCoreRouteConflict || ae.Suggestion == "" {
-		t.Fatalf("expected CROSS_CORE_ROUTE_CONFLICT with suggestion, got %v", err)
+	}); err != nil {
+		t.Fatalf("expected cross-core route to succeed, got %v", err)
 	}
 
 	// Valid sing-box source inbound -> AnyTLS outbound succeeds + pure-Go binary .srs route hit test!
@@ -824,7 +857,7 @@ func TestCertsDecoysOutboundsCrossCoreRoutesAndSRSTest(t *testing.T) {
 		Target:    "https://api.openai.com/v1/chat",
 		Network:   "tcp",
 	})
-	if err != nil || testRes.FinalOutbound != "HK-AnyTLS" || len(testRes.Trace) != 1 || !testRes.Trace[0].Matched {
+	if err != nil || testRes.FinalOutbound != "HK-AnyTLS" || len(testRes.Trace) < 1 || !testRes.Trace[0].Matched {
 		t.Fatalf("route hit test failed: %+v err=%v", testRes, err)
 	}
 }

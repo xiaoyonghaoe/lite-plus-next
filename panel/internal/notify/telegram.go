@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
@@ -91,12 +92,17 @@ type storedTelegramConfig struct {
 
 // Service implements the Telegram single-channel Notifier with 4 core events and 5-tier silence.
 type Service struct {
-	db         *sql.DB
-	keys       *crypto.KeyRing
-	httpClient *http.Client
-	now        func() time.Time
-	sleep      func(time.Duration)
-	botActions BotActionHandler
+	db                *sql.DB
+	keys              *crypto.KeyRing
+	httpClient        *http.Client
+	now               func() time.Time
+	sleep             func(time.Duration)
+	botActions        BotActionHandler
+	adminCacheMu      sync.Mutex
+	adminCache        map[string]tgAdminCacheEntry
+	autoDeleteMu      sync.Mutex
+	autoDeleteTimers  map[string]*time.Timer
+	menuAutoDeleteTTL time.Duration
 }
 
 // Option customizes Service behavior (primarily for deterministic testing).

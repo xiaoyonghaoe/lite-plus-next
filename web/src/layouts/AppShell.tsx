@@ -316,7 +316,9 @@ export function AppShell({ me, children }: AppShellProps) {
         <div className="px-4 h-16 border-b border-border flex items-center justify-between shrink-0">
           <a
             href="/"
-            title="前往探针首页"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="在新窗口打开探针首页 (/)"
             className="flex items-center gap-3 min-w-0 rounded-lg py-1 -ml-1 px-1 transition-colors hover:bg-accent/60 focus-visible:outline-none"
           >
             <div className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm shrink-0">
@@ -499,9 +501,9 @@ export function AppShell({ me, children }: AppShellProps) {
               size="default"
               asChild
               className="h-8 gap-1.5 px-2.5"
-              title="打开公开探针首页 (/)"
+              title="在新窗口打开公开探针首页 (/)"
             >
-              <a href="/">
+              <a href="/" target="_blank" rel="noopener noreferrer">
                 <Globe className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>探针页</span>
               </a>

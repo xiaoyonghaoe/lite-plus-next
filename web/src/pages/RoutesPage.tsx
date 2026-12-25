@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
+  GitBranch,
   GripVertical,
   Loader2,
   Lock,
@@ -19,6 +20,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  useDeleteRouteGroupMutation,
   useDeleteRouteMutation,
   useExportShadowrocketMutation,
   useGeoDataConfig,
@@ -28,13 +30,20 @@ import {
   useProxyUsers,
   useRefreshGeoDataMutation,
   useReorderRoutesMutation,
+  useRouteGroups,
   useRouteHitTestMutation,
   useRoutes,
   useSaveGeoDataConfigMutation,
   useServers,
   useUpsertRouteMutation,
 } from '../api/endpoints';
-import type { GeoDataSourceConfig, RouteHitTestResult, RouteItem, RouteSourceRef } from '../api/types';
+import type {
+  GeoDataSourceConfig,
+  RouteGroup,
+  RouteHitTestResult,
+  RouteItem,
+  RouteSourceRef,
+} from '../api/types';
 import { Button } from '@/components/ui/button';
 import { MultiCombobox, SearchableSelect, type ComboboxOption } from '@/components/ui/combobox';
 import { confirmAction } from '@/components/ui/confirm-dialog';
@@ -144,6 +153,7 @@ function parseRuleTokenList(raw: string): string[] {
 export function RoutesPage() {
   const navigate = useNavigate();
   const routesQuery = useRoutes();
+  const routeGroupsQuery = useRouteGroups();
   const serversQuery = useServers();
   const inboundsQuery = useInbounds();
   const outboundsQuery = useOutbounds();
@@ -152,6 +162,7 @@ export function RoutesPage() {
 
   const upsertRouteMutation = useUpsertRouteMutation();
   const deleteRouteMutation = useDeleteRouteMutation();
+  const deleteRouteGroupMutation = useDeleteRouteGroupMutation();
   const reorderRoutesMutation = useReorderRoutesMutation();
   const saveGeoMutation = useSaveGeoDataConfigMutation();
   const refreshGeoMutation = useRefreshGeoDataMutation();
@@ -184,6 +195,7 @@ export function RoutesPage() {
   const [errorState, setErrorState] = useState<unknown>(null);
 
   const routes = useMemo(() => routesQuery.data ?? [], [routesQuery.data]);
+  const routeGroups = useMemo(() => routeGroupsQuery.data ?? [], [routeGroupsQuery.data]);
   const servers = useMemo(() => serversQuery.data ?? [], [serversQuery.data]);
   const inbounds = useMemo(
     () => (inboundsQuery.data ?? []).filter((i) => i.source_type !== 'external'),
@@ -224,6 +236,45 @@ export function RoutesPage() {
       );
     });
   }, [sortedRoutes, search, nodeFilter]);
+
+  const filteredRouteGroups = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return routeGroups.filter((g: RouteGroup) => {
+      if (nodeFilter !== 'all' && !g.is_global_base) {
+        const boundNodeMatch = g.bindings.some((b) => {
+          const inb = inboundLookup.get(b.inbound_id);
+          return inb?.node_uuid === nodeFilter;
+        });
+        if (!boundNodeMatch) return false;
+      }
+      if (!q) return true;
+      if (
+        g.name.toLowerCase().includes(q) ||
+        (g.description ?? '').toLowerCase().includes(q) ||
+        g.final_outbound_tag.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      if (
+        g.bindings.some((b) => {
+          const inb = inboundLookup.get(b.inbound_id);
+          return (
+            (b.inbound_name ?? inb?.name ?? '').toLowerCase().includes(q) ||
+            (b.virtual_inbound_name ?? '').toLowerCase().includes(q)
+          );
+        })
+      ) {
+        return true;
+      }
+      return g.rules.some(
+        (r) =>
+          r.name.toLowerCase().includes(q) ||
+          r.target_outbound_tag.toLowerCase().includes(q) ||
+          r.domains.some((d) => d.toLowerCase().includes(q)) ||
+          r.ips.some((ip) => ip.toLowerCase().includes(q)),
+      );
+    });
+  }, [routeGroups, search, nodeFilter, inboundLookup]);
 
   const handleDropReorderRoute = (sourceId: string, targetId: string) => {
     setDragRouteId(null);
@@ -691,7 +742,7 @@ export function RoutesPage() {
     <section className="space-y-4 text-xs">
       <PageTabs
         tabs={[
-          { key: 'rules', label: '路由规则', badge: String(routes.length) },
+          { key: 'rules', label: '路由规则', badge: String(routes.length + routeGroups.length) },
           { key: 'geodata', label: 'GeoData 规则源' },
           { key: 'tester', label: '路由命中测试' },
         ]}
@@ -700,7 +751,7 @@ export function RoutesPage() {
       />
 
       <FeedbackBanner
-        error={errorState || routesQuery.error}
+        error={errorState || routesQuery.error || routeGroupsQuery.error}
         success={notice}
         onDismiss={() => {
           setErrorState(null);
@@ -749,20 +800,233 @@ export function RoutesPage() {
             </div>
           </div>
 
-          {routesQuery.isLoading ? (
+          {routesQuery.isLoading || routeGroupsQuery.isLoading ? (
             <LoadingBar text="正在加载路由规则..." />
-          ) : filteredRoutes.length === 0 ? (
+          ) : filteredRoutes.length === 0 && filteredRouteGroups.length === 0 ? (
             <EmptyState
               title="暂无匹配的路由规则"
-              description="未命中规则的流量默认走 direct；点击「新建路由规则」添加分流策略"
+              description="未命中规则的流量默认走 direct；点击「新建路由规则」或前往「网络拓扑画布」编排分流策略"
               action={
-                <Button onClick={() => openNewModal()}>
-                  <Plus className="h-3.5 w-3.5" />
-                  新建路由规则
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button variant="outline" onClick={() => navigate('/topology')}>
+                    <GitBranch className="h-3.5 w-3.5" />
+                    前往拓扑画布
+                  </Button>
+                  <Button onClick={() => openNewModal()}>
+                    <Plus className="h-3.5 w-3.5" />
+                    新建路由规则
+                  </Button>
+                </div>
               }
             />
           ) : (
+            <div className="space-y-4">
+            {/* Canvas Virtual Route Groups (1:1 Bound Switchboards & Direct Links) */}
+            {filteredRouteGroups.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <GitBranch className="h-3.5 w-3.5 text-violet-500" />
+                    <span className="text-xs font-semibold text-foreground">
+                      画布虚拟路由组（{filteredRouteGroups.length}）
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      在「网络拓扑画布」新建的虚拟分流开关板、全局前置规则与专线直通路由
+                    </span>
+                  </div>
+                  <Button variant="outline" size="xs" onClick={() => navigate('/topology')}>
+                    <ExternalLink className="h-3 w-3" />
+                    前往画布连线
+                  </Button>
+                </div>
+
+                <Card className="overflow-hidden">
+                  <Table className="min-w-[960px]">
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead className="px-3 w-48">路由组名称</TableHead>
+                        <TableHead className="px-3 w-64">绑定入口（入站 / 虚拟入站）</TableHead>
+                        <TableHead className="px-3">有序分流规则</TableHead>
+                        <TableHead className="px-3 w-36">兜底出口 (Final)</TableHead>
+                        <TableHead className="px-4 w-32 text-right">操作</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredRouteGroups.map((g) => {
+                        const isDirectPass = g.name.startsWith('直通 · ') && g.rules.length === 0;
+                        return (
+                          <TableRow key={g.id} className="align-top">
+                            <TableCell className="py-3 px-3">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-medium text-foreground">{g.name}</span>
+                                {g.is_global_base ? (
+                                  <Pill variant="primary" className="text-[10px]">
+                                    全局前置
+                                  </Pill>
+                                ) : isDirectPass ? (
+                                  <Pill variant="success" className="text-[10px]">
+                                    专线直通
+                                  </Pill>
+                                ) : (
+                                  <Pill variant="muted" className="text-[10px]">
+                                    分流开关板
+                                  </Pill>
+                                )}
+                              </div>
+                              {g.description && (
+                                <div className="text-[11px] text-muted-foreground mt-0.5">
+                                  {g.description}
+                                </div>
+                              )}
+                              {!g.is_global_base && g.inherit_global_base && (
+                                <div className="text-[10px] text-violet-500 mt-1">
+                                  自动继承全局前置规则
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-3 px-3">
+                              {g.is_global_base ? (
+                                <span className="text-[11px] text-muted-foreground">
+                                  所有启用继承的开关板生效
+                                </span>
+                              ) : g.bindings.length === 0 ? (
+                                <span className="text-[11px] text-amber-500">
+                                  未绑定入口（前往画布拖线绑定）
+                                </span>
+                              ) : (
+                                <div className="flex flex-wrap gap-1">
+                                  {g.bindings.map((b, bi) => {
+                                    const { inboundName, virtualName } = resolveSourceLabels(b);
+                                    const inb = inboundLookup.get(b.inbound_id);
+                                    const srvName = inb ? serverNameMap.get(inb.node_uuid) : '';
+                                    return (
+                                      <Pill
+                                        key={`${b.inbound_id}-${b.virtual_inbound_id ?? 'p'}-${bi}`}
+                                        variant={virtualName ? 'primary' : 'muted'}
+                                        className="font-mono text-[10.5px]"
+                                      >
+                                        {srvName ? `${srvName} · ` : ''}
+                                        {inboundName}
+                                        {virtualName ? ` [${virtualName}]` : ''}
+                                      </Pill>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-3 px-3">
+                              {g.rules.length === 0 ? (
+                                <span className="text-[11px] text-muted-foreground">
+                                  无条件规则（全流量走 Final 兜底出口）
+                                </span>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  {g.rules.map((rule) => {
+                                    const conds = [
+                                      ...(rule.domains ?? []),
+                                      ...(rule.ips ?? []),
+                                      rule.ports ? `port:${rule.ports}` : '',
+                                    ].filter(Boolean);
+                                    return (
+                                      <div
+                                        key={rule.id}
+                                        className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                                      >
+                                        <span className="font-mono text-[10px] text-muted-foreground">
+                                          #{rule.priority}
+                                        </span>
+                                        <span className="font-medium text-foreground">
+                                          {rule.name}
+                                        </span>
+                                        {conds.slice(0, 3).map((c) => (
+                                          <Pill key={c} variant="muted" className="font-mono text-[10px]">
+                                            {c}
+                                          </Pill>
+                                        ))}
+                                        {conds.length > 3 && (
+                                          <span className="text-[10px] text-muted-foreground">
+                                            +{conds.length - 3}
+                                          </span>
+                                        )}
+                                        <span className="text-muted-foreground">→</span>
+                                        <Pill
+                                          variant={
+                                            rule.target_outbound_tag === 'block'
+                                              ? 'error'
+                                              : rule.target_outbound_tag === 'direct'
+                                                ? 'success'
+                                                : 'primary'
+                                          }
+                                          className="font-mono text-[10px]"
+                                        >
+                                          {rule.target_outbound_tag}
+                                        </Pill>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-3 px-3">
+                              <Pill
+                                variant={
+                                  g.final_outbound_tag === 'block'
+                                    ? 'error'
+                                    : g.final_outbound_tag === 'direct'
+                                      ? 'success'
+                                      : 'primary'
+                                }
+                                className="font-mono text-[11px]"
+                              >
+                                {g.final_outbound_tag || 'direct'}
+                              </Pill>
+                            </TableCell>
+                            <TableCell className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() => navigate('/topology')}
+                                  title="前往拓扑画布编辑与拖线"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                  画布
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  onClick={() => {
+                                    void confirmAction({
+                                      title: '删除虚拟路由组',
+                                      description: `确认删除虚拟路由组「${g.name}」？关联入站将解除绑定并同步下发节点。`,
+                                      confirmText: '删除',
+                                    }).then((ok) => {
+                                      if (!ok) return;
+                                      deleteRouteGroupMutation.mutate(g.id, {
+                                        onSuccess: () =>
+                                          setNotice(`虚拟路由组「${g.name}」已删除`),
+                                        onError: (err) => setErrorState(err),
+                                      });
+                                    });
+                                  }}
+                                  title="删除虚拟路由组"
+                                  aria-label={`删除虚拟路由组 ${g.name}`}
+                                  className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </Card>
+              </div>
+            )}
+
+            {filteredRoutes.length > 0 && (
             <>
             <Card className="hidden md:block overflow-hidden">
               <Table className="min-w-[1040px]">
@@ -1265,6 +1529,8 @@ export function RoutesPage() {
               })}
             </div>
             </>
+            )}
+            </div>
           )}
 
           {/* Bottom 3-Item Guardrail Strip (1:1 Prototype L740-744) */}

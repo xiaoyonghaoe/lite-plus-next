@@ -35,7 +35,7 @@ import {
   useUpdateMonitorBindingsMutation,
   useUpsertMonitorTargetMutation,
 } from '../api/endpoints';
-import type { MonitorTargetItem, TracerouteProbeResult } from '../api/types';
+import type { MonitorTargetItem, TracerouteHopItem, TracerouteProbeResult } from '../api/types';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { NumberInput } from '../components/ui/NumberInput';
@@ -119,24 +119,39 @@ function rttToneClass(rttMs?: number, lossPct?: number): string {
 
 function formatMetricPill(
   kind: MonitorKind,
-  reading?: { avg_rtt_ms?: number; loss_pct?: number; current_route?: string },
+  reading?: {
+    avg_rtt_ms?: number;
+    loss_pct?: number;
+    current_route?: string;
+    route_state?: string;
+  },
   expectedRoute?: string,
 ): { text: string; tone: string } {
   if (kind === 'return_route') {
-    if (reading?.current_route) {
-      const matched =
-        !expectedRoute ||
-        reading.current_route.toLowerCase().includes(expectedRoute.toLowerCase());
+    const route = reading?.current_route?.trim();
+    if (!route) {
       return {
-        text: reading.current_route,
-        tone: matched
-          ? 'bg-emerald-500/10 text-[var(--success)] border-emerald-500/25'
-          : 'bg-amber-500/10 text-[var(--warning)] border-amber-500/25',
+        text: '待探测',
+        tone: 'bg-muted/60 text-muted-foreground border-border',
+      };
+    }
+    if (route.toUpperCase() === 'UNKNOWN') {
+      return {
+        text: 'UNKNOWN',
+        tone: 'bg-muted/60 text-muted-foreground border-border',
+      };
+    }
+    const matched =
+      !expectedRoute || route.toLowerCase().includes(expectedRoute.toLowerCase());
+    if (reading?.route_state === 'observing' || reading?.route_state === 'switched' || !matched) {
+      return {
+        text: route,
+        tone: 'bg-amber-500/10 text-[var(--warning)] border-amber-500/25',
       };
     }
     return {
-      text: '待探测',
-      tone: 'bg-muted/60 text-muted-foreground border-border',
+      text: route,
+      tone: 'bg-emerald-500/10 text-[var(--success)] border-emerald-500/25',
     };
   }
   if (reading?.loss_pct !== undefined && reading.loss_pct >= 100) {
@@ -152,6 +167,46 @@ function formatMetricPill(
     text: '待采集',
     tone: 'bg-muted/60 text-muted-foreground border-border',
   };
+}
+
+function formatHopAttribution(hop: TracerouteHopItem): string {
+  const asn = hop.asn?.trim();
+  const org = hop.org?.trim();
+  if (asn && org) return `${asn} · ${org}`;
+  if (asn) return asn;
+  if (org) {
+    const src =
+      hop.asn_source === 'builtin_org'
+        ? '离线归属'
+        : (hop.asn_source?.trim() || 'RDAP').toUpperCase();
+    return `${src} · ${org}`;
+  }
+  return '--';
+}
+
+function formatConfidenceLabel(confidence?: TracerouteProbeResult['confidence']): string {
+  if (confidence === 'high') return '高置信';
+  if (confidence === 'partial') return '部分线索';
+  if (confidence === 'none') return '无有效线索';
+  return '';
+}
+
+function routeResultPillVariant(
+  result: TracerouteProbeResult,
+  expectedRoute?: string,
+): 'success' | 'warning' | 'muted' {
+  const route = result.detected_route?.trim();
+  if (!route || route.toUpperCase() === 'UNKNOWN' || result.confidence === 'none') {
+    return 'muted';
+  }
+  if (result.confidence === 'partial') {
+    return 'warning';
+  }
+  if (result.confidence === 'high') {
+    const matched = !expectedRoute || route.toLowerCase().includes(expectedRoute.toLowerCase());
+    return matched ? 'success' : 'warning';
+  }
+  return 'muted';
 }
 
 interface TargetDraft {
@@ -230,11 +285,14 @@ export function MonitorPage() {
           ip_version: target.ip_version,
           isp: target.isp,
           expected_route: target.expected_route,
-          max_hops: 20,
-          timeout_ms: 800,
+          max_hops: 30,
+          timeout_ms: 900,
         });
         const hops = Array.isArray(res.hops) ? res.hops : [];
-        if (hops.length > 0) {
+        const detectedRoute = res.detected_route?.trim();
+        const reason = res.reason?.trim();
+        const hasConclusion = Boolean(detectedRoute || reason);
+        if (hops.length > 0 || !res.error || hasConclusion) {
           setTraceModal({
             serverName,
             targetName: target.name,
@@ -251,8 +309,19 @@ export function MonitorPage() {
             .slice(0, 6)
             .map((h) => `#${h.ttl} ${h.ip}${h.rtt_ms ? `(${h.rtt_ms.toFixed(1)}ms)` : ''}`)
             .join(' → ');
+          const confLabel = formatConfidenceLabel(res.confidence);
+          const detectedParts: string[] = [];
+          if (detectedRoute) {
+            detectedParts.push(`识别：${detectedRoute}${confLabel ? `（${confLabel}）` : ''}`);
+          } else if (confLabel) {
+            detectedParts.push(`置信度：${confLabel}`);
+          }
+          if (reason) {
+            detectedParts.push(reason);
+          }
+          const conclusionText = detectedParts.length > 0 ? ` · ${detectedParts.join(' · ')}` : '';
           setNotice(
-            `${serverName} → ${target.name} Traceroute ${res.reached ? '已到达' : '未到达'}（${hops.length} 跳）${hopIps ? `: ${hopIps}` : ''}`,
+            `${serverName} → ${target.name} Traceroute ${res.reached ? '已到达' : '未到达'}（${hops.length} 跳）${conclusionText}${hopIps ? `: ${hopIps}` : ''}`,
           );
         }
       } else {
@@ -594,7 +663,8 @@ export function MonitorPage() {
                         <div className="flex items-center gap-1 shrink-0 ml-auto">
                           {bound && (
                             <span
-                              className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
+                              title={metric.text}
+                              className={`inline-block max-w-[160px] truncate rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
                             >
                               {metric.text}
                             </span>
@@ -766,7 +836,8 @@ export function MonitorPage() {
                       <div className="flex items-center gap-1 shrink-0 ml-auto">
                         {bound && (
                           <span
-                            className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
+                            title={metric.text}
+                            className={`inline-block max-w-[160px] truncate rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${metric.tone}`}
                           >
                             {metric.text}
                           </span>
@@ -982,87 +1053,131 @@ export function MonitorPage() {
           </Button>
         }
       >
-        {traceModal && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <Pill variant={traceModal.result.reached ? 'success' : 'warning'}>
-                {traceModal.result.reached ? '已到达目标' : '未到达目标'}
-              </Pill>
-              <Pill variant="muted" className="tabular-nums">
-                共 {traceModal.result.hops.length} 跳
-              </Pill>
-              {traceModal.expectedRoute && (
-                <Pill variant="primary">期望线路：{traceModal.expectedRoute}</Pill>
-              )}
-              {traceModal.result.error && (
-                <span className="text-[var(--error)] break-words">{traceModal.result.error}</span>
-              )}
-            </div>
+        {traceModal &&
+          (() => {
+            const modalHops = Array.isArray(traceModal.result.hops) ? traceModal.result.hops : [];
+            const detectedRoute = traceModal.result.detected_route?.trim();
+            const confidence = traceModal.result.confidence;
+            const reason = traceModal.result.reason?.trim();
+            const badgeVariant = routeResultPillVariant(
+              traceModal.result,
+              traceModal.expectedRoute,
+            );
+            const showDetectedBadge = Boolean(detectedRoute || confidence === 'none');
+            const detectedLabel = detectedRoute || 'UNKNOWN';
+            const detectedBadgeText =
+              confidence === 'partial' && detectedLabel.toUpperCase() !== 'UNKNOWN'
+                ? `识别：${detectedLabel}（仅部分线索）`
+                : `识别：${detectedLabel}`;
 
-            <div className="hidden md:block overflow-hidden rounded-xl border border-border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="px-3 w-16">跳数</TableHead>
-                    <TableHead className="px-3">IP 地址</TableHead>
-                    <TableHead className="px-3 w-28">时延</TableHead>
-                    <TableHead className="px-3">ASN / 归属</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {traceModal.result.hops.map((hop) => (
-                    <TableRow key={hop.ttl}>
-                      <TableCell className="px-3 font-mono tabular-nums text-muted-foreground">
-                        #{hop.ttl}
-                      </TableCell>
-                      <TableCell className="px-3 font-mono text-foreground">
-                        {hop.ip || '* (超时)'}
-                      </TableCell>
-                      <TableCell className="px-3 font-mono tabular-nums">
-                        {hop.rtt_ms !== undefined && hop.rtt_ms > 0
-                          ? `${hop.rtt_ms.toFixed(1)} ms`
-                          : '--'}
-                      </TableCell>
-                      <TableCell className="px-3 text-muted-foreground">
-                        {hop.asn || '--'}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-
-            <div className="md:hidden space-y-2">
-              {traceModal.result.hops.map((hop) => (
-                <div
-                  key={hop.ttl}
-                  className="p-2.5 rounded-xl border border-border bg-muted/35 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Pill variant="muted" className="font-mono text-[10px] px-1.5 py-0 shrink-0">
-                        #{hop.ttl}
-                      </Pill>
-                      <span className="font-mono font-medium text-foreground break-all">
-                        {hop.ip || '* (超时)'}
+            return (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <Pill variant={traceModal.result.reached ? 'success' : 'warning'}>
+                      {traceModal.result.reached ? '已到达目标' : '未到达目标'}
+                    </Pill>
+                    <Pill variant="muted" className="tabular-nums">
+                      共 {modalHops.length} 跳
+                    </Pill>
+                    {showDetectedBadge && <Pill variant={badgeVariant}>{detectedBadgeText}</Pill>}
+                    {traceModal.expectedRoute && (
+                      <Pill variant="primary">期望线路：{traceModal.expectedRoute}</Pill>
+                    )}
+                    {traceModal.result.error && (
+                      <span className="text-[var(--error)] break-words">
+                        {traceModal.result.error}
                       </span>
-                    </div>
-                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground shrink-0">
-                      {hop.rtt_ms !== undefined && hop.rtt_ms > 0
-                        ? `${hop.rtt_ms.toFixed(1)} ms`
-                        : '--'}
-                    </span>
+                    )}
                   </div>
-                  {hop.asn && (
-                    <div className="text-[11px] text-muted-foreground break-words pl-1">
-                      {hop.asn}
+                  {reason && (
+                    <div className="text-[11px] text-muted-foreground leading-relaxed break-words">
+                      {reason}
                     </div>
                   )}
                 </div>
-              ))}
-            </div>
-          </div>
-        )}
+
+                {modalHops.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border bg-muted/25 px-4 py-8 text-center text-xs text-muted-foreground">
+                    {traceModal.result.error
+                      ? '本次探测未返回任何有效跳点，请查看上方错误说明与识别结论。'
+                      : '本次探测未收到任何有效跳点响应（可能全超时或目标主机禁 ICMP）。'}
+                  </div>
+                ) : (
+                  <>
+                    <div className="hidden md:block overflow-hidden rounded-xl border border-border">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="px-3 w-16">跳数</TableHead>
+                            <TableHead className="px-3">IP 地址</TableHead>
+                            <TableHead className="px-3 w-28">时延</TableHead>
+                            <TableHead className="px-3">ASN / 归属</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {modalHops.map((hop) => (
+                            <TableRow key={hop.ttl}>
+                              <TableCell className="px-3 font-mono tabular-nums text-muted-foreground">
+                                #{hop.ttl}
+                              </TableCell>
+                              <TableCell className="px-3 font-mono text-foreground">
+                                {hop.ip || '* (超时)'}
+                              </TableCell>
+                              <TableCell className="px-3 font-mono tabular-nums">
+                                {hop.rtt_ms !== undefined && hop.rtt_ms > 0
+                                  ? `${hop.rtt_ms.toFixed(1)} ms`
+                                  : '--'}
+                              </TableCell>
+                              <TableCell className="px-3 text-muted-foreground">
+                                {formatHopAttribution(hop)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+
+                    <div className="md:hidden space-y-2">
+                      {modalHops.map((hop) => {
+                        const attribution = formatHopAttribution(hop);
+                        return (
+                          <div
+                            key={hop.ttl}
+                            className="p-2.5 rounded-xl border border-border bg-muted/35 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <Pill
+                                  variant="muted"
+                                  className="font-mono text-[10px] px-1.5 py-0 shrink-0"
+                                >
+                                  #{hop.ttl}
+                                </Pill>
+                                <span className="font-mono font-medium text-foreground break-all">
+                                  {hop.ip || '* (超时)'}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground shrink-0">
+                                {hop.rtt_ms !== undefined && hop.rtt_ms > 0
+                                  ? `${hop.rtt_ms.toFixed(1)} ms`
+                                  : '--'}
+                              </span>
+                            </div>
+                            {attribution !== '--' && (
+                              <div className="text-[11px] text-muted-foreground break-words pl-1">
+                                {attribution}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
       </Modal>
     </section>
   );

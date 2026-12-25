@@ -1,6 +1,7 @@
 package diag
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -510,5 +511,222 @@ func TestTraceIDAndHostNormalizeAndClamp(t *testing.T) {
 		if got := clampTraceMaxHops(tc.raw); got != tc.want {
 			t.Fatalf("clampTraceMaxHops(%d) = %d, want %d", tc.raw, got, tc.want)
 		}
+	}
+}
+
+func makeIPv4TimeExceededForTCP(withOuterIPv4 bool, innerProto byte, dstIP net.IP, srcPort, dstPort uint16) []byte {
+	innerIP := make([]byte, 20)
+	innerIP[0] = 0x45 // version=4, IHL=5 (20B)
+	innerIP[9] = innerProto
+	copy(innerIP[16:20], dstIP.To4())
+
+	innerTCP := make([]byte, 8)
+	binary.BigEndian.PutUint16(innerTCP[0:2], srcPort)
+	binary.BigEndian.PutUint16(innerTCP[2:4], dstPort)
+
+	icmp := make([]byte, 8+len(innerIP)+len(innerTCP))
+	icmp[0] = icmpv4TimeExceed
+	copy(icmp[8:], innerIP)
+	copy(icmp[8+len(innerIP):], innerTCP)
+
+	if !withOuterIPv4 {
+		return icmp
+	}
+	outerIP := make([]byte, 20)
+	outerIP[0] = 0x45
+	outerIP[9] = 1
+	return append(outerIP, icmp...)
+}
+
+func makeIPv6TimeExceededForTCP(innerNextHeader byte, dstIP net.IP, srcPort, dstPort uint16) []byte {
+	innerIP := make([]byte, 40)
+	innerIP[0] = 0x60 // version=6
+	innerIP[6] = innerNextHeader
+	copy(innerIP[24:40], dstIP.To16())
+
+	innerTCP := make([]byte, 8)
+	binary.BigEndian.PutUint16(innerTCP[0:2], srcPort)
+	binary.BigEndian.PutUint16(innerTCP[2:4], dstPort)
+
+	icmp := make([]byte, 8+len(innerIP)+len(innerTCP))
+	icmp[0] = icmpv6TimeExceed
+	copy(icmp[8:], innerIP)
+	copy(icmp[8+len(innerIP):], innerTCP)
+	return icmp
+}
+
+func TestParseICMPForTCP(t *testing.T) {
+	dstV4 := net.ParseIP("198.51.100.10").To4()
+	otherV4 := net.ParseIP("198.51.100.99").To4()
+	dstV6 := net.ParseIP("2001:db8::10").To16()
+	otherV6 := net.ParseIP("2001:db8::99").To16()
+	const srcPort uint16 = 45678
+	const dstPort uint16 = 443
+
+	// IPv4 positive (with and without outer 20B IPv4 header).
+	for _, withOuter := range []bool{false, true} {
+		pkt := makeIPv4TimeExceededForTCP(withOuter, 6, dstV4, srcPort, dstPort)
+		if !ParseICMPForTCP(false, pkt, dstV4, srcPort, dstPort) {
+			t.Fatalf("ipv4 expected match (withOuter=%v)", withOuter)
+		}
+	}
+
+	// IPv4 negative cases.
+	v4Neg := []struct {
+		name  string
+		pkt   []byte
+		dstIP net.IP
+	}{
+		{"wrong_src_port", makeIPv4TimeExceededForTCP(false, 6, dstV4, srcPort+1, dstPort), dstV4},
+		{"wrong_dst_port", makeIPv4TimeExceededForTCP(false, 6, dstV4, srcPort, dstPort+1), dstV4},
+		{"wrong_dst_ip", makeIPv4TimeExceededForTCP(false, 6, otherV4, srcPort, dstPort), dstV4},
+		{"wrong_proto_udp", makeIPv4TimeExceededForTCP(false, 17, dstV4, srcPort, dstPort), dstV4},
+		{"wrong_proto_icmp", makeIPv4TimeExceededForTCP(false, 1, dstV4, srcPort, dstPort), dstV4},
+		{"truncated_8b", []byte{icmpv4TimeExceed, 0, 0, 0, 0, 0, 0, 0}, dstV4},
+		{"truncated_inner_tcp", makeIPv4TimeExceededForTCP(false, 6, dstV4, srcPort, dstPort)[:8+20+4], dstV4},
+		{"nil_dst_ip", makeIPv4TimeExceededForTCP(false, 6, dstV4, srcPort, dstPort), nil},
+		{"family_mismatch_dst_ip", makeIPv4TimeExceededForTCP(false, 6, dstV4, srcPort, dstPort), dstV6},
+	}
+	for _, tc := range v4Neg {
+		if ParseICMPForTCP(false, tc.pkt, tc.dstIP, srcPort, dstPort) {
+			t.Fatalf("ipv4 %s: expected false", tc.name)
+		}
+	}
+
+	// IPv6 positive case.
+	v6OK := makeIPv6TimeExceededForTCP(6, dstV6, srcPort, dstPort)
+	if !ParseICMPForTCP(true, v6OK, dstV6, srcPort, dstPort) {
+		t.Fatalf("ipv6 expected match")
+	}
+
+	// IPv6 negative cases.
+	v6Neg := []struct {
+		name  string
+		pkt   []byte
+		dstIP net.IP
+	}{
+		{"wrong_src_port", makeIPv6TimeExceededForTCP(6, dstV6, srcPort+1, dstPort), dstV6},
+		{"wrong_dst_port", makeIPv6TimeExceededForTCP(6, dstV6, srcPort, dstPort+1), dstV6},
+		{"wrong_dst_ip", makeIPv6TimeExceededForTCP(6, otherV6, srcPort, dstPort), dstV6},
+		{"wrong_proto_udp", makeIPv6TimeExceededForTCP(17, dstV6, srcPort, dstPort), dstV6},
+		{"wrong_proto_icmpv6", makeIPv6TimeExceededForTCP(58, dstV6, srcPort, dstPort), dstV6},
+		{"wrong_proto_icmpv4", makeIPv6TimeExceededForTCP(1, dstV6, srcPort, dstPort), dstV6},
+		{"truncated_8b", []byte{icmpv6TimeExceed, 0, 0, 0, 0, 0, 0, 0}, dstV6},
+		{"truncated_inner_tcp", makeIPv6TimeExceededForTCP(6, dstV6, srcPort, dstPort)[:8+40+4], dstV6},
+		{"nil_dst_ip", makeIPv6TimeExceededForTCP(6, dstV6, srcPort, dstPort), nil},
+		{"family_mismatch_dst_ip", makeIPv6TimeExceededForTCP(6, dstV6, srcPort, dstPort), dstV4},
+	}
+	for _, tc := range v6Neg {
+		if ParseICMPForTCP(true, tc.pkt, tc.dstIP, srcPort, dstPort) {
+			t.Fatalf("ipv6 %s: expected false", tc.name)
+		}
+	}
+}
+
+func TestTraceProtocolAndPortAndPacketSizeAndMergeHops(t *testing.T) {
+	// normalizeTraceProtocol
+	protoCases := []struct {
+		in   string
+		want string
+	}{
+		{"", "icmp"},
+		{"icmp", "icmp"},
+		{"tcp", "tcp"},
+		{"auto", "auto"},
+		{"AUTO", "auto"},
+		{"  Tcp  ", "tcp"},
+		{"invalid", "icmp"},
+	}
+	for _, tc := range protoCases {
+		if got := normalizeTraceProtocol(tc.in); got != tc.want {
+			t.Fatalf("normalizeTraceProtocol(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// resolveTracePort
+	portCases := []struct {
+		target  string
+		rawPort int
+		want    int
+	}{
+		{"example.com", 8443, 8443},
+		{"example.com:8080", 443, 443},
+		{"example.com:8080", 0, 8080},
+		{"[2001:db8::1]:9000", 0, 9000},
+		{"https://example.com/a", 0, 443},
+		{"https://example.com:8443/a", 0, 8443},
+		{"http://example.com", 0, 80},
+		{"http://example.com:8081/path", 0, 8081},
+		{"example.com", 0, DefaultTraceTCPPort},
+		{"198.51.100.1", 0, DefaultTraceTCPPort},
+		{"2001:db8::1", 0, DefaultTraceTCPPort},
+		{"example.com", -1, DefaultTraceTCPPort},
+		{"example.com", 70000, DefaultTraceTCPPort},
+		{"https://example.com/a", 70000, 443},
+	}
+	for _, tc := range portCases {
+		if got := resolveTracePort(tc.target, tc.rawPort); got != tc.want {
+			t.Fatalf("resolveTracePort(%q, %d) = %d, want %d", tc.target, tc.rawPort, got, tc.want)
+		}
+	}
+
+	// clampTracePacketSize & buildTracePayload
+	sizeCases := []struct {
+		raw      int
+		ipv6     bool
+		wantSize int
+		wantTotal int
+	}{
+		{0, false, 0, 23},
+		{-5, true, 0, 23},
+		{10, false, MinTracePacketSize, 48},
+		{10, true, MinTracePacketSize, 48},
+		{1400, false, 1400, 1400},
+		{1400, true, 1400, 1400},
+		{2000, false, MaxTracePacketSizeIPv4, 1472},
+		{2000, true, MaxTracePacketSizeIPv6, 1452},
+	}
+	prefix := []byte(defaultTracePayloadText)
+	for _, tc := range sizeCases {
+		if got := clampTracePacketSize(tc.raw, tc.ipv6); got != tc.wantSize {
+			t.Fatalf("clampTracePacketSize(%d, ipv6=%v) = %d, want %d", tc.raw, tc.ipv6, got, tc.wantSize)
+		}
+		payload := buildTracePayload(tc.raw, tc.ipv6)
+		if gotTotal := 8 + len(payload); gotTotal != tc.wantTotal {
+			t.Fatalf("buildTracePayload(%d, ipv6=%v) total=%d (len=%d), want %d", tc.raw, tc.ipv6, gotTotal, len(payload), tc.wantTotal)
+		}
+		if !bytes.HasPrefix(payload, prefix) {
+			t.Fatalf("buildTracePayload(%d, ipv6=%v) missing prefix %q", tc.raw, tc.ipv6, defaultTracePayloadText)
+		}
+	}
+
+	// mergeMissingHops
+	icmpHops := []wsproto.TracerouteHop{
+		{TTL: 1, IP: "10.0.0.1", RTTMs: 1.2},
+		{TTL: 2},
+		{TTL: 3, IP: "198.51.100.3", RTTMs: 12.3},
+		{TTL: 4},
+	}
+	tcpHops := []wsproto.TracerouteHop{
+		{TTL: 1, IP: "192.0.2.1", RTTMs: 9.9},     // must NOT overwrite ICMP hop
+		{TTL: 2, IP: "198.51.100.2", RTTMs: 5.5},  // fills empty hop 2
+		{TTL: 4},                                  // still empty, keep empty
+		{TTL: 6, IP: "198.51.100.6", RTTMs: 25.0}, // beyond max ICMP TTL (out of order input)
+		{TTL: 5, IP: "198.51.100.5", RTTMs: 20.0}, // beyond max ICMP TTL
+	}
+	merged := mergeMissingHops(icmpHops, tcpHops)
+	if len(merged) != 6 {
+		t.Fatalf("expected 6 merged hops, got %d: %+v", len(merged), merged)
+	}
+	wantIPs := []string{"10.0.0.1", "198.51.100.2", "198.51.100.3", "", "198.51.100.5", "198.51.100.6"}
+	wantTTLs := []int{1, 2, 3, 4, 5, 6}
+	for i := range wantIPs {
+		if merged[i].TTL != wantTTLs[i] || merged[i].IP != wantIPs[i] {
+			t.Fatalf("merged[%d] = %+v, want TTL=%d IP=%q", i, merged[i], wantTTLs[i], wantIPs[i])
+		}
+	}
+	// Ensure input slice was not mutated.
+	if icmpHops[1].IP != "" || len(icmpHops) != 4 {
+		t.Fatalf("icmpHops input was mutated: %+v", icmpHops)
 	}
 }

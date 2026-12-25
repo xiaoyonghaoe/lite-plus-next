@@ -672,6 +672,9 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 		ExpectedRoute string `json:"expected_route,omitempty"`
 		MaxHops       int    `json:"max_hops,omitempty"`
 		TimeoutMs     int    `json:"timeout_ms,omitempty"`
+		Protocol      string `json:"protocol,omitempty"`
+		Port          int    `json:"port,omitempty"`
+		PacketSize    int    `json:"packet_size,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
@@ -695,14 +698,37 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 	} else if timeoutMs > 2000 {
 		timeoutMs = 2000
 	}
+	protocol := strings.ToLower(strings.TrimSpace(req.Protocol))
+	switch protocol {
+	case "", "icmp", "tcp", "auto":
+	default:
+		protocol = "icmp"
+	}
+	port := req.Port
+	if port < 0 {
+		port = 0
+	} else if port > 65535 {
+		port = 80
+	}
+	packetSize := req.PacketSize
+	if packetSize <= 0 {
+		packetSize = 0
+	} else if packetSize < 48 {
+		packetSize = 48
+	} else if packetSize > 1472 {
+		packetSize = 1472
+	}
 
 	rpcCtx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	frame, err := s.hub.CallRPC(rpcCtx, req.NodeUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
-		Target:    req.Target,
-		IPVersion: req.IPVersion,
-		MaxHops:   maxHops,
-		TimeoutMs: timeoutMs,
+		Target:     req.Target,
+		IPVersion:  req.IPVersion,
+		MaxHops:    maxHops,
+		TimeoutMs:  timeoutMs,
+		Protocol:   protocol,
+		Port:       port,
+		PacketSize: packetSize,
 	})
 	if err != nil {
 		apierr.WriteError(w, err)

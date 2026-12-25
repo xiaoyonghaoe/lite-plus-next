@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -22,6 +24,13 @@ const (
 	DefaultTraceRetryTimeoutMs         = 500
 	DefaultTraceTotalBudget            = 32 * time.Second
 	DefaultTraceConsecutiveTimeoutStop = 5
+	DefaultTraceLargePacketSize        = 1400
+	MinTracePacketSize                 = 48
+	MaxTracePacketSizeIPv4             = 1472
+	MaxTracePacketSizeIPv6             = 1452
+	DefaultTraceTCPPort                = 80
+	DefaultTraceAutoTCPMinRemain       = 6 * time.Second
+	defaultTracePayloadText            = "lite-plus-trace"
 )
 
 var traceIDCounter atomic.Uint32
@@ -58,6 +67,123 @@ func clampTraceMaxHops(raw int) int {
 	return raw
 }
 
+func normalizeTraceProtocol(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "icmp":
+		return "icmp"
+	case "tcp":
+		return "tcp"
+	case "auto":
+		return "auto"
+	default:
+		return "icmp"
+	}
+}
+
+func resolveTracePort(target string, rawPort int) int {
+	if rawPort >= 1 && rawPort <= 65535 {
+		return rawPort
+	}
+	s := strings.TrimSpace(target)
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			if pStr := u.Port(); pStr != "" {
+				if p, err := strconv.Atoi(pStr); err == nil && p >= 1 && p <= 65535 {
+					return p
+				}
+			}
+			if strings.EqualFold(u.Scheme, "https") {
+				return 443
+			}
+		}
+		return DefaultTraceTCPPort
+	}
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if _, pStr, err := net.SplitHostPort(s); err == nil {
+		if p, err := strconv.Atoi(pStr); err == nil && p >= 1 && p <= 65535 {
+			return p
+		}
+	}
+	return DefaultTraceTCPPort
+}
+
+func clampTracePacketSize(raw int, ipv6 bool) int {
+	if raw <= 0 {
+		return 0
+	}
+	maxSize := MaxTracePacketSizeIPv4
+	if ipv6 {
+		maxSize = MaxTracePacketSizeIPv6
+	}
+	if raw < MinTracePacketSize {
+		return MinTracePacketSize
+	}
+	if raw > maxSize {
+		return maxSize
+	}
+	return raw
+}
+
+func buildTracePayload(packetSize int, ipv6 bool) []byte {
+	sz := clampTracePacketSize(packetSize, ipv6)
+	if sz == 0 {
+		return []byte(defaultTracePayloadText)
+	}
+	buf := make([]byte, sz-8)
+	n := copy(buf, defaultTracePayloadText)
+	for i := n; i < len(buf); i++ {
+		buf[i] = 'A' + byte(i%26)
+	}
+	return buf
+}
+
+func hasEmptyHop(hops []wsproto.TracerouteHop) bool {
+	for _, h := range hops {
+		if strings.TrimSpace(h.IP) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeMissingHops(icmpHops, tcpHops []wsproto.TracerouteHop) []wsproto.TracerouteHop {
+	tcpByTTL := make(map[int]wsproto.TracerouteHop, len(tcpHops))
+	for _, h := range tcpHops {
+		if strings.TrimSpace(h.IP) != "" {
+			tcpByTTL[h.TTL] = h
+		}
+	}
+
+	out := make([]wsproto.TracerouteHop, len(icmpHops))
+	copy(out, icmpHops)
+
+	maxICMPTTL := 0
+	for i, h := range out {
+		if h.TTL > maxICMPTTL {
+			maxICMPTTL = h.TTL
+		}
+		if strings.TrimSpace(h.IP) == "" {
+			if th, ok := tcpByTTL[h.TTL]; ok {
+				out[i] = th
+			}
+		}
+	}
+
+	var extra []wsproto.TracerouteHop
+	for ttl, th := range tcpByTTL {
+		if ttl > maxICMPTTL {
+			extra = append(extra, th)
+		}
+	}
+	if len(extra) > 0 {
+		sort.Slice(extra, func(i, j int) bool { return extra[i].TTL < extra[j].TTL })
+		out = append(out, extra...)
+	}
+	return out
+}
+
 func normalizeTraceHost(target string) string {
 	s := strings.TrimSpace(target)
 	if s == "" {
@@ -83,7 +209,7 @@ func normalizeTraceHost(target string) string {
 	return strings.TrimSpace(s)
 }
 
-// RunTraceroute executes pure-Go ICMP/ICMPv6 Traceroute (default 30 hops, 900ms/hop, Spec Section 4.4).
+// RunTraceroute executes pure-Go ICMP/ICMPv6 Traceroute with optional TCP fallback and packet sizing.
 func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
@@ -91,6 +217,8 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 	}
 	maxHops := clampTraceMaxHops(req.MaxHops)
 	hopTimeout := time.Duration(clampTraceTimeoutMs(req.TimeoutMs)) * time.Millisecond
+	protocol := normalizeTraceProtocol(req.Protocol)
+	port := resolveTracePort(target, req.Port)
 
 	host := normalizeTraceHost(target)
 	dstIP, ipv6, err := resolveTargetIP(ctx, host, req.IPVersion)
@@ -98,6 +226,77 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 		return wsproto.NetTracerouteResponse{Target: target, Hops: []wsproto.TracerouteHop{}, Error: formatProbeErr("dns resolve", err)}
 	}
 
+	totalDeadline := time.Now().Add(DefaultTraceTotalBudget)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(totalDeadline) {
+		totalDeadline = dl
+	}
+
+	if protocol == "tcp" {
+		hops, reached, tcpErr := runTCPTraceroute(ctx, dstIP, ipv6, port, maxHops, hopTimeout, totalDeadline, nil)
+		if hops == nil {
+			hops = []wsproto.TracerouteHop{}
+		}
+		resp := wsproto.NetTracerouteResponse{
+			Target:       target,
+			Reached:      reached,
+			Hops:         hops,
+			ProtocolUsed: "tcp",
+		}
+		if tcpErr != nil {
+			resp.Error = tcpErr.Error()
+		}
+		return resp
+	}
+
+	payload := buildTracePayload(req.PacketSize, ipv6)
+	packetSizeUsed := 8 + len(payload)
+
+	resp := runICMPTraceroute(ctx, target, dstIP, ipv6, maxHops, hopTimeout, totalDeadline, payload)
+	resp.ProtocolUsed = "icmp"
+	resp.PacketSizeUsed = packetSizeUsed
+
+	if protocol != "auto" {
+		return resp
+	}
+	if resp.Error != "" && len(resp.Hops) == 0 {
+		return resp
+	}
+	if !resp.Reached && (hasEmptyHop(resp.Hops) || len(resp.Hops) < maxHops) && time.Until(totalDeadline) >= DefaultTraceAutoTCPMinRemain && ctx.Err() == nil {
+		probeTTLs := make([]int, 0, maxHops)
+		lastTTL := 0
+		for _, h := range resp.Hops {
+			if h.TTL > lastTTL {
+				lastTTL = h.TTL
+			}
+			if strings.TrimSpace(h.IP) == "" {
+				probeTTLs = append(probeTTLs, h.TTL)
+			}
+		}
+		if !resp.Reached && len(resp.Hops) < maxHops {
+			for ttl := lastTTL + 1; ttl <= maxHops; ttl++ {
+				probeTTLs = append(probeTTLs, ttl)
+			}
+		}
+		if len(probeTTLs) > 0 {
+			tcpHops, tcpReached, tcpErr := runTCPTraceroute(ctx, dstIP, ipv6, port, maxHops, hopTimeout, totalDeadline, probeTTLs)
+			hasValidTCPHop := false
+			for _, h := range tcpHops {
+				if strings.TrimSpace(h.IP) != "" {
+					hasValidTCPHop = true
+					break
+				}
+			}
+			if tcpErr == nil && (hasValidTCPHop || tcpReached) {
+				resp.Hops = mergeMissingHops(resp.Hops, tcpHops)
+				resp.Reached = resp.Reached || tcpReached
+				resp.ProtocolUsed = "icmp+tcp"
+			}
+		}
+	}
+	return resp
+}
+
+func runICMPTraceroute(ctx context.Context, target string, dstIP net.IP, ipv6 bool, maxHops int, hopTimeout time.Duration, totalDeadline time.Time, payload []byte) wsproto.NetTracerouteResponse {
 	network := "ip4:icmp"
 	listenAddr := "0.0.0.0"
 	if ipv6 {
@@ -115,12 +314,7 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 	defer conn.Close()
 
 	id := nextTraceID()
-	totalDeadline := time.Now().Add(DefaultTraceTotalBudget)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(totalDeadline) {
-		totalDeadline = dl
-	}
-
-	buf := make([]byte, 1500)
+	buf := make([]byte, 2048)
 	hops := make([]wsproto.TracerouteHop, 0, maxHops)
 	reached := false
 	consecutiveTimeouts := 0
@@ -156,7 +350,7 @@ func RunTraceroute(ctx context.Context, req wsproto.NetTracerouteRequest) wsprot
 				deadline = totalDeadline
 			}
 			seq := uint16((ttl-1)*DefaultTraceProbesPerHop + attempt + 1)
-			pkt := BuildICMPEcho(ipv6, id, seq, []byte("lite-plus-trace"))
+			pkt := BuildICMPEcho(ipv6, id, seq, payload)
 			_ = conn.SetDeadline(deadline)
 
 			start := time.Now()

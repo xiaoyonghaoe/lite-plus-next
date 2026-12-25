@@ -149,6 +149,8 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 			IPVersion: t.IPVersion,
 			MaxHops:   30,
 			TimeoutMs: 900,
+			Protocol:  "auto",
+			Port:      80,
 		})
 		if err != nil {
 			return

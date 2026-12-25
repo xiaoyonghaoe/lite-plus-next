@@ -224,7 +224,7 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
   return (
     <div
       className={cn(
-        'w-[342px] rounded-[12px] border bg-[var(--topo-surface)] text-[var(--topo-fg)] shadow-[var(--topo-shadow-card)] transition-all overflow-visible',
+        'group relative w-[342px] rounded-[12px] border bg-[var(--topo-surface)] text-[var(--topo-fg)] shadow-[var(--topo-shadow-card)] transition-all overflow-visible',
         isOnline
           ? 'border-[var(--topo-border)] hover:border-[var(--topo-border-strong)]'
           : 'border-rose-500/45 border-dashed bg-[var(--topo-surface)]',
@@ -233,20 +233,23 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
         d.dimmed && 'opacity-25',
       )}
     >
-      {/* Top Status Accent Strip */}
-      <div
-        className={cn(
-          'h-[3.5px] w-full rounded-t-[11px]',
-          isOnline
-            ? 'bg-gradient-to-r from-emerald-500 via-teal-400 to-blue-500'
-            : 'bg-gradient-to-r from-rose-500 via-rose-400 to-slate-400',
-        )}
-      />
-
+      {d.onHideServer && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            d.onHideServer?.(server.uuid);
+          }}
+          title="从画布移除此服务器展示（不删除节点，可在左侧组件库随时重新添加）"
+          className="nodrag absolute -top-2.5 -right-2.5 z-20 h-5 w-5 rounded-full border border-rose-500/45 bg-[var(--topo-surface)] text-rose-500 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center hover:bg-rose-500 hover:text-white shadow"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
       {/* Rich Header: Flag Badge + Name/IP + Prominent Online/Offline Status Pill + SSH Lock */}
       <div
         className={cn(
-          'flex items-center justify-between gap-2 border-b border-[var(--topo-border)] px-3 py-2.5',
+          'flex items-center justify-between gap-2 rounded-t-[11px] border-b border-[var(--topo-border)] px-3 py-2.5',
           isOnline
             ? 'bg-[var(--topo-surface-2)]'
             : 'bg-rose-500/[0.06] dark:bg-rose-500/[0.09]',
@@ -339,22 +342,25 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
       ) : (
         <div className="px-2.5 pb-2.5 space-y-2">
           {inbounds.map((inb) => {
-            const inbHit = traceSet.has(inb.id);
             const virtuals = inb.virtual_inbounds ?? [];
             const hasVirtuals = virtuals.length > 0;
             const anyChildHit = virtuals.some((v) => traceSet.has(`${inb.id}::${v.id}`));
+            const inbHit = traceSet.has(inb.id);
+            const groupActive = inbHit || anyChildHit;
+            const dimGroup = Boolean(d.traceHit && traceSet.size > 0 && !groupActive);
 
             return (
               <div
                 key={inb.id}
                 className={cn(
                   'rounded-lg border transition-all',
-                  inbHit || anyChildHit
-                    ? 'border-blue-500/60 bg-blue-500/[0.06] shadow-[0_0_0_1px_rgba(59,130,246,0.2)]'
+                  groupActive
+                    ? 'border-blue-500/75 bg-blue-500/[0.07] shadow-[0_0_0_1px_rgba(59,130,246,0.28)]'
                     : hasVirtuals
                       ? 'border-violet-500/30 bg-[var(--topo-surface-2)]'
                       : 'border-[var(--topo-border)] bg-[var(--topo-surface-2)]',
                   !inb.enabled && 'opacity-50',
+                  dimGroup && 'opacity-30',
                 )}
               >
                 {/* Physical Inbound Row (Group Header) */}
@@ -362,7 +368,7 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
                   className={cn(
                     'relative flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-t-lg transition-colors hover:bg-[var(--topo-surface-hover)]',
                     !hasVirtuals && 'rounded-b-lg',
-                    inbHit && 'bg-blue-500/12',
+                    inbHit && !anyChildHit && 'bg-blue-500/14',
                   )}
                 >
                   <Handle
@@ -418,14 +424,16 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
                         const vKey = `${inb.id}::${v.id}`;
                         const vUsers = inb.virtual_user_counts?.[String(v.id)] ?? 0;
                         const vHit = traceSet.has(vKey);
+                        const dimVirt = Boolean(d.traceHit && traceSet.size > 0 && !vHit);
                         return (
                           <div
                             key={v.id}
                             className={cn(
-                              'relative flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 transition-colors',
+                              'relative flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 transition-all',
                               vHit
-                                ? 'border-blue-500 bg-blue-500/15 shadow-sm'
+                                ? 'border-blue-500 bg-blue-500/18 shadow-[0_0_0_1px_rgba(59,130,246,0.35)]'
                                 : 'border-violet-500/25 bg-[var(--topo-surface)] hover:border-violet-500/50',
+                              dimVirt && 'opacity-35',
                             )}
                           >
                             {/* Small branch tick connecting vertical group rail to this virtual card */}

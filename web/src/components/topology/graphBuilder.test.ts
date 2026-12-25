@@ -335,5 +335,46 @@ describe('topology graphBuilder', () => {
     expect(hl.edgeIds.has('fw:geo:exclude:cn:inb-relay')).toBe(true);
     expect(hl.edgeIds.has('rt:bind:inb-relay:p:rg-1')).toBe(true);
     expect(hl.edgeIds.has('rt:rule:rg-1:rule-ai')).toBe(true);
+
+    // Ensure sibling inbound on the same server is NEVER highlighted during single-inbound trace
+    const multiInbSnap = makeBaseSnapshot();
+    multiInbSnap.inbounds[0]!.firewall_public = true;
+    multiInbSnap.inbounds.push(
+      makeTopologyInbound({
+        id: 'inb-relay-sibling',
+        node_uuid: 'srv-relay',
+        name: 'TG-MTProto',
+        port: 44055,
+        firewall_public: true,
+        firewall_allow: true,
+      }),
+    );
+    const { edges: multiEdges } = buildTopologyFlowGraph({
+      snapshot: multiInbSnap,
+      spawnedGeoIngresses: [],
+      viewMode: 'all',
+      trace: null,
+      savedPositions: {},
+      callbacks: NOOP_CBS,
+    });
+    const singleHl = buildTraceHighlight(
+      'specific virtual inbound trace',
+      [
+        {
+          hop_index: 1,
+          kind: 'inbound',
+          label: 'HK-VLESS / [VIP-Group]',
+          status: 'ok',
+          node_uuid: 'srv-relay',
+          inbound_id: 'inb-relay',
+          virtual_inbound_id: 101,
+        },
+      ],
+      multiEdges,
+    );
+    expect(singleHl.edgeIds.has('fw:all:inb-relay')).toBe(true);
+    expect(singleHl.edgeIds.has('fw:all:inb-relay-sibling')).toBe(false);
+    expect(singleHl.slotKeys.has('inb-relay::101')).toBe(true);
+    expect(singleHl.slotKeys.has('inb-relay-sibling')).toBe(false);
   });
 });

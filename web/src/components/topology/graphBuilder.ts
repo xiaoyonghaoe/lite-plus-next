@@ -51,6 +51,7 @@ export interface ServerNodeData extends Record<string, unknown> {
   traceHit?: boolean;
   traceSlots?: string[];
   onSelectSlot?: (serverUuid: string, inboundId: string, virtualId?: number) => void;
+  onHideServer?: (serverUuid: string) => void;
 }
 
 export interface RouterNodeData extends Record<string, unknown> {
@@ -413,10 +414,12 @@ export interface BuildGraphOptions {
   trace: ActiveTraceHighlight | null;
   savedPositions: Record<string, { x: number; y: number }>;
   edgeOffsets?: Record<string, { dx: number; dy: number }>;
+  hiddenServerUuids?: Set<string>;
   callbacks: {
     onDeleteEdge: (edgeId: string) => void;
     onChangeEdgeBend?: (edgeId: string, next: { dx: number; dy: number } | null) => void;
     onRemoveGeoIngress: (id: string) => void;
+    onHideServer?: (serverUuid: string) => void;
     onMoveRule: (groupId: string, idx: number, dir: -1 | 1) => void;
     onDeleteRule: (groupId: string, ruleId: string) => void;
     onDeleteGroup: (groupId: string) => void;
@@ -428,7 +431,16 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
   nodes: Node[];
   edges: Edge[];
 } {
-  const { snapshot, spawnedGeoIngresses, viewMode, trace, savedPositions, edgeOffsets, callbacks } = opts;
+  const {
+    snapshot,
+    spawnedGeoIngresses,
+    viewMode,
+    trace,
+    savedPositions,
+    edgeOffsets,
+    hiddenServerUuids,
+    callbacks,
+  } = opts;
   const nodes: Node[] = [];
   const edges: Edge[] = [];
 
@@ -544,14 +556,16 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     manualByNode.set(mr.node_uuid, list);
   }
 
-  snapshot.servers.forEach((srv, idx) => {
+  let visibleSrvIdx = 0;
+  for (const srv of snapshot.servers) {
+    if (hiddenServerUuids?.has(srv.uuid)) continue;
     const id = `srv:${srv.uuid}`;
     const srvInbounds = inboundsByNode.get(srv.uuid) ?? [];
     const srvManual = manualByNode.get(srv.uuid) ?? [];
     nodes.push({
       id,
       type: 'server',
-      position: savedPositions[id] ?? { x: 380, y: 40 + idx * 280 },
+      position: savedPositions[id] ?? { x: 380, y: 40 + visibleSrvIdx * 280 },
       data: {
         server: srv,
         inbounds: srvInbounds,
@@ -559,9 +573,11 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
         dimmed: trace ? !trace.nodeIds.has(id) : false,
         traceHit: trace?.nodeIds.has(id) ?? false,
         traceSlots: trace ? Array.from(trace.slotKeys) : [],
+        onHideServer: callbacks.onHideServer,
       } satisfies ServerNodeData,
     });
-  });
+    visibleSrvIdx += 1;
+  }
 
   // 5. Virtual Route Group Nodes (excluding is_global_base which is shown as inherited badge, and pure direct-pass groups)
   const hasGlobalBase = snapshot.route_groups.some((g) => g.is_global_base && g.rules.length > 0);
@@ -629,8 +645,9 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
   });
 
   // =========================================================================
-  // Edges Construction
+  // Edges Construction (only connect nodes currently visible on canvas)
   // =========================================================================
+  const visibleNodeIds = new Set(nodes.map((n) => n.id));
   const pushEdge = (
     id: string,
     source: string,
@@ -639,6 +656,7 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     targetHandle: string,
     data: TopologyEdgeData,
   ) => {
+    if (!visibleNodeIds.has(source) || !visibleNodeIds.has(target)) return;
     const dimmedByView =
       (viewMode === 'firewall' && (data.category === 'routing' || data.category === 'chain' || data.category === 'failover')) ||
       (viewMode === 'routing' && data.category === 'firewall');
@@ -980,6 +998,8 @@ export function autoLayoutWithDagre(nodes: Node[], edges: Edge[]): Record<string
 
 /**
  * Translates backend multi-hop RouteTraceHops into canvas node/edge/slot/rule highlight sets.
+ * Matches edges strictly at handle level (specific inbound / virtual inbound slot) so sibling
+ * inbounds on the same server are never falsely highlighted.
  */
 export function buildTraceHighlight(
   summary: string,
@@ -990,35 +1010,72 @@ export function buildTraceHighlight(
   const edgeIds = new Set<string>();
   const slotKeys = new Set<string>();
   const ruleIds = new Set<string>();
+  const allowedSourceHandles = new Set<string>();
+  const allowedTargetHandles = new Set<string>();
+  const hitOutboundIds = new Set<string>();
 
   for (const h of hops) {
     if (h.node_uuid) nodeIds.add(`srv:${h.node_uuid}`);
     if (h.group_id) nodeIds.add(`rg:${h.group_id}`);
-    if (h.outbound_id && h.kind === 'external') nodeIds.add(`extob:${h.outbound_id}`);
+    if (h.outbound_id) {
+      hitOutboundIds.add(h.outbound_id);
+      if (h.kind === 'external') nodeIds.add(`extob:${h.outbound_id}`);
+    }
     if (h.inbound_id) {
-      slotKeys.add(h.inbound_id);
+      allowedTargetHandles.add(`in:${h.inbound_id}`);
       if (h.virtual_inbound_id != null) {
-        slotKeys.add(`${h.inbound_id}::${h.virtual_inbound_id}`);
+        const vKey = `${h.inbound_id}::${h.virtual_inbound_id}`;
+        slotKeys.add(vKey);
+        allowedSourceHandles.add(`out:${vKey}`);
+      } else {
+        slotKeys.add(h.inbound_id);
+        allowedSourceHandles.add(`out:${h.inbound_id}`);
       }
     }
     if (h.route_id) ruleIds.add(h.route_id);
   }
 
-  // Highlight matching firewall ingress edge on first hop + all connecting edges between hit nodes
+  // Pass 1: Highlight ONLY the exact firewall ingress edge(s) feeding the first traced inbound
+  const ingressNodesToAdd = new Set<string>();
   const firstInbound = hops.find((h) => h.kind === 'inbound')?.inbound_id;
   for (const e of edges) {
-    if (firstInbound && e.targetHandle === `in:${firstInbound}` && e.data?.category === 'firewall') {
+    if (e.data?.category !== 'firewall') continue;
+    if (firstInbound && e.targetHandle === `in:${firstInbound}`) {
       edgeIds.add(e.id);
-      nodeIds.add(e.source);
+      ingressNodesToAdd.add(e.source);
     }
-    if (nodeIds.has(e.source) && nodeIds.has(e.target)) {
-      const meta = (e.data?.meta ?? {}) as Record<string, unknown>;
+  }
+
+  // Pass 2: Highlight ONLY routing / linkage / chain edges matching exact traced handles & rules
+  for (const e of edges) {
+    if (e.data?.category === 'firewall' || e.data?.category === 'failover') continue;
+    if (!nodeIds.has(e.source) || !nodeIds.has(e.target)) continue;
+
+    const meta = (e.data?.meta ?? {}) as Record<string, unknown>;
+    if (e.source.startsWith('srv:') && e.sourceHandle && allowedSourceHandles.size > 0) {
+      if (!allowedSourceHandles.has(e.sourceHandle)) continue;
+    }
+    if (e.target.startsWith('srv:') && e.targetHandle && allowedTargetHandles.size > 0) {
+      if (!allowedTargetHandles.has(e.targetHandle)) continue;
+    }
+    if (e.source.startsWith('rg:')) {
       if (meta.ruleId && ruleIds.size > 0 && !ruleIds.has(String(meta.ruleId))) {
         continue;
       }
-      if (e.data?.category === 'failover') continue;
-      edgeIds.add(e.id);
+      if (meta.kind === 'group_final' && ruleIds.size > 0) {
+        continue;
+      }
     }
+    if (e.data?.category === 'chain' && meta.outboundId && hitOutboundIds.size > 0) {
+      if (!hitOutboundIds.has(String(meta.outboundId))) continue;
+    }
+
+    edgeIds.add(e.id);
+  }
+
+  // Merge matched firewall ingress nodes AFTER Pass 2 so sibling firewall edges never cross-match
+  for (const nid of ingressNodesToAdd) {
+    nodeIds.add(nid);
   }
 
   return { summary, hops, nodeIds, edgeIds, slotKeys, ruleIds };

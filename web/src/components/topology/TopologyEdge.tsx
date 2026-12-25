@@ -143,10 +143,14 @@ export function TopologyEdge({
           stroke,
           strokeWidth,
           opacity: d.dimmed ? 0.14 : 1,
-          strokeDasharray: d.dashed ? '4 5' : d.animated || d.traceHit ? '6 5' : undefined,
+          strokeDasharray: d.dashed ? '4 5' : '6 5',
           filter: d.traceHit || hovered ? `drop-shadow(0 0 6px ${stroke})` : undefined,
         }}
-        className={cn((d.animated || d.traceHit) && 'animate-[dashflow_0.9s_linear_infinite]')}
+        className={cn(
+          d.traceHit
+            ? 'animate-[dashflow_0.55s_linear_infinite]'
+            : 'animate-[dashflow_0.95s_linear_infinite]',
+        )}
       />
       {/* Wide transparent hover & drag hit area along the entire curve */}
       <path

@@ -28,6 +28,7 @@ import {
   Route,
   Search,
   Send,
+  Server,
   Shield,
   Sparkles,
   X,
@@ -121,13 +122,17 @@ function TopologyCanvasInner() {
   // Staged batch operations (applied safely via Dry-Run -> Commit)
   const [stagedOps, setStagedOps] = useState<TopologyOperation[]>([]);
 
-  // Positions & per-edge fine-tuning offsets persisted in layout API
+  // Positions, per-edge fine-tuning offsets & hidden servers persisted in layout API
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [edgeOffsets, setEdgeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [hiddenServerUuids, setHiddenServerUuids] = useState<string[]>([]);
+  const [selectedHiddenServer, setSelectedHiddenServer] = useState<string>('');
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
   const edgeOffsetsRef = useRef(edgeOffsets);
   edgeOffsetsRef.current = edgeOffsets;
+  const hiddenServersRef = useRef(hiddenServerUuids);
+  hiddenServersRef.current = hiddenServerUuids;
   const layoutHydratedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
@@ -156,6 +161,10 @@ function TopologyCanvasInner() {
     if (rawOffsets && typeof rawOffsets === 'object') {
       setEdgeOffsets(rawOffsets as Record<string, { dx: number; dy: number }>);
     }
+    const rawHidden = baseSnapshot.layout?.ui_prefs?.hidden_servers;
+    if (Array.isArray(rawHidden)) {
+      setHiddenServerUuids(rawHidden.filter((x): x is string => typeof x === 'string'));
+    }
     const firstGeo = baseSnapshot.geo_catalog?.geoips?.find((g) => g.code.toLowerCase() === 'cn')
       ?.code ?? baseSnapshot.geo_catalog?.geoips?.[0]?.code;
     if (firstGeo) setSelectedGeoCode(firstGeo.toLowerCase());
@@ -180,7 +189,9 @@ function TopologyCanvasInner() {
     (
       nextPos: Record<string, { x: number; y: number }>,
       nextEdgeOffsets: Record<string, { dx: number; dy: number }>,
+      nextHiddenServers?: string[],
     ) => {
+      const hidden = nextHiddenServers ?? hiddenServersRef.current;
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         const vp = getViewportRef.current();
@@ -188,12 +199,54 @@ function TopologyCanvasInner() {
           view_key: 'default',
           viewport: { x: vp.x, y: vp.y, zoom: vp.zoom },
           positions: nextPos,
-          ui_prefs: { edge_offsets: nextEdgeOffsets },
+          ui_prefs: {
+            edge_offsets: nextEdgeOffsets,
+            hidden_servers: hidden,
+          },
         });
       }, 650);
     },
     [],
   );
+
+  const handleHideServer = useCallback(
+    (serverUuid: string) => {
+      const srv = effectiveSnapshot?.servers.find((s) => s.uuid === serverUuid);
+      setHiddenServerUuids((prev) => {
+        if (prev.includes(serverUuid)) return prev;
+        const next = [...prev, serverUuid];
+        persistLayoutDebounced(positionsRef.current, edgeOffsetsRef.current, next);
+        return next;
+      });
+      if (selectedNodeId === `srv:${serverUuid}`) setSelectedNodeId(null);
+      toast.info(
+        `已从画布移除「${srv?.name ?? serverUuid}」展示（可在左侧组件库随时重新添加）`,
+      );
+    },
+    [effectiveSnapshot, persistLayoutDebounced, selectedNodeId],
+  );
+
+  const handleRestoreServer = useCallback(
+    (serverUuid: string) => {
+      if (!serverUuid) return;
+      const srv = effectiveSnapshot?.servers.find((s) => s.uuid === serverUuid);
+      setHiddenServerUuids((prev) => {
+        const next = prev.filter((id) => id !== serverUuid);
+        persistLayoutDebounced(positionsRef.current, edgeOffsetsRef.current, next);
+        return next;
+      });
+      setSelectedHiddenServer('');
+      toast.success(`已将「${srv?.name ?? serverUuid}」添加到画布`);
+    },
+    [effectiveSnapshot, persistLayoutDebounced],
+  );
+
+  const handleRestoreAllServers = useCallback(() => {
+    setHiddenServerUuids([]);
+    setSelectedHiddenServer('');
+    persistLayoutDebounced(positionsRef.current, edgeOffsetsRef.current, []);
+    toast.success('已恢复显示全部服务器节点');
+  }, [persistLayoutDebounced]);
 
   const handleChangeEdgeBend = useCallback(
     (edgeId: string, next: { dx: number; dy: number } | null) => {
@@ -444,6 +497,7 @@ function TopologyCanvasInner() {
     onDeleteEdge: handleDeleteEdgeById,
     onChangeEdgeBend: handleChangeEdgeBend,
     onRemoveGeoIngress: handleRemoveGeoIngress,
+    onHideServer: handleHideServer,
     onMoveRule: handleMoveRule,
     onDeleteRule: handleDeleteRule,
     onDeleteGroup: handleDeleteGroup,
@@ -453,6 +507,7 @@ function TopologyCanvasInner() {
     onDeleteEdge: handleDeleteEdgeById,
     onChangeEdgeBend: handleChangeEdgeBend,
     onRemoveGeoIngress: handleRemoveGeoIngress,
+    onHideServer: handleHideServer,
     onMoveRule: handleMoveRule,
     onDeleteRule: handleDeleteRule,
     onDeleteGroup: handleDeleteGroup,
@@ -465,6 +520,7 @@ function TopologyCanvasInner() {
       onChangeEdgeBend: (edgeId: string, next: { dx: number; dy: number } | null) =>
         graphCallbacksRef.current.onChangeEdgeBend(edgeId, next),
       onRemoveGeoIngress: (id: string) => graphCallbacksRef.current.onRemoveGeoIngress(id),
+      onHideServer: (uuid: string) => graphCallbacksRef.current.onHideServer(uuid),
       onMoveRule: (groupId: string, idx: number, dir: -1 | 1) =>
         graphCallbacksRef.current.onMoveRule(groupId, idx, dir),
       onDeleteRule: (groupId: string, ruleId: string) =>
@@ -475,6 +531,8 @@ function TopologyCanvasInner() {
     [],
   );
 
+  const hiddenServerSet = useMemo(() => new Set(hiddenServerUuids), [hiddenServerUuids]);
+
   const computedGraph = useMemo(() => {
     if (!effectiveSnapshot) return { nodes: [] as Node[], edges: [] as Edge[] };
     return buildTopologyFlowGraph({
@@ -484,6 +542,7 @@ function TopologyCanvasInner() {
       trace,
       savedPositions: positions,
       edgeOffsets,
+      hiddenServerUuids: hiddenServerSet,
       callbacks: stableGraphCallbacks,
     });
   }, [
@@ -493,6 +552,7 @@ function TopologyCanvasInner() {
     trace,
     positions,
     edgeOffsets,
+    hiddenServerSet,
     stableGraphCallbacks,
   ]);
 
@@ -930,6 +990,19 @@ function TopologyCanvasInner() {
     return '#64748b';
   }, []);
 
+  const hiddenServerOptions = useMemo<ComboboxOption[]>(() => {
+    const servers = effectiveSnapshot?.servers ?? [];
+    return servers
+      .filter((s) => hiddenServerSet.has(s.uuid))
+      .map((s) => ({
+        value: s.uuid,
+        label: s.region ? `[${s.region}] ${s.name}` : s.name,
+        description: s.ipv4 || s.ipv6 || '待上报 IP',
+        badge: s.online ? '在线' : '离线',
+        keywords: `${s.name} ${s.region ?? ''} ${s.ipv4 ?? ''}`,
+      }));
+  }, [effectiveSnapshot?.servers, hiddenServerSet]);
+
   const outboundTags = useMemo(
     () => (effectiveSnapshot?.outbounds ?? []).filter((o) => o.protocol !== 'freedom').map((o) => o.tag),
     [effectiveSnapshot?.outbounds],
@@ -1141,6 +1214,58 @@ function TopologyCanvasInner() {
                   <Plus className="h-3 w-3 text-cyan-500" /> 添加此 IP 规则入口到画布
                 </Button>
               </div>
+            </section>
+
+            {/* Canvas Server Nodes Visibility Manager (Hide Unused / Re-Add to Canvas) */}
+            <section className="space-y-2 border-t border-[var(--topo-border)] pt-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold flex items-center gap-1.5">
+                  <Server className="h-3.5 w-3.5 text-blue-500" />
+                  画布服务器节点
+                </span>
+                <Link
+                  to="/servers"
+                  className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  管理 <ExternalLink className="h-2.5 w-2.5" />
+                </Link>
+              </div>
+              {hiddenServerOptions.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[var(--topo-border)] bg-[var(--topo-surface)]/50 p-2 text-[10px] text-[var(--topo-fg-muted)] leading-relaxed">
+                  全部 {effectiveSnapshot.servers.length} 台服务器均在画布显示。悬浮卡片右上角点击「×」可隐藏暂未使用的机器。
+                </div>
+              ) : (
+                <div className="rounded-lg border border-[var(--topo-border)] bg-[var(--topo-surface)] p-2 space-y-2">
+                  <div className="flex items-center justify-between text-[10.5px] text-[var(--topo-fg-muted)]">
+                    <span>已隐藏 {hiddenServerOptions.length} 台机器</span>
+                    <button
+                      type="button"
+                      onClick={handleRestoreAllServers}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                    >
+                      全部显示
+                    </button>
+                  </div>
+                  <SearchableSelect
+                    value={selectedHiddenServer}
+                    onChange={setSelectedHiddenServer}
+                    options={hiddenServerOptions}
+                    placeholder="选择要添加到画布的机器..."
+                    searchPlaceholder="搜索机器名、地区或 IP..."
+                    className="h-7.5 text-[11px]"
+                    ariaLabel="选择要添加到画布的服务器"
+                  />
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    className="w-full"
+                    disabled={!selectedHiddenServer}
+                    onClick={() => handleRestoreServer(selectedHiddenServer)}
+                  >
+                    <Plus className="h-3 w-3 text-blue-500" /> 添加此服务器到画布
+                  </Button>
+                </div>
+              )}
             </section>
 
             {/* External Inbounds */}

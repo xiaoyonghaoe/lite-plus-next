@@ -26,6 +26,7 @@ import {
   RefreshCw,
   RotateCcw,
   Route,
+  Save,
   Search,
   Send,
   Server,
@@ -122,17 +123,18 @@ function TopologyCanvasInner() {
   // Staged batch operations (applied safely via Dry-Run -> Commit)
   const [stagedOps, setStagedOps] = useState<TopologyOperation[]>([]);
 
-  // Positions, per-edge fine-tuning offsets & hidden servers persisted in layout API
+  // Positions, per-edge fine-tuning offsets & hidden servers (saved vs local draft)
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [edgeOffsets, setEdgeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [savedHiddenServers, setSavedHiddenServers] = useState<string[]>([]);
   const [hiddenServerUuids, setHiddenServerUuids] = useState<string[]>([]);
   const [selectedHiddenServer, setSelectedHiddenServer] = useState<string>('');
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
   const edgeOffsetsRef = useRef(edgeOffsets);
   edgeOffsetsRef.current = edgeOffsets;
-  const hiddenServersRef = useRef(hiddenServerUuids);
-  hiddenServersRef.current = hiddenServerUuids;
+  const savedHiddenServersRef = useRef(savedHiddenServers);
+  savedHiddenServersRef.current = savedHiddenServers;
   const layoutHydratedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
@@ -163,7 +165,9 @@ function TopologyCanvasInner() {
     }
     const rawHidden = baseSnapshot.layout?.ui_prefs?.hidden_servers;
     if (Array.isArray(rawHidden)) {
-      setHiddenServerUuids(rawHidden.filter((x): x is string => typeof x === 'string'));
+      const cleaned = rawHidden.filter((x): x is string => typeof x === 'string');
+      setSavedHiddenServers(cleaned);
+      setHiddenServerUuids(cleaned);
     }
     const firstGeo = baseSnapshot.geo_catalog?.geoips?.find((g) => g.code.toLowerCase() === 'cn')
       ?.code ?? baseSnapshot.geo_catalog?.geoips?.[0]?.code;
@@ -191,7 +195,8 @@ function TopologyCanvasInner() {
       nextEdgeOffsets: Record<string, { dx: number; dy: number }>,
       nextHiddenServers?: string[],
     ) => {
-      const hidden = nextHiddenServers ?? hiddenServersRef.current;
+      // Only persist savedHiddenServers unless explicitly committing hidden servers
+      const hidden = nextHiddenServers ?? savedHiddenServersRef.current;
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         const vp = getViewportRef.current();
@@ -209,44 +214,70 @@ function TopologyCanvasInner() {
     [],
   );
 
+  const commitHiddenServersNow = useCallback((nextHidden: string[], showToast = true) => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    const vp = getViewportRef.current();
+    setSavedHiddenServers(nextHidden);
+    savedHiddenServersRef.current = nextHidden;
+    saveLayoutMutateRef.current(
+      {
+        view_key: 'default',
+        viewport: { x: vp.x, y: vp.y, zoom: vp.zoom },
+        positions: positionsRef.current,
+        ui_prefs: {
+          edge_offsets: edgeOffsetsRef.current,
+          hidden_servers: nextHidden,
+        },
+      },
+      {
+        onSuccess: () => {
+          if (showToast) toast.success('已保存画布节点展示变更');
+        },
+        onError: (err) => {
+          toast.error(`保存画布失败：${formatApiError(err)}`);
+        },
+      },
+    );
+  }, []);
+
   const handleHideServer = useCallback(
     (serverUuid: string) => {
       const srv = effectiveSnapshot?.servers.find((s) => s.uuid === serverUuid);
-      setHiddenServerUuids((prev) => {
-        if (prev.includes(serverUuid)) return prev;
-        const next = [...prev, serverUuid];
-        persistLayoutDebounced(positionsRef.current, edgeOffsetsRef.current, next);
-        return next;
-      });
-      if (selectedNodeId === `srv:${serverUuid}`) setSelectedNodeId(null);
+      const nodeId = `srv:${serverUuid}`;
+      const connectedEdges = edgesRef.current.filter(
+        (e) => e.source === nodeId || e.target === nodeId,
+      );
+      if (connectedEdges.length > 0) {
+        toast.error(
+          `无法移除「${srv?.name ?? serverUuid}」：该机器仍有 ${connectedEdges.length} 条连线引用，请先删除所有相关连线后再移除`,
+        );
+        return;
+      }
+      setHiddenServerUuids((prev) => (prev.includes(serverUuid) ? prev : [...prev, serverUuid]));
+      if (selectedNodeId === nodeId) setSelectedNodeId(null);
       toast.info(
-        `已从画布移除「${srv?.name ?? serverUuid}」展示（可在左侧组件库随时重新添加）`,
+        `已暂存隐藏「${srv?.name ?? serverUuid}」（点击顶部「保存画布变更」生效，刷新或撤销草稿可还原）`,
       );
     },
-    [effectiveSnapshot, persistLayoutDebounced, selectedNodeId],
+    [effectiveSnapshot, selectedNodeId],
   );
 
   const handleRestoreServer = useCallback(
     (serverUuid: string) => {
       if (!serverUuid) return;
       const srv = effectiveSnapshot?.servers.find((s) => s.uuid === serverUuid);
-      setHiddenServerUuids((prev) => {
-        const next = prev.filter((id) => id !== serverUuid);
-        persistLayoutDebounced(positionsRef.current, edgeOffsetsRef.current, next);
-        return next;
-      });
+      setHiddenServerUuids((prev) => prev.filter((id) => id !== serverUuid));
       setSelectedHiddenServer('');
-      toast.success(`已将「${srv?.name ?? serverUuid}」添加到画布`);
+      toast.info(`已暂存将「${srv?.name ?? serverUuid}」添加到画布（点击顶部保存生效）`);
     },
-    [effectiveSnapshot, persistLayoutDebounced],
+    [effectiveSnapshot],
   );
 
   const handleRestoreAllServers = useCallback(() => {
     setHiddenServerUuids([]);
     setSelectedHiddenServer('');
-    persistLayoutDebounced(positionsRef.current, edgeOffsetsRef.current, []);
-    toast.success('已恢复显示全部服务器节点');
-  }, [persistLayoutDebounced]);
+    toast.info('已暂存恢复显示全部服务器节点（点击顶部保存生效）');
+  }, []);
 
   const handleChangeEdgeBend = useCallback(
     (edgeId: string, next: { dx: number; dy: number } | null) => {
@@ -990,6 +1021,12 @@ function TopologyCanvasInner() {
     return '#64748b';
   }, []);
 
+  const hasHiddenDraft = useMemo(() => {
+    if (hiddenServerUuids.length !== savedHiddenServers.length) return true;
+    const savedSet = new Set(savedHiddenServers);
+    return hiddenServerUuids.some((id) => !savedSet.has(id));
+  }, [hiddenServerUuids, savedHiddenServers]);
+
   const hiddenServerOptions = useMemo<ComboboxOption[]>(() => {
     const servers = effectiveSnapshot?.servers ?? [];
     return servers
@@ -1112,30 +1149,43 @@ function TopologyCanvasInner() {
             <RefreshCw className={cn('h-3.5 w-3.5 text-[var(--topo-fg-muted)]', isFetching && 'animate-spin')} /> 刷新
           </button>
 
-          {stagedOps.length > 0 && (
+          {(stagedOps.length > 0 || hasHiddenDraft) && (
             <>
               <div className="h-4 w-px bg-[var(--topo-border)] mx-0.5" />
               <button
                 type="button"
                 onClick={() => {
                   setStagedOps([]);
-                  toast.info('已清空全部未下发草稿');
+                  setHiddenServerUuids(savedHiddenServers);
+                  toast.info('已撤销全部未保存草稿');
                 }}
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition"
               >
                 <RotateCcw className="h-3 w-3" /> 撤销草稿
               </button>
-              <button
-                type="button"
-                onClick={() => setApplyOpen(true)}
-                className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11px] font-semibold text-white shadow-sm hover:bg-blue-500 transition"
-              >
-                <Send className="h-3 w-3" />
-                变更预览与下发
-                <span className="rounded-full bg-amber-400 px-1.5 py-0 font-mono text-[10px] font-bold text-slate-950">
-                  {stagedOps.length}
-                </span>
-              </button>
+              {stagedOps.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setApplyOpen(true)}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11px] font-semibold text-white shadow-sm hover:bg-blue-500 transition"
+                >
+                  <Send className="h-3 w-3" />
+                  变更预览与下发
+                  <span className="rounded-full bg-amber-400 px-1.5 py-0 font-mono text-[10px] font-bold text-slate-950">
+                    {stagedOps.length + (hasHiddenDraft ? 1 : 0)}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => commitHiddenServersNow(hiddenServerUuids, true)}
+                  disabled={saveLayoutMut.isPending}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11px] font-semibold text-white shadow-sm hover:bg-blue-500 transition disabled:opacity-60"
+                >
+                  <Save className="h-3 w-3" />
+                  保存画布变更
+                </button>
+              )}
             </>
           )}
         </div>
@@ -1490,6 +1540,9 @@ function TopologyCanvasInner() {
         onApplied={() => {
           setStagedOps([]);
           setTrace(null);
+          if (hasHiddenDraft) {
+            commitHiddenServersNow(hiddenServerUuids, false);
+          }
         }}
       />
 

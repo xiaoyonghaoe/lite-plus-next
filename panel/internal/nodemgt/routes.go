@@ -1179,18 +1179,19 @@ func (s *Service) buildMultiHopTrace(
 		if ob.SourceInboundID != "" {
 			if nextInb, ierr := s.GetInbound(ctx, ob.SourceInboundID); ierr == nil && nextInb.SourceType == InboundSourceManaged && nextInb.NodeUUID != "" {
 				addHop(RouteTraceHop{
-					Kind:        "outbound",
-					NodeUUID:    curNode,
-					NodeName:    srvName,
-					OutboundID:  ob.ID,
-					OutboundTag: ob.Tag,
-					InboundID:   nextInb.ID,
-					Label:       fmt.Sprintf("出站 %s (%s)", ob.Tag, strings.ToUpper(ob.Protocol)),
-					Status:      "hit",
+					Kind:             "outbound",
+					NodeUUID:         curNode,
+					NodeName:         srvName,
+					OutboundID:       ob.ID,
+					OutboundTag:      ob.Tag,
+					InboundID:        nextInb.ID,
+					VirtualInboundID: ob.SourceVirtualInboundID,
+					Label:            fmt.Sprintf("出站 %s (%s)", ob.Tag, strings.ToUpper(ob.Protocol)),
+					Status:           "hit",
 				})
 				curNode = nextInb.NodeUUID
 				curInbID = nextInb.ID
-				curVID = nil
+				curVID = ob.SourceVirtualInboundID
 				continue
 			}
 		}

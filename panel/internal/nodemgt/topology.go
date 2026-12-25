@@ -108,12 +108,13 @@ type TopologyOperation struct {
 	BlockPing   *bool  `json:"block_ping,omitempty"`
 
 	// link_relay_to_landing / unlink_outbound_firewall / set_outbound_chain
-	RelayNodeUUID    string  `json:"relay_node_uuid,omitempty"`
-	LandingInboundID string  `json:"landing_inbound_id,omitempty"`
-	OutboundID       string  `json:"outbound_id,omitempty"`
-	OutboundTag      string  `json:"outbound_tag,omitempty"`
-	ViaOutboundID    *string `json:"via_outbound_id,omitempty"`
-	FirewallAuto     *bool   `json:"firewall_auto_allow,omitempty"`
+	RelayNodeUUID           string  `json:"relay_node_uuid,omitempty"`
+	LandingInboundID        string  `json:"landing_inbound_id,omitempty"`
+	LandingVirtualInboundID *int64  `json:"landing_virtual_inbound_id,omitempty"`
+	OutboundID              string  `json:"outbound_id,omitempty"`
+	OutboundTag             string  `json:"outbound_tag,omitempty"`
+	ViaOutboundID           *string `json:"via_outbound_id,omitempty"`
+	FirewallAuto            *bool   `json:"firewall_auto_allow,omitempty"`
 
 	// bind_route_group / set_direct_outbound
 	Source           *RouteSourceRef `json:"source,omitempty"`
@@ -612,14 +613,33 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			if landingSrv != nil {
 				landingSrvName = landingSrv.Name
 			}
+			var landingVirtName string
+			if op.LandingVirtualInboundID != nil {
+				if err := s.db.QueryRowContext(ctx, `SELECT name FROM virtual_inbounds WHERE id = ? AND inbound_id = ?`,
+					*op.LandingVirtualInboundID, landingInb.ID).Scan(&landingVirtName); err != nil {
+					return nil, apierr.BadRequest(apierr.CodeValidationFailed, "landing_virtual_inbound_id does not belong to landing_inbound_id")
+				}
+			}
 			autoAllow := true
 			if op.FirewallAuto != nil {
 				autoAllow = *op.FirewallAuto
 			}
 
-			// Reuse an existing outbound referencing landingInb if present, otherwise create one from inbound.
+			// Reuse an existing outbound referencing (landingInb, landingVirtualInboundID) if present, otherwise create one.
 			var existingObID string
-			_ = s.db.QueryRowContext(ctx, `SELECT id FROM outbounds WHERE source_inbound_id = ? ORDER BY created_at ASC LIMIT 1`, landingInb.ID).Scan(&existingObID)
+			if op.LandingVirtualInboundID != nil {
+				_ = s.db.QueryRowContext(ctx, `
+					SELECT id FROM outbounds
+					WHERE source_inbound_id = ? AND source_virtual_inbound_id = ?
+					ORDER BY created_at ASC LIMIT 1
+				`, landingInb.ID, *op.LandingVirtualInboundID).Scan(&existingObID)
+			} else {
+				_ = s.db.QueryRowContext(ctx, `
+					SELECT id FROM outbounds
+					WHERE source_inbound_id = ? AND source_virtual_inbound_id IS NULL
+					ORDER BY created_at ASC LIMIT 1
+				`, landingInb.ID).Scan(&existingObID)
+			}
 			var targetTag string
 			if existingObID != "" {
 				ob, gerr := s.GetOutbound(ctx, existingObID)
@@ -645,7 +665,10 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 				}
 				if strings.TrimSpace(op.OutboundTag) != "" {
 					draft.Tag = strings.TrimSpace(op.OutboundTag)
+				} else if landingVirtName != "" {
+					draft.Tag = fmt.Sprintf("%s-%s-out", landingInb.Name, landingVirtName)
 				}
+				draft.SourceVirtualInboundID = op.LandingVirtualInboundID
 				draft.NodeUUIDs = []string{relaySrv.UUID}
 				draft.FirewallAutoAllow = &autoAllow
 				draft.DryRun = req.DryRun
@@ -655,6 +678,9 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 					return nil, err
 				}
 				draftObKey := "draft-ob-" + landingInb.ID
+				if op.LandingVirtualInboundID != nil {
+					draftObKey += "::" + strconv.FormatInt(*op.LandingVirtualInboundID, 10)
+				}
 				draftOutboundTags[draftObKey] = targetTag
 				if !req.DryRun && createdOb != nil {
 					draftOutboundIDMap[draftObKey] = createdOb.ID
@@ -668,10 +694,14 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 				}
 			}
 			addAffected(relaySrv.UUID, landingInb.NodeUUID)
+			landingDisplay := fmt.Sprintf("落地「%s:%d」", landingSrvName, landingInb.Port)
+			if landingVirtName != "" {
+				landingDisplay = fmt.Sprintf("落地「%s:%d / [%s]」", landingSrvName, landingInb.Port, landingVirtName)
+			}
 			res.Changes = append(res.Changes, TopologyDiffItem{
 				Index:         idx + 1,
 				Kind:          kind,
-				Summary:       fmt.Sprintf("中转「%s」→ 落地「%s:%d」一体化联动", relaySrv.Name, landingSrvName, landingInb.Port),
+				Summary:       fmt.Sprintf("中转「%s」→ %s一体化联动", relaySrv.Name, landingDisplay),
 				Detail:        fmt.Sprintf("出站 %s · firewall_auto_allow=%v（自动放行中转 IP 并豁免限流）", targetTag, autoAllow),
 				AffectedNodes: []string{relaySrv.UUID, landingInb.NodeUUID},
 			})

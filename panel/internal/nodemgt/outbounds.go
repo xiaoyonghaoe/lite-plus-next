@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,36 +37,38 @@ var allowedOutboundProtocolSet = map[string]struct{}{
 
 // Outbound represents a proxy outbound supporting optional multi-hop chained dialing via via_outbound_id.
 type Outbound struct {
-	ID                string         `json:"id"`
-	Tag               string         `json:"tag"`
-	Protocol          string         `json:"protocol"`
-	Address           string         `json:"address"`
-	Port              int            `json:"port"`
-	SourceInboundID   string         `json:"source_inbound_id,omitempty"`
-	ViaOutboundID     string         `json:"via_outbound_id,omitempty"`
-	ViaOutboundTag    string         `json:"via_outbound_tag,omitempty"`
-	FirewallAutoAllow bool           `json:"firewall_auto_allow"`
-	NodeUUIDs         []string       `json:"node_uuids"`
-	Settings          map[string]any `json:"settings"`
-	Enabled           bool           `json:"enabled"`
-	CreatedAt         string         `json:"created_at"`
-	UpdatedAt         string         `json:"updated_at"`
+	ID                     string         `json:"id"`
+	Tag                    string         `json:"tag"`
+	Protocol               string         `json:"protocol"`
+	Address                string         `json:"address"`
+	Port                   int            `json:"port"`
+	SourceInboundID        string         `json:"source_inbound_id,omitempty"`
+	SourceVirtualInboundID *int64         `json:"source_virtual_inbound_id,omitempty"`
+	ViaOutboundID          string         `json:"via_outbound_id,omitempty"`
+	ViaOutboundTag         string         `json:"via_outbound_tag,omitempty"`
+	FirewallAutoAllow      bool           `json:"firewall_auto_allow"`
+	NodeUUIDs              []string       `json:"node_uuids"`
+	Settings               map[string]any `json:"settings"`
+	Enabled                bool           `json:"enabled"`
+	CreatedAt              string         `json:"created_at"`
+	UpdatedAt              string         `json:"updated_at"`
 }
 
 // OutboundInput creates or updates an outbound (single-hop or chained via via_outbound_id).
 type OutboundInput struct {
-	Tag               string         `json:"tag"`
-	Protocol          string         `json:"protocol"`
-	Address           string         `json:"address"`
-	Port              int            `json:"port"`
-	SourceInboundID   string         `json:"source_inbound_id,omitempty"`
-	ViaOutboundID     *string        `json:"via_outbound_id,omitempty"`
-	FirewallAutoAllow *bool          `json:"firewall_auto_allow,omitempty"`
-	NodeUUIDs         []string       `json:"node_uuids"`
-	Settings          map[string]any `json:"settings,omitempty"`
-	Secrets           map[string]any `json:"secrets,omitempty"` // password, uuid, ss_password, etc.
-	Enabled           *bool          `json:"enabled,omitempty"`
-	DryRun            bool           `json:"dry_run,omitempty"`
+	Tag                    string         `json:"tag"`
+	Protocol               string         `json:"protocol"`
+	Address                string         `json:"address"`
+	Port                   int            `json:"port"`
+	SourceInboundID        string         `json:"source_inbound_id,omitempty"`
+	SourceVirtualInboundID *int64         `json:"source_virtual_inbound_id,omitempty"`
+	ViaOutboundID          *string        `json:"via_outbound_id,omitempty"`
+	FirewallAutoAllow      *bool          `json:"firewall_auto_allow,omitempty"`
+	NodeUUIDs              []string       `json:"node_uuids"`
+	Settings               map[string]any `json:"settings,omitempty"`
+	Secrets                map[string]any `json:"secrets,omitempty"` // password, uuid, ss_password, etc.
+	Enabled                *bool          `json:"enabled,omitempty"`
+	DryRun                 bool           `json:"dry_run,omitempty"`
 }
 
 const maxOutboundChainDepth = 5
@@ -180,7 +183,7 @@ func (s *Service) ListOutbounds(ctx context.Context, nodeUUID string) ([]Outboun
 	var err error
 	if strings.TrimSpace(nodeUUID) != "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id,
+			SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id, o.source_virtual_inbound_id,
 			       o.via_outbound_id, COALESCE(v.tag, ''), o.firewall_auto_allow,
 			       o.settings_json, o.enabled, o.created_at, o.updated_at
 			FROM outbounds o
@@ -191,7 +194,7 @@ func (s *Service) ListOutbounds(ctx context.Context, nodeUUID string) ([]Outboun
 		`, strings.TrimSpace(nodeUUID))
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id,
+			SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id, o.source_virtual_inbound_id,
 			       o.via_outbound_id, COALESCE(v.tag, ''), o.firewall_auto_allow,
 			       o.settings_json, o.enabled, o.created_at, o.updated_at
 			FROM outbounds o
@@ -223,7 +226,7 @@ func (s *Service) ListOutbounds(ctx context.Context, nodeUUID string) ([]Outboun
 
 func (s *Service) GetOutbound(ctx context.Context, id string) (*Outbound, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id,
+		SELECT o.id, o.tag, o.protocol, o.address, o.port, o.source_inbound_id, o.source_virtual_inbound_id,
 		       o.via_outbound_id, COALESCE(v.tag, ''), o.firewall_auto_allow,
 		       o.settings_json, o.enabled, o.created_at, o.updated_at
 		FROM outbounds o
@@ -244,9 +247,10 @@ func (s *Service) GetOutbound(ctx context.Context, id string) (*Outbound, error)
 func scanOutboundRow(sc rowScanner) (Outbound, error) {
 	var ob Outbound
 	var srcInb, viaID sql.NullString
+	var srcVID sql.NullInt64
 	var settingsJSON string
 	var fwAuto, enabled int
-	err := sc.Scan(&ob.ID, &ob.Tag, &ob.Protocol, &ob.Address, &ob.Port, &srcInb,
+	err := sc.Scan(&ob.ID, &ob.Tag, &ob.Protocol, &ob.Address, &ob.Port, &srcInb, &srcVID,
 		&viaID, &ob.ViaOutboundTag, &fwAuto,
 		&settingsJSON, &enabled, &ob.CreatedAt, &ob.UpdatedAt)
 	if err != nil {
@@ -254,6 +258,10 @@ func scanOutboundRow(sc rowScanner) (Outbound, error) {
 	}
 	if srcInb.Valid {
 		ob.SourceInboundID = srcInb.String
+	}
+	if srcVID.Valid {
+		v := srcVID.Int64
+		ob.SourceVirtualInboundID = &v
 	}
 	if viaID.Valid {
 		ob.ViaOutboundID = viaID.String
@@ -350,8 +358,18 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 	}
 
 	var srcSQL sql.NullString
+	var srcVIDSQL sql.NullInt64
 	if srcInboundID != "" {
 		srcSQL = sql.NullString{String: srcInboundID, Valid: true}
+		if in.SourceVirtualInboundID != nil {
+			var cnt int
+			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM virtual_inbounds WHERE id = ? AND inbound_id = ?`,
+				*in.SourceVirtualInboundID, srcInboundID).Scan(&cnt)
+			if cnt == 0 {
+				return nil, nil, apierr.BadRequest(apierr.CodeValidationFailed, "source_virtual_inbound_id does not belong to source_inbound_id")
+			}
+			srcVIDSQL = sql.NullInt64{Int64: *in.SourceVirtualInboundID, Valid: true}
+		}
 	}
 	var viaSQL sql.NullString
 	if in.ViaOutboundID != nil && strings.TrimSpace(*in.ViaOutboundID) != "" {
@@ -366,9 +384,9 @@ func (s *Service) CreateOutbound(ctx context.Context, in OutboundInput) (*Outbou
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO outbounds(id, tag, protocol, address, port, source_inbound_id, via_outbound_id, firewall_auto_allow, settings_json, secrets_enc, enabled, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, viaSQL, boolToInt(fwAutoAllow), string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, nowStr); err != nil {
+		INSERT INTO outbounds(id, tag, protocol, address, port, source_inbound_id, source_virtual_inbound_id, via_outbound_id, firewall_auto_allow, settings_json, secrets_enc, enabled, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, srcVIDSQL, viaSQL, boolToInt(fwAutoAllow), string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, nowStr); err != nil {
 		return nil, nil, fmt.Errorf("insert outbound: %w", err)
 	}
 	for _, nid := range in.NodeUUIDs {
@@ -437,6 +455,7 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 	}
 
 	var srcSQL sql.NullString
+	var srcVIDSQL sql.NullInt64
 	src := strings.TrimSpace(in.SourceInboundID)
 	if src == "" {
 		src = existing.SourceInboundID
@@ -446,6 +465,15 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 	}
 	if src != "" {
 		srcSQL = sql.NullString{String: src, Valid: true}
+		effVID := existing.SourceVirtualInboundID
+		if in.SourceVirtualInboundID != nil {
+			effVID = in.SourceVirtualInboundID
+		} else if src != existing.SourceInboundID {
+			effVID = nil
+		}
+		if effVID != nil {
+			srcVIDSQL = sql.NullInt64{Int64: *effVID, Valid: true}
+		}
 	}
 
 	fwAutoAllow := existing.FirewallAutoAllow
@@ -538,10 +566,10 @@ func (s *Service) UpdateOutbound(ctx context.Context, id string, in OutboundInpu
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE outbounds
-		SET tag = ?, protocol = ?, address = ?, port = ?, source_inbound_id = ?, via_outbound_id = ?,
+		SET tag = ?, protocol = ?, address = ?, port = ?, source_inbound_id = ?, source_virtual_inbound_id = ?, via_outbound_id = ?,
 		    firewall_auto_allow = ?, settings_json = ?, secrets_enc = ?, enabled = ?, updated_at = ?
 		WHERE id = ?
-	`, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, viaSQL, boolToInt(fwAutoAllow), string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, id); err != nil {
+	`, in.Tag, in.Protocol, in.Address, in.Port, srcSQL, srcVIDSQL, viaSQL, boolToInt(fwAutoAllow), string(settingsJSON), secretsEnc, boolToInt(enabled), nowStr, id); err != nil {
 		return nil, nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM outbound_nodes WHERE outbound_id = ?`, id); err != nil {
@@ -1499,27 +1527,34 @@ func (s *Service) ensureLinkedOutboundRelaySecretsInDB(ctx context.Context, outb
 // for all enabled outbounds referencing inboundID via source_inbound_id.
 func (s *Service) compileLinkedRelayCredentialsForInbound(ctx context.Context, inboundID string) []wsproto.ExplicitCredential {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id FROM outbounds
+		SELECT id, source_virtual_inbound_id FROM outbounds
 		WHERE source_inbound_id = ? AND enabled = 1
 		ORDER BY created_at ASC, id ASC
 	`, inboundID)
 	if err != nil {
 		return nil
 	}
-	var obIDs []string
+	type linkedObRow struct {
+		id  string
+		vid sql.NullInt64
+	}
+	var obRows []linkedObRow
 	for rows.Next() {
-		var oid string
-		if rows.Scan(&oid) == nil && oid != "" {
-			obIDs = append(obIDs, oid)
+		var r linkedObRow
+		if rows.Scan(&r.id, &r.vid) == nil && r.id != "" {
+			obRows = append(obRows, r)
 		}
 	}
 	_ = rows.Close()
-	if len(obIDs) == 0 {
+	if len(obRows) == 0 {
 		return nil
 	}
-	creds := make([]wsproto.ExplicitCredential, 0, len(obIDs))
-	for _, oid := range obIDs {
-		if _, cred, ok := s.ensureLinkedOutboundRelaySecretsInDB(ctx, oid, inboundID); ok {
+	creds := make([]wsproto.ExplicitCredential, 0, len(obRows))
+	for _, r := range obRows {
+		if _, cred, ok := s.ensureLinkedOutboundRelaySecretsInDB(ctx, r.id, inboundID); ok {
+			if r.vid.Valid {
+				cred.VirtualInboundID = strconv.FormatInt(r.vid.Int64, 10)
+			}
 			creds = append(creds, cred)
 		}
 	}

@@ -160,17 +160,30 @@ export function applyDraftOverlay(
         const landing = inbounds.find((x) => x.id === op.landing_inbound_id);
         const relay = servers.find((s) => s.uuid === op.relay_node_uuid);
         if (!landing || !relay) break;
+        const landingVid = op.landing_virtual_inbound_id ?? null;
         const autoAllow = op.firewall_auto_allow !== false;
-        let ob = outbounds.find((o) => o.source_inbound_id === landing.id);
-        const tag = ob?.tag || op.outbound_tag || `${landing.name}-out`;
+        let ob = outbounds.find(
+          (o) =>
+            o.source_inbound_id === landing.id &&
+            (o.source_virtual_inbound_id ?? null) === landingVid,
+        );
+        const landingVName =
+          landingVid != null
+            ? landing.virtual_inbounds?.find((v) => v.id === landingVid)?.name
+            : undefined;
+        const tag =
+          ob?.tag ||
+          op.outbound_tag ||
+          (landingVName ? `${landing.name}-${landingVName}-out` : `${landing.name}-out`);
         if (!ob) {
           ob = {
-            id: `draft-ob-${landing.id}`,
+            id: `draft-ob-${landing.id}${landingVid != null ? `::${landingVid}` : ''}`,
             tag,
             protocol: landing.protocol,
             address: servers.find((s) => s.uuid === landing.node_uuid)?.ipv4 || '',
             port: landing.port,
             source_inbound_id: landing.id,
+            source_virtual_inbound_id: landingVid,
             node_uuids: [relay.uuid],
             settings: {},
             enabled: true,
@@ -837,9 +850,14 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     if (ob.source_inbound_id) {
       const landing = inboundById.get(ob.source_inbound_id);
       if (landing) {
+        const hasMatchingVirt =
+          ob.source_virtual_inbound_id != null &&
+          (landing.virtual_inbounds ?? []).some((v) => v.id === ob.source_virtual_inbound_id);
         return {
           targetNode: `srv:${landing.node_uuid}`,
-          targetHandle: `in:${landing.id}`,
+          targetHandle: hasMatchingVirt
+            ? `in:${landing.id}::${ob.source_virtual_inbound_id}`
+            : `in:${landing.id}`,
           ob,
           isManagedLanding: true,
         };
@@ -977,12 +995,15 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
       const relayInbs = inboundsByNode.get(relayUuid) ?? [];
       const srcHandle = relayInbs[0] ? `out:${relayInbs[0].id}` : 'out:server';
       if (!relayInbs[0]) continue;
+      const hasMatchingVirt =
+        ob.source_virtual_inbound_id != null &&
+        (landing.virtual_inbounds ?? []).some((v) => v.id === ob.source_virtual_inbound_id);
       pushEdge(
         `ob:link:${ob.id}:${relayUuid}`,
         `srv:${relayUuid}`,
         srcHandle,
         `srv:${landing.node_uuid}`,
-        `in:${landing.id}`,
+        hasMatchingVirt ? `in:${landing.id}::${ob.source_virtual_inbound_id}` : `in:${landing.id}`,
         {
           category: ob.firewall_auto_allow ? 'linkage' : 'routing',
           tone: 'blue',

@@ -271,6 +271,7 @@ export interface OutboundItem {
   address: string;
   port: number;
   source_inbound_id: string | null;
+  source_virtual_inbound_id?: number | null;
   via_outbound_id?: string | null;
   via_outbound_tag?: string;
   firewall_auto_allow?: boolean;
@@ -1092,6 +1093,7 @@ export interface TopologyOperation {
   block_ping?: boolean;
   relay_node_uuid?: string;
   landing_inbound_id?: string;
+  landing_virtual_inbound_id?: number | null;
   outbound_id?: string;
   outbound_tag?: string;
   via_outbound_id?: string;

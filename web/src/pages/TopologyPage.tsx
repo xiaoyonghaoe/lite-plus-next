@@ -74,10 +74,8 @@ import { InspectorDrawer } from '@/components/topology/InspectorDrawer';
 import { TOPOLOGY_EDGE_TYPES } from '@/components/topology/TopologyEdge';
 import {
   DryRunApplyModal,
-  LinkageConfirmModal,
   PathSimulatorModal,
   RouteGroupEditorModal,
-  type PendingLinkageState,
 } from '@/components/topology/TopologyModals';
 import { TOPOLOGY_NODE_TYPES } from '@/components/topology/TopologyNodes';
 import { Button } from '@/components/ui/button';
@@ -101,13 +99,21 @@ function parseServerSourceHandle(handle?: string | null): RouteSourceRef | null 
 
 function parseServerTargetHandle(
   handle?: string | null,
-): { kind: 'inbound'; inboundId: string } | { kind: 'manual'; ruleId: string } | null {
+):
+  | { kind: 'inbound'; inboundId: string; virtualInboundId: number | null }
+  | { kind: 'manual'; ruleId: string }
+  | null {
   if (!handle || !handle.startsWith('in:')) return null;
   const raw = handle.slice(3);
   if (raw.startsWith('manual:')) {
     return { kind: 'manual', ruleId: raw.slice(7) };
   }
-  return { kind: 'inbound', inboundId: raw };
+  if (raw.includes('::')) {
+    const [inboundId, vid] = raw.split('::');
+    if (!inboundId || !vid) return null;
+    return { kind: 'inbound', inboundId, virtualInboundId: Number(vid) };
+  }
+  return { kind: 'inbound', inboundId: raw, virtualInboundId: null };
 }
 
 function TopologyCanvasInner() {
@@ -145,7 +151,6 @@ function TopologyCanvasInner() {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [simOpen, setSimOpen] = useState(false);
   const [applyOpen, setApplyOpen] = useState(false);
-  const [pendingLinkage, setPendingLinkage] = useState<PendingLinkageState | null>(null);
   const [editingGroup, setEditingGroup] = useState<{
     open: boolean;
     group: RouteGroup | null;
@@ -752,6 +757,11 @@ function TopologyCanvasInner() {
         const grp = effectiveSnapshot.route_groups.find((g) => g.id === groupId);
         const inb = effectiveSnapshot.inbounds.find((i) => i.id === srcRef.inbound_id);
         if (!grp || !inb) return;
+        const srcVName =
+          srcRef.virtual_inbound_id != null
+            ? inb.virtual_inbounds?.find((v) => v.id === srcRef.virtual_inbound_id)?.name
+            : null;
+        const srcDisplay = srcVName ? `${inb.name} / [${srcVName}]` : inb.name;
         const prevGroupId =
           srcRef.virtual_inbound_id != null
             ? inb.virtual_group_ids?.[String(srcRef.virtual_inbound_id)]
@@ -759,13 +769,13 @@ function TopologyCanvasInner() {
         stageOperation(
           { kind: 'bind_route_group', source: srcRef, group_id: groupId },
           prevGroupId && prevGroupId !== groupId
-            ? `1:1 唯一路由：已将「${inb.name}」切换至「${grp.name}」（自动替换原路由）`
-            : `已暂存绑定「${inb.name}」→「${grp.name}」`,
+            ? `1:1 唯一路由：已将「${srcDisplay}」切换至「${grp.name}」（自动替换原路由）`
+            : `已暂存绑定「${srcDisplay}」→「${grp.name}」`,
         );
         return;
       }
 
-      // 3. Server Inbound / Virtual Inbound -> Managed Landing Inbound (Relay -> Landing Linkage)
+      // 3. Server Inbound / Virtual Inbound -> Managed Landing Inbound / Virtual Inbound (Direct Stage, No Modal)
       if (source.startsWith('srv:') && target.startsWith('srv:')) {
         const srcRef = parseServerSourceHandle(sourceHandle);
         const parsedTarget = parseServerTargetHandle(targetHandle);
@@ -780,24 +790,33 @@ function TopologyCanvasInner() {
         const relaySrv = effectiveSnapshot.servers.find((s) => s.uuid === srcInb.node_uuid);
         const landingSrv = effectiveSnapshot.servers.find((s) => s.uuid === dstInb.node_uuid);
         if (!relaySrv || !landingSrv) return;
-        const vName =
-          srcRef.virtual_inbound_id != null
-            ? srcInb.virtual_inbounds?.find((v) => v.id === srcRef.virtual_inbound_id)?.name
+        const dstVid = parsedTarget.virtualInboundId;
+        const dstVName =
+          dstVid != null
+            ? dstInb.virtual_inbounds?.find((v) => v.id === dstVid)?.name
             : null;
         const existingOb = effectiveSnapshot.outbounds.find(
-          (o) => o.source_inbound_id === dstInb.id,
+          (o) =>
+            o.source_inbound_id === dstInb.id &&
+            (o.source_virtual_inbound_id ?? null) === dstVid,
         );
-        setPendingLinkage({
-          relayNodeUuid: relaySrv.uuid,
-          relayNodeName: relaySrv.name,
-          landingInbound: dstInb,
-          landingServerName: landingSrv.name,
-          source: srcRef,
-          sourceLabel: vName
-            ? `${relaySrv.name} · ${srcInb.name} / [${vName}]`
-            : `${relaySrv.name} · ${srcInb.name} (:${srcInb.port})`,
-          existingOutboundTag: existingOb?.tag,
-        });
+        const outboundTag =
+          existingOb?.tag ||
+          (dstVName ? `${dstInb.name}-${dstVName}-out` : `${dstInb.name}-out`);
+        stageOperation(
+          {
+            kind: 'link_relay_to_landing',
+            relay_node_uuid: relaySrv.uuid,
+            landing_inbound_id: dstInb.id,
+            landing_virtual_inbound_id: dstVid,
+            outbound_tag: outboundTag,
+            firewall_auto_allow: true,
+            source: srcRef,
+          },
+          dstVName
+            ? `已暂存中转连线：${relaySrv.name} → ${landingSrv.name} :${dstInb.port} / [${dstVName}]（自动加白）`
+            : `已暂存中转连线：${relaySrv.name} → ${landingSrv.name} :${dstInb.port}（自动加白）`,
+        );
         return;
       }
 
@@ -813,7 +832,7 @@ function TopologyCanvasInner() {
         return;
       }
 
-      // 5. RouteGroup Rule / Final -> Managed Landing Inbound or External Outbound
+      // 5. RouteGroup Rule / Final -> Managed Landing Inbound / Virtual Inbound or External Outbound
       if (source.startsWith('rg:') && (target.startsWith('srv:') || target.startsWith('extob:'))) {
         const groupId = source.slice(3);
         const grp = effectiveSnapshot.route_groups.find((g) => g.id === groupId);
@@ -860,19 +879,55 @@ function TopologyCanvasInner() {
           toast.error('请先将一台上游中转服务器入站连接到此分流开关板');
           return;
         }
+        if (relaySrv.uuid === landingSrv.uuid) {
+          toast.error('不能将同一台服务器的路由连向自身的入站');
+          return;
+        }
+        const landingVid = parsedTarget.virtualInboundId;
+        const landingVName =
+          landingVid != null
+            ? landingInb.virtual_inbounds?.find((v) => v.id === landingVid)?.name
+            : null;
         const existingOb = effectiveSnapshot.outbounds.find(
-          (o) => o.source_inbound_id === landingInb.id,
+          (o) =>
+            o.source_inbound_id === landingInb.id &&
+            (o.source_virtual_inbound_id ?? null) === landingVid,
         );
-        setPendingLinkage({
-          relayNodeUuid: relaySrv.uuid,
-          relayNodeName: relaySrv.name,
-          landingInbound: landingInb,
-          landingServerName: landingSrv.name,
-          sourceLabel: `分流开关板「${grp.name}」`,
-          routeGroupId: grp.id,
-          routeRuleId: ruleKey,
-          existingOutboundTag: existingOb?.tag,
-        });
+        const outboundTag =
+          existingOb?.tag ||
+          (landingVName ? `${landingInb.name}-${landingVName}-out` : `${landingInb.name}-out`);
+
+        const nextRules = grp.rules.map((r) =>
+          r.id === ruleKey ? { ...r, target_outbound_tag: outboundTag } : r,
+        );
+        setStagedOps((prev) => [
+          ...prev,
+          {
+            kind: 'link_relay_to_landing',
+            relay_node_uuid: relaySrv.uuid,
+            landing_inbound_id: landingInb.id,
+            landing_virtual_inbound_id: landingVid,
+            outbound_tag: outboundTag,
+            firewall_auto_allow: true,
+          },
+          {
+            kind: 'upsert_route_group',
+            group_id: grp.id,
+            route_group: {
+              name: grp.name,
+              description: grp.description,
+              inherit_global_base: grp.inherit_global_base,
+              final_outbound_tag: ruleKey === 'final' ? outboundTag : grp.final_outbound_tag,
+              is_global_base: grp.is_global_base,
+              rules: nextRules,
+            },
+          },
+        ]);
+        toast.success(
+          landingVName
+            ? `已暂存分流连线：${grp.name} → ${landingSrv.name} :${landingInb.port} / [${landingVName}]（自动加白）`
+            : `已暂存分流连线：${grp.name} → ${landingSrv.name} :${landingInb.port}（自动加白）`,
+        );
         return;
       }
 
@@ -897,7 +952,9 @@ function TopologyCanvasInner() {
           const parsedTarget = parseServerTargetHandle(targetHandle);
           if (!parsedTarget || parsedTarget.kind !== 'inbound') return;
           const landingOb = effectiveSnapshot.outbounds.find(
-            (o) => o.source_inbound_id === parsedTarget.inboundId,
+            (o) =>
+              o.source_inbound_id === parsedTarget.inboundId &&
+              (o.source_virtual_inbound_id ?? null) === parsedTarget.virtualInboundId,
           );
           if (!landingOb) {
             toast.error('请先建立中转到该落地入站的出站关联，再配置链式前置');
@@ -986,48 +1043,6 @@ function TopologyCanvasInner() {
         ? `已暂存更新开关板「${input.name}」`
         : `已添加到画布：「${input.name}」（可直接拖线连接入站与出站）`,
     );
-  };
-
-  const handleConfirmLinkage = (opts: { firewallAutoAllow: boolean; outboundTag: string }) => {
-    if (!pendingLinkage || !effectiveSnapshot) return;
-    const ops: TopologyOperation[] = [
-      {
-        kind: 'link_relay_to_landing',
-        relay_node_uuid: pendingLinkage.relayNodeUuid,
-        landing_inbound_id: pendingLinkage.landingInbound.id,
-        outbound_tag: opts.outboundTag,
-        firewall_auto_allow: opts.firewallAutoAllow,
-        source: pendingLinkage.source,
-      },
-    ];
-    if (pendingLinkage.routeGroupId && pendingLinkage.routeRuleId) {
-      const grp = effectiveSnapshot.route_groups.find((g) => g.id === pendingLinkage.routeGroupId);
-      if (grp) {
-        const nextRules = grp.rules.map((r) =>
-          r.id === pendingLinkage.routeRuleId
-            ? { ...r, target_outbound_tag: opts.outboundTag }
-            : r,
-        );
-        ops.push({
-          kind: 'upsert_route_group',
-          group_id: grp.id,
-          route_group: {
-            name: grp.name,
-            description: grp.description,
-            inherit_global_base: grp.inherit_global_base,
-            final_outbound_tag:
-              pendingLinkage.routeRuleId === 'final' ? opts.outboundTag : grp.final_outbound_tag,
-            is_global_base: grp.is_global_base,
-            rules: nextRules,
-          },
-        });
-      }
-    }
-    setStagedOps((prev) => [...prev, ...ops]);
-    toast.success(
-      `已暂存联动：${pendingLinkage.relayNodeName} → ${pendingLinkage.landingServerName} :${pendingLinkage.landingInbound.port}`,
-    );
-    setPendingLinkage(null);
   };
 
   const handleApplyTrace = (summary: string, res: RouteHitTestResult) => {
@@ -1564,12 +1579,6 @@ function TopologyCanvasInner() {
         onClose={() => setSimOpen(false)}
         snapshot={effectiveSnapshot}
         onApplyTrace={handleApplyTrace}
-      />
-
-      <LinkageConfirmModal
-        pending={pendingLinkage}
-        onClose={() => setPendingLinkage(null)}
-        onConfirm={handleConfirmLinkage}
       />
 
       <DryRunApplyModal

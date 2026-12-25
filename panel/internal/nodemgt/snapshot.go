@@ -144,15 +144,15 @@ func (s *Service) CompileNodeSnapshot(ctx context.Context, nodeUUID string) (wsp
 			}
 		}
 		for _, c := range creds {
-			if wsproto.IsInternalRelayUser(c.AuthUser) {
-				continue
-			}
 			var vid int64
 			if c.VirtualInboundID != "" {
 				fmt.Sscanf(c.VirtualInboundID, "%d", &vid)
 			}
 			k := sourceKey{inboundID: inb.ID, vid: vid}
 			authUsersBySource[k] = append(authUsersBySource[k], c.AuthUser)
+			if wsproto.IsInternalRelayUser(c.AuthUser) {
+				continue
+			}
 			if uid := strings.SplitN(c.AuthUser, "@", 2)[0]; uid != "" {
 				authUsersByUserID[uid] = append(authUsersByUserID[uid], c.AuthUser)
 			}

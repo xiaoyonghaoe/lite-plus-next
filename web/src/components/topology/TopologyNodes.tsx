@@ -391,6 +391,12 @@ export const ServerNode = memo(function ServerNode({ data, selected }: NodeProps
                             dimVirt && 'opacity-30',
                           )}
                         >
+                          <Handle
+                            id={`in:${vKey}`}
+                            type="target"
+                            position={Position.Left}
+                            className="!h-[11px] !w-[11px] !border-2 !border-[#a78bfa] !bg-[var(--topo-surface)] hover:!scale-125 transition-transform"
+                          />
                           {/* L-shaped tree branch connector */}
                           <span className="pointer-events-none absolute left-3.5 top-0 bottom-1/2 w-2 border-l-[1.5px] border-b-[1.5px] border-[var(--topo-border-strong)] rounded-bl-[3px]" />
                           <div className="flex items-center gap-1.5 min-w-0">

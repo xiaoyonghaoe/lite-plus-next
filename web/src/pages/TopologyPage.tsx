@@ -1091,13 +1091,13 @@ function TopologyCanvasInner() {
     <div className="topo-canvas relative h-[calc(100dvh-6.75rem)] lg:h-[calc(100dvh-4rem)] w-full overflow-hidden">
       {/* ================= FLOATING TOP TOOLBAR ================= */}
       <div className="pointer-events-none absolute left-3.5 right-3.5 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] px-2 py-1.5 shadow-[var(--topo-shadow-float)] backdrop-blur-xl">
+        <div className="pointer-events-auto flex w-[280px] items-center gap-1.5 rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] p-1.5 shadow-[var(--topo-shadow-float)] backdrop-blur-xl">
           <button
             type="button"
             onClick={() => setPaletteOpen((v) => !v)}
             title={paletteOpen ? '收起拓扑组件库' : '展开拓扑组件库'}
             className={cn(
-              'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition',
+              'inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition',
               paletteOpen
                 ? 'border-blue-500/35 bg-blue-500/12 text-blue-600 dark:text-blue-400'
                 : 'border-[var(--topo-border)] bg-[var(--topo-surface)] text-[var(--topo-fg)] hover:bg-[var(--topo-surface-hover)]',
@@ -1110,8 +1110,7 @@ function TopologyCanvasInner() {
             )}
             <span>组件库</span>
           </button>
-          <div className="h-4 w-px bg-[var(--topo-border)]" />
-          <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-muted)] p-0.5">
+          <div className="grid flex-1 grid-cols-3 items-center gap-0.5 rounded-lg border border-[var(--topo-border)] bg-[var(--topo-muted)] p-0.5">
             {(
               [
                 { k: 'all', label: '全部拓扑' },
@@ -1124,7 +1123,7 @@ function TopologyCanvasInner() {
                 type="button"
                 onClick={() => setViewMode(item.k)}
                 className={cn(
-                  'rounded-md px-2.5 py-1 text-[11px] font-medium transition-all',
+                  'rounded-md py-1 text-center text-[11px] font-medium transition-all whitespace-nowrap',
                   viewMode === item.k
                     ? 'bg-[var(--topo-surface)] text-[var(--topo-fg)] shadow-sm'
                     : 'text-[var(--topo-fg-muted)] hover:text-[var(--topo-fg)]',
@@ -1207,7 +1206,7 @@ function TopologyCanvasInner() {
 
       {/* ================= FLOATING LEFT COLLAPSIBLE PALETTE ================= */}
       {paletteOpen && (
-        <aside className="absolute left-3.5 top-[62px] z-20 w-[236px] max-h-[calc(100%-132px)] rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] text-[var(--topo-fg)] shadow-[var(--topo-shadow-float)] backdrop-blur-xl flex flex-col overflow-hidden">
+        <aside className="absolute left-3.5 top-[62px] z-20 w-[280px] max-h-[calc(100%-132px)] rounded-xl border border-[var(--topo-border)] bg-[var(--topo-glass)] text-[var(--topo-fg)] shadow-[var(--topo-shadow-float)] backdrop-blur-xl flex flex-col overflow-hidden">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--topo-border)] bg-[var(--topo-surface-2)] px-3 py-2 shrink-0">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--topo-fg-muted)]">
               <Layers className="h-3.5 w-3.5 text-blue-500" />

@@ -36,13 +36,6 @@ export interface SpawnedCidrIngress {
   label: string;
 }
 
-export interface LaneNodeData extends Record<string, unknown> {
-  index: number;
-  title: string;
-  width: number;
-  height: number;
-}
-
 export interface IngressNodeData extends Record<string, unknown> {
   kind: 'all' | 'geo' | 'cidr' | 'external';
   title: string;
@@ -249,6 +242,21 @@ export function applyDraftOverlay(
             )
             .filter((lo) => lo.nodes.length > 0);
           recomputeInboundAllowFlag(landing);
+        }
+        // Clean up orphan auto-created managed outbound in draft preview when no references remain
+        const stillUsed =
+          routeGroups.some(
+            (g) =>
+              g.bindings.length > 0 &&
+              (g.final_outbound_tag.toLowerCase() === ob.tag.toLowerCase() ||
+                g.rules.some(
+                  (r) =>
+                    r.target_outbound_tag.toLowerCase() === ob.tag.toLowerCase() ||
+                    (r.backup_outbound_tag ?? '').toLowerCase() === ob.tag.toLowerCase(),
+                )),
+          ) || outbounds.some((other) => other.via_outbound_id === ob.id);
+        if (ob.source_inbound_id && ob.node_uuids.length === 0 && !stillUsed) {
+          outbounds = outbounds.filter((o) => o.id !== ob.id);
         }
         break;
       }
@@ -1015,145 +1023,18 @@ export function buildTopologyFlowGraph(opts: BuildGraphOptions): {
     });
   }
 
-  // Pre-compute non-interactive numbered dashed swimlane guide backdrops behind real nodes
-  const laneDefs: Array<{
-    id: string;
-    index: number;
-    title: string;
-    members: Node[];
-    minWidth: number;
-  }> = [];
-
-  const ingressMembers = nodes.filter((n) => n.type === 'ingress');
-  const routerMembers = nodes.filter((n) => n.type === 'router');
-  const extObMembers = nodes.filter((n) => n.type === 'externalOutbound');
-  const serverMembers = nodes.filter((n) => n.type === 'server');
-
-  // Identify downstream landing servers (servers receiving linkage/routing from another server or router)
-  const landingServerIds = new Set<string>();
-  for (const e of edges) {
-    if (
-      e.target.startsWith('srv:') &&
-      (e.source.startsWith('srv:') || e.source.startsWith('rg:') || e.source.startsWith('extob:'))
-    ) {
-      landingServerIds.add(e.target);
-    }
-  }
-  const layer1Servers = serverMembers.filter((n) => !landingServerIds.has(n.id));
-  const layer2Servers = serverMembers.filter((n) => landingServerIds.has(n.id));
-
-  if (ingressMembers.length > 0) {
-    laneDefs.push({
-      id: 'lane:1',
-      index: 1,
-      title: '流量入口 · 开通防火墙',
-      members: ingressMembers,
-      minWidth: 274,
-    });
-  }
-  if (layer1Servers.length > 0) {
-    laneDefs.push({
-      id: 'lane:2',
-      index: 2,
-      title: '第1层 · 入口/中转服务器',
-      members: layer1Servers,
-      minWidth: 364,
-    });
-  }
-  if (routerMembers.length > 0) {
-    laneDefs.push({
-      id: 'lane:3',
-      index: 3,
-      title: '虚拟路由分流开关板',
-      members: routerMembers,
-      minWidth: 368,
-    });
-  }
-  const layer2Combined = [...layer2Servers, ...extObMembers];
-  if (layer2Combined.length > 0) {
-    laneDefs.push({
-      id: 'lane:4',
-      index: laneDefs.length + 1,
-      title: '第2层 · 落地机 (自动加白) & 外部出站',
-      members: layer2Combined,
-      minWidth: 364,
-    });
-  }
-
-  const estimateNodeBox = (n: Node): { w: number; h: number } => {
-    if (n.type === 'ingress') return { w: 230, h: 86 };
-    if (n.type === 'externalOutbound') return { w: 254, h: 98 };
-    if (n.type === 'router') {
-      const rd = n.data as RouterNodeData;
-      return { w: 320, h: 112 + rd.group.rules.length * 46 };
-    }
-    if (n.type === 'server') {
-      const sd = n.data as ServerNodeData;
-      const vCount = sd.inbounds.reduce((acc, i) => acc + (i.virtual_inbounds?.length ?? 0), 0);
-      return {
-        w: 316,
-        h:
-          104 +
-          sd.inbounds.length * 42 +
-          vCount * 34 +
-          (sd.manualRules.length > 0 ? 34 + sd.manualRules.length * 38 : 0),
-      };
-    }
-    return { w: 280, h: 120 };
-  };
-
-  let globalMinY = Infinity;
-  let globalMaxY = -Infinity;
-  for (const n of nodes) {
-    const box = estimateNodeBox(n);
-    if (n.position.y < globalMinY) globalMinY = n.position.y;
-    if (n.position.y + box.h > globalMaxY) globalMaxY = n.position.y + box.h;
-  }
-  const laneTop = Number.isFinite(globalMinY) ? globalMinY - 48 : 0;
-  const laneHeight = Number.isFinite(globalMaxY) ? Math.max(globalMaxY - laneTop + 36, 460) : 520;
-
-  const laneNodes: Node[] = laneDefs.map((ld, i) => {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    for (const m of ld.members) {
-      const box = estimateNodeBox(m);
-      if (m.position.x < minX) minX = m.position.x;
-      if (m.position.x + box.w > maxX) maxX = m.position.x + box.w;
-    }
-    const padX = 22;
-    const width = Math.max(maxX - minX + padX * 2, ld.minWidth);
-    return {
-      id: ld.id,
-      type: 'lane',
-      position: { x: Math.round(minX - padX), y: Math.round(laneTop) },
-      draggable: false,
-      selectable: false,
-      connectable: false,
-      focusable: false,
-      zIndex: -10,
-      style: { pointerEvents: 'none' },
-      data: {
-        index: i + 1,
-        title: ld.title,
-        width: Math.round(width),
-        height: Math.round(laneHeight),
-      } satisfies LaneNodeData,
-    };
-  });
-
-  return { nodes: [...laneNodes, ...nodes], edges };
+  return { nodes, edges };
 }
 
 /**
  * Computes clean left-to-right hierarchical topology coordinates via Dagre for arbitrary 1/2/3/N layers.
  */
 export function autoLayoutWithDagre(nodes: Node[], edges: Edge[]): Record<string, { x: number; y: number }> {
-  const realNodes = nodes.filter((n) => n.type !== 'lane');
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({ rankdir: 'LR', nodesep: 42, ranksep: 140, marginx: 40, marginy: 56 });
 
-  for (const n of realNodes) {
+  for (const n of nodes) {
     let width = 280;
     let height = 110;
     if (n.type === 'ingress') {
@@ -1188,7 +1069,7 @@ export function autoLayoutWithDagre(nodes: Node[], edges: Edge[]): Record<string
   dagre.layout(g);
 
   const positions: Record<string, { x: number; y: number }> = {};
-  for (const n of realNodes) {
+  for (const n of nodes) {
     const pos = g.node(n.id);
     if (pos) {
       positions[n.id] = {

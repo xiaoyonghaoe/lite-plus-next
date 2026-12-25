@@ -483,6 +483,14 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 		}
 	}
 
+	// Track sources unbound earlier in this same batch so dry-run & orphan-outbound checks are accurate.
+	type unboundKey struct {
+		inbID string
+		vid   int64
+		hasV  bool
+	}
+	unboundSources := make(map[unboundKey]struct{})
+
 	for idx, op := range req.Operations {
 		kind := strings.ToLower(strings.TrimSpace(op.Kind))
 		switch kind {
@@ -657,14 +665,111 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 					landingNode = li.NodeUUID
 				}
 			}
-			if !req.DryRun {
-				if op.RelayNodeUUID != "" {
-					nextNodes := make([]string, 0, len(ob.NodeUUIDs))
-					for _, n := range ob.NodeUUIDs {
-						if n != op.RelayNodeUUID {
-							nextNodes = append(nextNodes, n)
+
+			// Helper: count active bindings/routes/chains still referencing this outbound
+			// (excluding sources unbound earlier in the same batch).
+			isStillUsedOnNode := func(nodeUUID string) bool {
+				// 1. Bound route groups whose final_outbound_tag == ob.Tag
+				if rows, rerr := s.db.QueryContext(ctx, `
+					SELECT b.inbound_id, b.virtual_inbound_id, i.node_uuid
+					FROM route_group_bindings b
+					JOIN route_groups g ON g.id = b.group_id
+					JOIN inbounds i ON i.id = b.inbound_id
+					WHERE LOWER(g.final_outbound_tag) = LOWER(?)
+				`, ob.Tag); rerr == nil {
+					defer rows.Close()
+					for rows.Next() {
+						var inbID, nUUID string
+						var vid sql.NullInt64
+						if rows.Scan(&inbID, &vid, &nUUID) == nil {
+							k := unboundKey{inbID: inbID, vid: vid.Int64, hasV: vid.Valid}
+							if _, wasUnbound := unboundSources[k]; wasUnbound {
+								continue
+							}
+							if nodeUUID == "" || nUUID == nodeUUID {
+								return true
+							}
 						}
 					}
+				}
+				// 2. Routes (in route groups or legacy flat routes) targeting or failing over to ob.Tag
+				if rows, rerr := s.db.QueryContext(ctx, `
+					SELECT r.group_id, r.node_uuids_json
+					FROM routes r
+					WHERE LOWER(r.target_outbound_tag) = LOWER(?) OR LOWER(r.backup_outbound_tag) = LOWER(?)
+				`, ob.Tag, ob.Tag); rerr == nil {
+					defer rows.Close()
+					for rows.Next() {
+						var gid sql.NullString
+						var nodesJSON string
+						if rows.Scan(&gid, &nodesJSON) == nil {
+							if nodeUUID == "" {
+								return true
+							}
+							if gid.Valid && gid.String != "" {
+								// Check if any bound inbound of this group belongs to nodeUUID
+								var cnt int
+								_ = s.db.QueryRowContext(ctx, `
+									SELECT COUNT(1) FROM route_group_bindings b
+									JOIN inbounds i ON i.id = b.inbound_id
+									WHERE b.group_id = ? AND i.node_uuid = ?
+								`, gid.String, nodeUUID).Scan(&cnt)
+								if cnt > 0 {
+									return true
+								}
+							} else {
+								var nlist []string
+								_ = json.Unmarshal([]byte(nodesJSON), &nlist)
+								if len(nlist) == 0 {
+									return true
+								}
+								for _, u := range nlist {
+									if u == nodeUUID {
+										return true
+									}
+								}
+							}
+						}
+					}
+				}
+				// 3. Downstream outbounds chaining via this outbound
+				var depCount int
+				if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM outbounds WHERE via_outbound_id = ?`, ob.ID).Scan(&depCount); err == nil && depCount > 0 {
+					return true
+				}
+				return false
+			}
+
+			nextNodes := make([]string, 0, len(ob.NodeUUIDs))
+			if op.RelayNodeUUID != "" {
+				stillOnRelay := isStillUsedOnNode(op.RelayNodeUUID)
+				for _, n := range ob.NodeUUIDs {
+					if n == op.RelayNodeUUID && !stillOnRelay {
+						continue
+					}
+					nextNodes = append(nextNodes, n)
+				}
+			} else {
+				nextNodes = ob.NodeUUIDs
+			}
+
+			willDeleteOutbound := ob.SourceInboundID != "" && len(nextNodes) == 0 && !isStillUsedOnNode("")
+
+			if !req.DryRun {
+				// Clean up empty auto-created "直通 · <tag>" route groups with zero bindings
+				_, _ = s.db.ExecContext(ctx, `
+					DELETE FROM route_groups
+					WHERE LOWER(final_outbound_tag) = LOWER(?)
+					  AND name LIKE '直通 · %'
+					  AND NOT EXISTS (SELECT 1 FROM route_group_bindings b WHERE b.group_id = route_groups.id)
+					  AND NOT EXISTS (SELECT 1 FROM routes r WHERE r.group_id = route_groups.id)
+				`, ob.Tag)
+
+				if willDeleteOutbound {
+					if err := s.DeleteOutbound(ctx, ob.ID); err != nil {
+						return nil, err
+					}
+				} else if op.RelayNodeUUID != "" {
 					if _, _, err := s.UpdateOutbound(ctx, ob.ID, OutboundInput{NodeUUIDs: nextNodes}); err != nil {
 						return nil, err
 					}
@@ -677,11 +782,17 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 			}
 			addAffected(ob.NodeUUIDs...)
 			addAffected(landingNode)
+			summary := fmt.Sprintf("解除出站「%s」落地白名单联动", ob.Tag)
+			detail := "目标落地入站将同步撤回对应中转机白名单"
+			if willDeleteOutbound {
+				summary = fmt.Sprintf("解除连线并同步删除无引用出站「%s」", ob.Tag)
+				detail = "无其他入站或路由引用此出站，将自动删除该出站并撤回落地机白名单"
+			}
 			res.Changes = append(res.Changes, TopologyDiffItem{
 				Index:         idx + 1,
 				Kind:          kind,
-				Summary:       fmt.Sprintf("解除出站「%s」落地白名单联动", ob.Tag),
-				Detail:        "目标落地入站将同步撤回对应中转机白名单",
+				Summary:       summary,
+				Detail:        detail,
 				AffectedNodes: dedupStrings(append(ob.NodeUUIDs, landingNode)),
 			})
 
@@ -724,6 +835,14 @@ func (s *Service) ApplyTopologyBatch(ctx context.Context, req TopologyApplyReque
 					return nil, gerr
 				}
 				grpLabel = fmt.Sprintf("1:1 绑定到分流路由组「%s」", g.Name)
+			}
+			if strings.TrimSpace(op.GroupID) == "" {
+				k := unboundKey{inbID: op.Source.InboundID}
+				if op.Source.VirtualInboundID != nil {
+					k.vid = *op.Source.VirtualInboundID
+					k.hasV = true
+				}
+				unboundSources[k] = struct{}{}
 			}
 			if !req.DryRun {
 				if err := s.BindSourceToRouteGroup(ctx, *op.Source, op.GroupID); err != nil {

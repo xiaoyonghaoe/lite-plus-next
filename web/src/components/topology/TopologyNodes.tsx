@@ -21,7 +21,6 @@ import { cn } from '@/lib/utils';
 import type {
   ExternalOutboundNodeData,
   IngressNodeData,
-  LaneNodeData,
   RouterNodeData,
   ServerNodeData,
 } from './graphBuilder';
@@ -126,30 +125,6 @@ function InboundFirewallPill({ inb }: { inb: TopologyInboundItem }) {
     </span>
   );
 }
-
-/**
- * Non-interactive numbered dashed swimlane backdrop column (exact reference guide style).
- */
-export const LaneNode = memo(function LaneNode({ data }: NodeProps) {
-  const d = data as LaneNodeData;
-  return (
-    <div
-      style={{
-        width: d.width,
-        height: d.height,
-        background: 'var(--topo-lane-bg)',
-      }}
-      className="pointer-events-none select-none rounded-2xl border border-dashed border-[var(--topo-border)]/85 relative"
-    >
-      <div className="absolute left-3 top-2.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[var(--topo-fg-muted)]/85 whitespace-nowrap">
-        <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] border border-[var(--topo-border)] bg-[var(--topo-muted)] font-mono text-[10px] font-bold text-[var(--topo-fg-muted)]">
-          {d.index}
-        </span>
-        <span>{d.title}</span>
-      </div>
-    </div>
-  );
-});
 
 export const IngressNode = memo(function IngressNode({ id, data, selected }: NodeProps) {
   const d = data as IngressNodeData;
@@ -752,7 +727,6 @@ export const ExternalOutboundNode = memo(function ExternalOutboundNode({
 });
 
 export const TOPOLOGY_NODE_TYPES = {
-  lane: LaneNode,
   ingress: IngressNode,
   server: ServerNode,
   router: RouterNode,

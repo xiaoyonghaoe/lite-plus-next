@@ -7,12 +7,17 @@ import (
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 )
 
-// Version is injected at build time or defaults to milestone1 dev tag.
-const Version = "3.0.0"
+// Version and Commit are injected at build time via:
+// -ldflags "-X github.com/lite-plus/lite-plus-next/panel/internal/api.Version=... -X github.com/lite-plus/lite-plus-next/panel/internal/api.Commit=..."
+var (
+	Version = "3.0.0"
+	Commit  = ""
+)
 
 type healthResponse struct {
 	Status      string `json:"status"`
 	Version     string `json:"version"`
+	Commit      string `json:"commit,omitempty"`
 	Installed   bool   `json:"installed"`
 	OnlineNodes int    `json:"online_nodes"`
 	ServerTime  string `json:"server_time"`
@@ -27,6 +32,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	apierr.WriteJSON(w, http.StatusOK, healthResponse{
 		Status:      "ok",
 		Version:     Version,
+		Commit:      Commit,
 		Installed:   installed,
 		OnlineNodes: len(s.hub.OnlineNodes()),
 		ServerTime:  db.FormatUTC(db.NowUTC()),

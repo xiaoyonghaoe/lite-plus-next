@@ -67,6 +67,18 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=MIT
 
+      - name: Compute build version metadata
+        id: buildver
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "version=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "version=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+          fi
+          echo "commit=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v6
         with:
@@ -81,5 +93,7 @@ jobs:
             GOPROXY=https://proxy.golang.org,direct
             NPM_REGISTRY=https://registry.npmjs.org
             NODE_DIST_URL=https://nodejs.org/dist
+            APP_VERSION=${{ steps.buildver.outputs.version }}
+            APP_COMMIT=${{ steps.buildver.outputs.commit }}
           cache-from: type=gha,scope=docker-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.name }}

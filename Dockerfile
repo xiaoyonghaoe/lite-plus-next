@@ -38,6 +38,8 @@ FROM --platform=${GO_BUILDER_PLATFORM} ${GO_IMAGE} AS go-builder
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG GOPROXY=https://goproxy.cn,direct
+ARG APP_VERSION=3.0.0
+ARG APP_COMMIT=""
 
 WORKDIR /src
 
@@ -54,7 +56,8 @@ COPY shared/ ./shared/
 COPY agent/ ./agent/
 
 RUN mkdir -p /out \
-    && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/lite-panel ./panel/cmd/lite-panel \
+    && PANEL_LDFLAGS="-s -w -X github.com/lite-plus/lite-plus-next/panel/internal/api.Version=${APP_VERSION} -X github.com/lite-plus/lite-plus-next/panel/internal/api.Commit=${APP_COMMIT}" \
+    && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="${PANEL_LDFLAGS}" -o /out/lite-panel ./panel/cmd/lite-panel \
     && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/lite-ctl ./cmd/lite-ctl
 
 # -----------------------------------------------------------------------------

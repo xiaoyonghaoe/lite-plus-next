@@ -241,6 +241,14 @@ export function AppShell({ me, children }: AppShellProps) {
 
   const wssRatio = totalNodes > 0 ? `${onlineNodes}/${totalNodes}` : `${onlineNodes}`;
   const adminName = me.admin?.username ?? 'admin';
+  const rawVersion = health?.version?.trim() ?? '';
+  const versionTag = rawVersion ? (/^\d/.test(rawVersion) ? `v${rawVersion}` : rawVersion) : '';
+  const shortCommit = health?.commit?.trim().slice(0, 7) ?? '';
+  const versionLabel = versionTag
+    ? shortCommit
+      ? `${versionTag} · ${shortCommit}`
+      : versionTag
+    : shortCommit;
 
   return (
     <div
@@ -384,8 +392,13 @@ export function AppShell({ me, children }: AppShellProps) {
           ))}
         </nav>
 
-        <div className="p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-border space-y-2.5 text-xs shrink-0 lg:hidden">
-          <div className="space-y-1.5">
+        <div
+          className={cn(
+            'px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-border space-y-2.5 text-xs shrink-0',
+            !versionLabel && 'lg:hidden',
+          )}
+        >
+          <div className="space-y-1.5 lg:hidden">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -458,6 +471,20 @@ export function AppShell({ me, children }: AppShellProps) {
               </Button>
             </div>
           </div>
+          {versionLabel && (
+            <div
+              className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+              title={`当前面板版本 ${versionLabel}`}
+            >
+              <span className="truncate">Lite-Plus Next</span>
+              <Pill
+                variant="muted"
+                className="font-mono text-[10px] px-1.5 py-0 tabular-nums shrink-0"
+              >
+                {versionLabel}
+              </Pill>
+            </div>
+          )}
         </div>
       </aside>
 

@@ -2,7 +2,9 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tansta
 import { apiRequest } from './client';
 import type { components } from './generated/schema';
 
-export type HealthResponse = components['schemas']['HealthResponse'];
+export type HealthResponse = components['schemas']['HealthResponse'] & {
+  commit?: string;
+};
 export type InstallStatusResponse = components['schemas']['InstallStatusResponse'];
 export type InstallSetupRequest = components['schemas']['InstallSetupRequest'];
 export type InstallSetupResponse = components['schemas']['InstallSetupResponse'];

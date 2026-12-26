@@ -558,6 +558,8 @@ export interface TracerouteHopItem {
   ip?: string;
   rtt_ms?: number;
   asn?: string;
+  org?: string;
+  asn_source?: string;
 }
 
 export interface TracerouteProbeResult {
@@ -565,6 +567,11 @@ export interface TracerouteProbeResult {
   reached: boolean;
   hops: TracerouteHopItem[];
   error?: string;
+  detected_route?: string;
+  confidence?: 'high' | 'partial' | 'none';
+  reason?: string;
+  protocol_used?: string;
+  packet_size_used?: number;
 }
 
 export interface NotifyTelegramConfig {

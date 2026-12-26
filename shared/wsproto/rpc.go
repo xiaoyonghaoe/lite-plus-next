@@ -421,20 +421,30 @@ type NetTracerouteRequest struct {
 	IPVersion  int    `json:"ip_version"` // 4 or 6
 	MaxHops    int    `json:"max_hops,omitempty"`
 	TimeoutMs  int    `json:"timeout_ms,omitempty"`
+	Protocol   string `json:"protocol,omitempty"`    // "" | "icmp" | "tcp" | "auto"
+	Port       int    `json:"port,omitempty"`        // 0 defaults to 80 (or 443 for https://)
+	PacketSize int    `json:"packet_size,omitempty"` // 0 = default small packet; 1400 recommended large packet
 }
 
 type TracerouteHop struct {
-	TTL   int     `json:"ttl"`
-	IP    string  `json:"ip,omitempty"`
-	RTTMs float64 `json:"rtt_ms,omitempty"`
-	ASN   string  `json:"asn,omitempty"`
+	TTL       int     `json:"ttl"`
+	IP        string  `json:"ip,omitempty"`
+	RTTMs     float64 `json:"rtt_ms,omitempty"`
+	ASN       string  `json:"asn,omitempty"`
+	Org       string  `json:"org,omitempty"`
+	ASNSource string  `json:"asn_source,omitempty"`
 }
 
 type NetTracerouteResponse struct {
-	Target  string          `json:"target"`
-	Reached bool            `json:"reached"`
-	Hops    []TracerouteHop `json:"hops"`
-	Error   string          `json:"error,omitempty"`
+	Target         string          `json:"target"`
+	Reached        bool            `json:"reached"`
+	Hops           []TracerouteHop `json:"hops"`
+	ProtocolUsed   string          `json:"protocol_used,omitempty"`    // "icmp" | "tcp" | "icmp+tcp"
+	PacketSizeUsed int             `json:"packet_size_used,omitempty"` // ICMP bytes (8B header + payload); 0 for pure tcp
+	DetectedRoute  string          `json:"detected_route,omitempty"`
+	Confidence     string          `json:"confidence,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
 
 type AgentConfigApplyPayload struct {

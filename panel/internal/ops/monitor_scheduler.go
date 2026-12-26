@@ -19,7 +19,7 @@ const (
 	monitorMinIntervalSec   = 15
 	monitorMaxConcurrency   = 8
 	monitorPingRPCTimeout   = 12 * time.Second
-	monitorTraceRPCTimeout  = 25 * time.Second
+	monitorTraceRPCTimeout  = 40 * time.Second
 )
 
 // StartMonitorProbeLoop launches the background scheduler that periodically dispatches
@@ -147,8 +147,10 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 		frame, err := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
 			Target:    t.Target,
 			IPVersion: t.IPVersion,
-			MaxHops:   24,
-			TimeoutMs: 800,
+			MaxHops:   30,
+			TimeoutMs: 900,
+			Protocol:  "auto",
+			Port:      80,
 		})
 		if err != nil {
 			return
@@ -160,8 +162,10 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 		if resp.Error != "" && len(resp.Hops) == 0 {
 			return
 		}
-		detected := ClassifyReturnRoute(t.ISP, resp.Hops, s.getReturnRouteClassifier())
-		_, _, _ = s.ProcessReturnRouteCheck(ctx, nodeUUID, t.ID, detected, t.ExpectedRoute, 2, 3, now)
+		classifyCtx, ccancel := context.WithTimeout(ctx, 8*time.Second)
+		res := ClassifyReturnRouteDetailedContext(classifyCtx, t.ISP, resp.Hops, s.getReturnRouteClassifier())
+		ccancel()
+		_, _, _ = s.ProcessReturnRouteCheckWithConfidence(ctx, nodeUUID, t.ID, res.Route, res.Confidence, t.ExpectedRoute, 2, 3, now)
 		s.evaluateBoundMainlandReachability(ctx, nodeUUID, t, resp, now)
 		return
 	}

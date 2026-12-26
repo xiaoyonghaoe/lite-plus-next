@@ -1,20 +1,24 @@
 package ops
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/lite-plus/lite-plus-next/panel/internal/audit"
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
@@ -1173,11 +1177,11 @@ func (m *EWMAStateMachine) Evaluate(win EWMAWindowStats, now time.Time) EWMATran
 }
 
 // ============================================================================
-// 7. Return-Route 3-Tier ASN Classifier + Edge-Triggered State Machine (Spec 4.4)
+// 7. Return-Route 4-Tier ASN/RDAP Classifier + Edge-Triggered State Machine (Spec 4.4)
 //    Strictly 1 notification per identical anomaly until recovered!
 // ============================================================================
 
-// ASNLookupFunc is the pluggable Tier-3 fallback (Cymru/RIPEstat/BGPView).
+// ASNLookupFunc is the pluggable Tier-3 fallback (Team Cymru DNS TXT).
 type ASNLookupFunc func(ip string) string
 
 // BGPPrefixRule is a Tier-2 cached BGP prefix -> ASN mapping.
@@ -1186,130 +1190,912 @@ type BGPPrefixRule struct {
 	ASN    string
 }
 
-// ReturnRouteClassifier implements the 3-tier ASN & China 3-carrier 10-route classifier.
-type ReturnRouteClassifier struct {
-	BGPPrefixes []BGPPrefixRule
-	Tier3Lookup ASNLookupFunc
+type unannouncedOrgRule struct {
+	Prefix netip.Prefix
+	Org    string
 }
 
-// ClassifyReturnRoute classifies a traceroute hop sequence into one of the 10 locked China routes:
-// Mobile: CMIN2 / CMI / CMNET
-// Telecom: CN2 GIA / CN2 GT / 163
-// Unicom: CUG VIP / CUG 优化 / 9929 / 4837
+// ReturnRouteClassifier implements the 4-tier ASN/RDAP & China 3-carrier classifier.
+type ReturnRouteClassifier struct {
+	BGPPrefixes     []BGPPrefixRule
+	Tier3Lookup     ASNLookupFunc
+	Tier4RDAPLookup func(ip string) string
+	tier3LookupCtx  func(ctx context.Context, ip string) string
+	tier4LookupCtx  func(ctx context.Context, ip string) string
+}
+
+// ReturnRouteResult carries the classified route, honesty confidence, reason, and enriched hops copy.
+type ReturnRouteResult struct {
+	Route      string
+	Confidence string // "high" | "partial" | "none"
+	Reason     string
+	Hops       []wsproto.TracerouteHop
+}
+
+const (
+	returnRouteCacheMaxEntries = 2048
+	returnRouteMaxLookupWorkers = 8
+	returnRouteCymruTimeout    = 1800 * time.Millisecond
+	returnRouteCymruPosTTL     = 30 * time.Minute
+	returnRouteCymruNegTTL     = 45 * time.Second
+	returnRouteRDAPTimeout     = 2500 * time.Millisecond
+	returnRouteRDAPPosTTL      = 7 * 24 * time.Hour
+	returnRouteRDAPNegTTL      = 60 * time.Second
+	returnRouteRDAPMaxBytes    = 256 * 1024
+	returnRouteMaxOrgRunes     = 80
+)
+
+type ttlCacheEntry[V any] struct {
+	val V
+	exp time.Time
+}
+
+type boundedTTLCache[V any] struct {
+	mu         sync.RWMutex
+	maxEntries int
+	entries    map[string]ttlCacheEntry[V]
+}
+
+func newBoundedTTLCache[V any](maxEntries int) *boundedTTLCache[V] {
+	if maxEntries <= 0 {
+		maxEntries = returnRouteCacheMaxEntries
+	}
+	return &boundedTTLCache[V]{
+		maxEntries: maxEntries,
+		entries:    make(map[string]ttlCacheEntry[V]),
+	}
+}
+
+func (c *boundedTTLCache[V]) get(key string, now time.Time) (V, bool) {
+	c.mu.RLock()
+	ent, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(ent.exp) {
+		var zero V
+		return zero, false
+	}
+	return ent.val, true
+}
+
+func (c *boundedTTLCache[V]) set(key string, val V, ttl time.Duration, now time.Time) {
+	if c.maxEntries <= 0 || ttl <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxEntries {
+		// Evict all expired entries first.
+		for k, ent := range c.entries {
+			if !now.Before(ent.exp) {
+				delete(c.entries, k)
+			}
+		}
+		// If still at capacity, evict the entry with the earliest expiry (no full-table wipe).
+		if len(c.entries) >= c.maxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, ent := range c.entries {
+				if first || ent.exp.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = ent.exp
+					first = false
+				}
+			}
+			if !first {
+				delete(c.entries, oldestKey)
+			}
+		}
+	}
+	c.entries[key] = ttlCacheEntry[V]{val: val, exp: now.Add(ttl)}
+}
+
+type flightCall struct {
+	done chan struct{}
+	val  string
+}
+
+type ipFlightGroup struct {
+	mu    sync.Mutex
+	calls map[string]*flightCall
+}
+
+func newIPFlightGroup() *ipFlightGroup {
+	return &ipFlightGroup{calls: make(map[string]*flightCall)}
+}
+
+func (g *ipFlightGroup) do(ctx context.Context, key string, fn func() string) string {
+	g.mu.Lock()
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		select {
+		case <-c.done:
+			return c.val
+		case <-ctx.Done():
+			return ""
+		}
+	}
+	c := &flightCall{done: make(chan struct{})}
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	go func() {
+		defer func() {
+			_ = recover()
+			g.mu.Lock()
+			delete(g.calls, key)
+			close(c.done)
+			g.mu.Unlock()
+		}()
+		c.val = fn()
+	}()
+
+	select {
+	case <-c.done:
+		return c.val
+	case <-ctx.Done():
+		return ""
+	}
+}
+
+var specialNonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),  // CGNAT RFC 6598
+	netip.MustParsePrefix("192.0.2.0/24"),   // RFC 5737 TEST-NET-1
+	netip.MustParsePrefix("198.51.100.0/24"), // RFC 5737 TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"), // RFC 5737 TEST-NET-3
+	netip.MustParsePrefix("2001:db8::/32"),  // RFC 3849 IPv6 doc
+}
+
+func isPublicRoutableIP(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() ||
+		addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() {
+		return false
+	}
+	for _, p := range specialNonPublicPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func reverseIPv6CymruQuery(addr netip.Addr) string {
+	b := addr.As16()
+	const hexDigits = "0123456789abcdef"
+	var sb strings.Builder
+	sb.Grow(32*2 + len("origin6.asn.cymru.com"))
+	for i := len(b) - 1; i >= 0; i-- {
+		sb.WriteByte(hexDigits[b[i]&0x0f])
+		sb.WriteByte('.')
+		sb.WriteByte(hexDigits[b[i]>>4])
+		sb.WriteByte('.')
+	}
+	sb.WriteString("origin6.asn.cymru.com")
+	return sb.String()
+}
+
+func cymruQueryForAddr(addr netip.Addr) string {
+	addr = addr.Unmap()
+	if addr.Is4() {
+		b := addr.As4()
+		return fmt.Sprintf("%d.%d.%d.%d.origin.asn.cymru.com", b[3], b[2], b[1], b[0])
+	}
+	if addr.Is6() {
+		return reverseIPv6CymruQuery(addr)
+	}
+	return ""
+}
+
+func cleanRDAPOrg(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > returnRouteMaxOrgRunes {
+		s = strings.TrimSpace(string(runes[:returnRouteMaxOrgRunes]))
+	}
+	return s
+}
+
+func extractRDAPOrg(body []byte) string {
+	var doc struct {
+		Name     string `json:"name"`
+		Entities []struct {
+			Handle     string `json:"handle"`
+			VCardArray []any  `json:"vcardArray"`
+		} `json:"entities"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return ""
+	}
+	if name := cleanRDAPOrg(doc.Name); name != "" {
+		return name
+	}
+	for _, ent := range doc.Entities {
+		if h := cleanRDAPOrg(ent.Handle); h != "" {
+			return h
+		}
+	}
+	for _, ent := range doc.Entities {
+		if len(ent.VCardArray) < 2 {
+			continue
+		}
+		props, ok := ent.VCardArray[1].([]any)
+		if !ok {
+			continue
+		}
+		var orgFallback string
+		for _, item := range props {
+			prop, ok := item.([]any)
+			if !ok || len(prop) < 4 {
+				continue
+			}
+			key, ok := prop[0].(string)
+			if !ok {
+				continue
+			}
+			key = strings.ToLower(strings.TrimSpace(key))
+			if key != "fn" && key != "org" {
+				continue
+			}
+			val := extractVCardValue(prop[3])
+			if val == "" {
+				continue
+			}
+			if key == "fn" {
+				return val
+			}
+			if orgFallback == "" {
+				orgFallback = val
+			}
+		}
+		if orgFallback != "" {
+			return orgFallback
+		}
+	}
+	return ""
+}
+
+func extractVCardValue(v any) string {
+	switch t := v.(type) {
+	case string:
+		return cleanRDAPOrg(t)
+	case []any:
+		for _, elem := range t {
+			if s, ok := elem.(string); ok {
+				if cleaned := cleanRDAPOrg(s); cleaned != "" {
+					return cleaned
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// ClassifyReturnRoute classifies a traceroute hop sequence and returns the route string.
 func ClassifyReturnRoute(isp string, hops []wsproto.TracerouteHop, extra *ReturnRouteClassifier) string {
-	var seen5943, seen20297, seen163, seen9929, seen10099, seen4837, seen58807, seen58453, seen9808 bool
+	return ClassifyReturnRouteDetailed(isp, hops, extra).Route
+}
 
-	for _, h := range hops {
-		asn := normalizeASN(h.ASN)
-		if asn == "" && h.IP != "" {
-			asn = classifyIPThreeTier(h.IP, extra)
-		}
-		ip := strings.TrimSpace(h.IP)
-		// Tier-1 IP signature prefixes for China carriers
-		if strings.HasPrefix(ip, "59.43.") {
-			seen5943 = true
-		}
-		if strings.HasPrefix(ip, "202.97.") {
-			seen20297 = true
-		}
-		if strings.HasPrefix(ip, "218.105.") || strings.HasPrefix(ip, "210.51.") {
-			seen9929 = true
-		}
-		if strings.HasPrefix(ip, "219.158.") {
-			seen4837 = true
-		}
-		if strings.HasPrefix(ip, "223.120.") || strings.HasPrefix(ip, "221.183.") {
-			seen58453 = true
-		}
+// ClassifyReturnRouteDetailed classifies hops with context.Background().
+func ClassifyReturnRouteDetailed(isp string, hops []wsproto.TracerouteHop, extra *ReturnRouteClassifier) ReturnRouteResult {
+	return ClassifyReturnRouteDetailedContext(context.Background(), isp, hops, extra)
+}
 
-		switch asn {
-		case "AS4809":
-			seen5943 = true
-		case "AS4134":
-			seen163 = true
-		case "AS9929":
-			seen9929 = true
-		case "AS10099":
-			seen10099 = true
-		case "AS4837":
-			seen4837 = true
-		case "AS58807":
-			seen58807 = true
-		case "AS58453":
-			seen58453 = true
-		case "AS9808":
-			seen9808 = true
+// ClassifyReturnRouteDetailedContext enriches a copy of hops using the 4-tier ASN/RDAP pipeline
+// and computes honest route, confidence ("high" | "partial" | "none"), and reason.
+func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []wsproto.TracerouteHop, extra *ReturnRouteClassifier) ReturnRouteResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	out := make([]wsproto.TracerouteHop, len(hops))
+	copy(out, hops)
+
+	hasTier3 := extra != nil && (extra.tier3LookupCtx != nil || extra.Tier3Lookup != nil)
+	hasTier4 := extra != nil && (extra.tier4LookupCtx != nil || extra.Tier4RDAPLookup != nil)
+
+	needLookup := make([]string, 0)
+	seenLookup := make(map[string]struct{})
+	hopKeys := make([]string, len(out))
+
+	for i := range out {
+		h := &out[i]
+		if asn := normalizeASN(h.ASN); asn != "" {
+			h.ASN = asn
+			h.ASNSource = "hop"
+			continue
+		}
+		ipStr := strings.TrimSpace(h.IP)
+		if ipStr == "" || ipStr == "*" {
+			continue
+		}
+		addr, err := netip.ParseAddr(ipStr)
+		if err != nil {
+			continue
+		}
+		if asn := lookupPrefixASN(builtinASNPrefixes, addr); asn != "" {
+			h.ASN = asn
+			h.ASNSource = "tier1"
+			continue
+		}
+		if extra != nil {
+			if asn := lookupPrefixASN(extra.BGPPrefixes, addr); asn != "" {
+				h.ASN = normalizeASN(asn)
+				h.ASNSource = "tier2"
+				continue
+			}
+		}
+		if hasTier3 || hasTier4 {
+			key := addr.Unmap().String()
+			hopKeys[i] = key
+			if _, ok := seenLookup[key]; !ok {
+				seenLookup[key] = struct{}{}
+				needLookup = append(needLookup, key)
+			}
 		}
 	}
 
-	switch strings.ToLower(strings.TrimSpace(isp)) {
+	type lookupOutcome struct {
+		asn    string
+		org    string
+		source string
+	}
+	outcomes := make(map[string]lookupOutcome, len(needLookup))
+
+	if len(needLookup) > 0 && ctx.Err() == nil {
+		workers := len(needLookup)
+		if workers > returnRouteMaxLookupWorkers {
+			workers = returnRouteMaxLookupWorkers
+		}
+		jobs := make(chan string, len(needLookup))
+		for _, ip := range needLookup {
+			jobs <- ip
+		}
+		close(jobs)
+
+		var outMu sync.Mutex
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for ip := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					var res lookupOutcome
+					if hasTier3 {
+						var rawASN string
+						if extra.tier3LookupCtx != nil {
+							rawASN = extra.tier3LookupCtx(ctx, ip)
+						} else if extra.Tier3Lookup != nil {
+							rawASN = extra.Tier3Lookup(ip)
+						}
+						if asn := normalizeASN(rawASN); asn != "" {
+							res = lookupOutcome{asn: asn, source: "tier3"}
+						}
+					}
+					if res.asn == "" && hasTier4 && ctx.Err() == nil {
+						var rawOrg string
+						if extra.tier4LookupCtx != nil {
+							rawOrg = extra.tier4LookupCtx(ctx, ip)
+						} else if extra.Tier4RDAPLookup != nil {
+							rawOrg = extra.Tier4RDAPLookup(ip)
+						}
+						if org := cleanRDAPOrg(rawOrg); org != "" {
+							res = lookupOutcome{org: org, source: "rdap"}
+						}
+					}
+					if res.asn != "" || res.org != "" {
+						outMu.Lock()
+						outcomes[ip] = res
+						outMu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	for i := range out {
+		h := &out[i]
+		if key := hopKeys[i]; key != "" {
+			if res, ok := outcomes[key]; ok {
+				if res.asn != "" {
+					h.ASN = res.asn
+					h.ASNSource = res.source
+				} else if res.org != "" {
+					h.Org = res.org
+					h.ASNSource = res.source
+				}
+			}
+		}
+		// Offline Org fallback (only when both ASN and Org are still empty). Never writes hop.ASN.
+		if h.ASN == "" && strings.TrimSpace(h.Org) == "" {
+			if addr, err := netip.ParseAddr(strings.TrimSpace(h.IP)); err == nil {
+				if org := lookupBuiltinUnannouncedOrg(addr); org != "" {
+					h.Org = org
+					h.ASNSource = "builtin_org"
+				}
+			}
+		}
+	}
+
+	result := classifyRouteFromHops(isp, out)
+	result.Hops = out
+	return result
+}
+
+func normalizeISP(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "telecom", "ct":
-		if seen5943 && !seen20297 {
-			return "CN2 GIA"
-		}
-		if seen5943 && seen20297 {
-			return "CN2 GT"
-		}
-		if seen20297 || seen163 {
-			return "163"
-		}
+		return "telecom"
 	case "unicom", "cu":
-		if seen9929 && seen10099 {
-			return "CUG VIP"
-		}
-		if seen9929 {
-			return "9929"
-		}
-		if seen10099 && seen4837 {
-			return "CUG 优化"
-		}
-		if seen4837 {
-			return "4837"
-		}
+		return "unicom"
 	case "mobile", "cm":
-		if seen58807 {
-			return "CMIN2"
-		}
-		if seen58453 {
-			return "CMI"
-		}
-		if seen9808 {
-			return "CMNET"
-		}
+		return "mobile"
 	default:
-		// Auto-detect across all 3 carriers when ISP is unspecified.
-		if seen5943 && !seen20297 {
-			return "CN2 GIA"
-		}
-		if seen5943 && seen20297 {
-			return "CN2 GT"
-		}
-		if seen58807 {
-			return "CMIN2"
-		}
-		if seen9929 && seen10099 {
-			return "CUG VIP"
-		}
-		if seen9929 {
-			return "9929"
-		}
-		if seen10099 && seen4837 {
-			return "CUG 优化"
-		}
-		if seen58453 {
-			return "CMI"
-		}
-		if seen4837 {
-			return "4837"
-		}
-		if seen20297 || seen163 {
-			return "163"
-		}
-		if seen9808 {
-			return "CMNET"
+		return ""
+	}
+}
+
+func hasStandaloneToken(upper, token string) bool {
+	if token == "" {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(upper, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if part == token {
+			return true
 		}
 	}
-	return "UNKNOWN"
+	return false
+}
+
+type hopSignal struct {
+	carrier    string
+	isProvOnly bool
+	provASN    string
+
+	cn2, ct163, ctProv                                   bool
+	cu9929, cu10099, cu4837, cuIntlOrg, cuCNOrg, cuProv bool
+	cmCmin2, cmCmi, cmCmnet, cmProv                      bool
+}
+
+type handoverCarrierSignals struct {
+	present bool
+	sig     hopSignal
+}
+
+type handoverSignals struct {
+	telecom handoverCarrierSignals
+	unicom  handoverCarrierSignals
+	mobile  handoverCarrierSignals
+}
+
+func parseHopSignal(h wsproto.TracerouteHop) hopSignal {
+	ip := strings.TrimSpace(h.IP)
+	asn := normalizeASN(h.ASN)
+	upperOrg := strings.ToUpper(strings.TrimSpace(h.Org))
+
+	var s hopSignal
+
+	// 1. Backbone ASN and Tier-1 IP prefixes (ASN > IP prefix on cross-carrier conflict;
+	//    same-carrier signals overlay so e.g. 59.43.x.x + AS4134 retains CN2 GT).
+	switch asn {
+	case "AS4809":
+		s.carrier = "telecom"
+		s.cn2 = true
+	case "AS4134":
+		s.carrier = "telecom"
+		s.ct163 = true
+	case "AS9929":
+		s.carrier = "unicom"
+		s.cu9929 = true
+	case "AS10099":
+		s.carrier = "unicom"
+		s.cu10099 = true
+	case "AS4837":
+		s.carrier = "unicom"
+		s.cu4837 = true
+	case "AS58807":
+		s.carrier = "mobile"
+		s.cmCmin2 = true
+	case "AS58453":
+		s.carrier = "mobile"
+		s.cmCmi = true
+	case "AS9808":
+		s.carrier = "mobile"
+		s.cmCmnet = true
+	}
+
+	ipCarrier := ""
+	var ipCN2, ipCT163, ipCU9929, ipCU4837, ipCMCMI bool
+	switch {
+	case strings.HasPrefix(ip, "59.43."):
+		ipCarrier = "telecom"
+		ipCN2 = true
+	case strings.HasPrefix(ip, "202.97."):
+		ipCarrier = "telecom"
+		ipCT163 = true
+	case strings.HasPrefix(ip, "218.105.") || strings.HasPrefix(ip, "210.51."):
+		ipCarrier = "unicom"
+		ipCU9929 = true
+	case strings.HasPrefix(ip, "219.158."):
+		ipCarrier = "unicom"
+		ipCU4837 = true
+	case strings.HasPrefix(ip, "223.120.") || strings.HasPrefix(ip, "221.183."):
+		ipCarrier = "mobile"
+		ipCMCMI = true
+	}
+	if ipCarrier != "" && (s.carrier == "" || s.carrier == ipCarrier) {
+		if s.carrier == "" {
+			s.carrier = ipCarrier
+		}
+		s.cn2 = s.cn2 || ipCN2
+		s.ct163 = s.ct163 || ipCT163
+		s.cu9929 = s.cu9929 || ipCU9929
+		s.cu4837 = s.cu4837 || ipCU4837
+		s.cmCmi = s.cmCmi || ipCMCMI
+	}
+
+	// 2. Provincial ASNs.
+	provCarrier := ""
+	switch asn {
+	case "AS4847", "AS4812":
+		provCarrier = "telecom"
+	case "AS4808":
+		provCarrier = "unicom"
+	case "AS56048":
+		provCarrier = "mobile"
+	}
+	if provCarrier != "" && (s.carrier == "" || s.carrier == provCarrier) {
+		if s.carrier == "" {
+			s.carrier = provCarrier
+		}
+		switch provCarrier {
+		case "telecom":
+			s.ctProv = true
+		case "unicom":
+			s.cuProv = true
+		case "mobile":
+			s.cmProv = true
+		}
+		if s.provASN == "" {
+			s.provASN = asn
+		}
+	}
+
+	// 3. Org text (only applied when not conflicting with locked carrier).
+	if upperOrg != "" {
+		if (strings.Contains(upperOrg, "CHINATELECOM-BJ") || strings.Contains(upperOrg, "CHINANET-BJ")) &&
+			(s.carrier == "" || s.carrier == "telecom") {
+			if s.carrier == "" {
+				s.carrier = "telecom"
+			}
+			s.ctProv = true
+		}
+		if (strings.Contains(upperOrg, "UNICOM-BJ") || strings.Contains(upperOrg, "CNCGROUP-BJ")) &&
+			(s.carrier == "" || s.carrier == "unicom") {
+			if s.carrier == "" {
+				s.carrier = "unicom"
+			}
+			s.cuProv = true
+		}
+		if (strings.Contains(upperOrg, "UNICOM-HK") ||
+			strings.Contains(upperOrg, "CHINA UNICOM GLOBAL") ||
+			strings.Contains(upperOrg, "UNICOM GLOBAL") ||
+			hasStandaloneToken(upperOrg, "CUG")) &&
+			(s.carrier == "" || s.carrier == "unicom") {
+			if s.carrier == "" {
+				s.carrier = "unicom"
+			}
+			s.cuIntlOrg = true
+		}
+		if (strings.Contains(upperOrg, "UNICOM-CN") ||
+			strings.Contains(upperOrg, "CNC-BACKBONE") ||
+			(strings.Contains(upperOrg, "CNCGROUP") && !strings.Contains(upperOrg, "CNCGROUP-BJ")) ||
+			(strings.Contains(upperOrg, "CHINA UNICOM") &&
+				!strings.Contains(upperOrg, "HK") &&
+				!strings.Contains(upperOrg, "HONG KONG") &&
+				!strings.Contains(upperOrg, "GLOBAL") &&
+				!strings.Contains(upperOrg, "UNICOM-BJ"))) &&
+			(s.carrier == "" || s.carrier == "unicom") {
+			if s.carrier == "" {
+				s.carrier = "unicom"
+			}
+			s.cuCNOrg = true
+		}
+	}
+
+	// 4. Exact isProvOnly classification.
+	switch s.carrier {
+	case "telecom":
+		s.isProvOnly = s.ctProv && !s.cn2 && !s.ct163
+	case "unicom":
+		s.isProvOnly = s.cuProv && !s.cu9929 && !s.cu10099 && !s.cu4837 && !s.cuIntlOrg && !s.cuCNOrg
+	case "mobile":
+		s.isProvOnly = s.cmProv && !s.cmCmin2 && !s.cmCmi && !s.cmCmnet
+	}
+
+	return s
+}
+
+func mergeHopSignal(dst *hopSignal, src hopSignal) {
+	dst.cn2 = dst.cn2 || src.cn2
+	dst.ct163 = dst.ct163 || src.ct163
+	dst.ctProv = dst.ctProv || src.ctProv
+	dst.cu9929 = dst.cu9929 || src.cu9929
+	dst.cu10099 = dst.cu10099 || src.cu10099
+	dst.cu4837 = dst.cu4837 || src.cu4837
+	dst.cuIntlOrg = dst.cuIntlOrg || src.cuIntlOrg
+	dst.cuCNOrg = dst.cuCNOrg || src.cuCNOrg
+	dst.cuProv = dst.cuProv || src.cuProv
+	dst.cmCmin2 = dst.cmCmin2 || src.cmCmin2
+	dst.cmCmi = dst.cmCmi || src.cmCmi
+	dst.cmCmnet = dst.cmCmnet || src.cmCmnet
+	dst.cmProv = dst.cmProv || src.cmProv
+	if dst.provASN == "" && src.provASN != "" {
+		dst.provASN = src.provASN
+	}
+}
+
+func mergeIntoHandover(h *handoverSignals, sig hopSignal) {
+	switch sig.carrier {
+	case "telecom":
+		h.telecom.present = true
+		mergeHopSignal(&h.telecom.sig, sig)
+	case "unicom":
+		h.unicom.present = true
+		mergeHopSignal(&h.unicom.sig, sig)
+	case "mobile":
+		h.mobile.present = true
+		mergeHopSignal(&h.mobile.sig, sig)
+	}
+}
+
+func formatHandoverSummary(h handoverSignals) string {
+	var parts []string
+	if h.telecom.present {
+		var tags []string
+		if h.telecom.sig.cn2 {
+			tags = append(tags, "CN2")
+		}
+		if h.telecom.sig.ct163 {
+			tags = append(tags, "163")
+		}
+		if h.telecom.sig.provASN != "" {
+			tags = append(tags, h.telecom.sig.provASN)
+		}
+		if len(tags) > 0 {
+			parts = append(parts, "电信 ("+strings.Join(tags, "/")+")")
+		} else {
+			parts = append(parts, "电信")
+		}
+	}
+	if h.unicom.present {
+		var tags []string
+		if h.unicom.sig.cu9929 {
+			tags = append(tags, "9929")
+		}
+		if h.unicom.sig.cu10099 {
+			tags = append(tags, "10099")
+		}
+		if h.unicom.sig.cu4837 {
+			tags = append(tags, "4837")
+		}
+		if len(tags) == 0 {
+			if h.unicom.sig.provASN != "" {
+				tags = append(tags, h.unicom.sig.provASN)
+			} else {
+				tags = append(tags, "互联")
+			}
+		}
+		parts = append(parts, "联通 ("+strings.Join(tags, "/")+")")
+	}
+	if h.mobile.present {
+		var tags []string
+		if h.mobile.sig.cmCmin2 {
+			tags = append(tags, "CMIN2")
+		}
+		if h.mobile.sig.cmCmi {
+			tags = append(tags, "CMI")
+		}
+		if h.mobile.sig.cmCmnet {
+			tags = append(tags, "CMNET")
+		}
+		if h.mobile.sig.provASN != "" {
+			tags = append(tags, h.mobile.sig.provASN)
+		}
+		if len(tags) > 0 {
+			parts = append(parts, "移动 ("+strings.Join(tags, "/")+")")
+		} else {
+			parts = append(parts, "移动")
+		}
+	}
+	return strings.Join(parts, "、")
+}
+
+func fallbackRouteLabel(val, def string) string {
+	if val != "" {
+		return val
+	}
+	return def
+}
+
+func classifyRouteFromHops(isp string, hops []wsproto.TracerouteHop) ReturnRouteResult {
+	ordered := make([]wsproto.TracerouteHop, len(hops))
+	copy(ordered, hops)
+	slices.SortStableFunc(ordered, func(a, b wsproto.TracerouteHop) int {
+		aPos := a.TTL > 0
+		bPos := b.TTL > 0
+		if aPos != bPos {
+			if aPos {
+				return -1
+			}
+			return 1
+		}
+		if aPos {
+			return cmp.Compare(a.TTL, b.TTL)
+		}
+		return 0
+	})
+
+	hasValidIP := false
+	validSignals := make([]hopSignal, 0, len(ordered))
+	for _, h := range ordered {
+		ip := strings.TrimSpace(h.IP)
+		if ip == "" || ip == "*" {
+			continue
+		}
+		hasValidIP = true
+		validSignals = append(validSignals, parseHopSignal(h))
+	}
+
+	if !hasValidIP {
+		return ReturnRouteResult{
+			Route:      "UNKNOWN",
+			Confidence: "none",
+			Reason:     "无有效跳点或全部跳点未识别到 ASN/归属",
+		}
+	}
+
+	startIdx := -1
+	primaryCarrier := ""
+	// Pass 1: first non-provincial-only carrier hop.
+	for i, sig := range validSignals {
+		if sig.carrier != "" && !sig.isProvOnly {
+			startIdx = i
+			primaryCarrier = sig.carrier
+			break
+		}
+	}
+	// Pass 2: fallback to first carrier hop (including provincial-only).
+	if startIdx < 0 {
+		for i, sig := range validSignals {
+			if sig.carrier != "" {
+				startIdx = i
+				primaryCarrier = sig.carrier
+				break
+			}
+		}
+	}
+	if startIdx < 0 {
+		return ReturnRouteResult{
+			Route:      "UNKNOWN",
+			Confidence: "none",
+			Reason:     "无有效跳点或全部跳点未识别到 ASN/归属",
+		}
+	}
+
+	primary := hopSignal{carrier: primaryCarrier}
+	var handover handoverSignals
+	handedOver := false
+	for i := startIdx; i < len(validSignals); i++ {
+		sig := validSignals[i]
+		if !handedOver {
+			if sig.carrier == primaryCarrier {
+				mergeHopSignal(&primary, sig)
+			} else if sig.carrier != "" {
+				handedOver = true
+				mergeIntoHandover(&handover, sig)
+			}
+		} else if sig.carrier != "" && sig.carrier != primaryCarrier {
+			mergeIntoHandover(&handover, sig)
+		}
+	}
+
+	ispNorm := normalizeISP(isp)
+	var res ReturnRouteResult
+	switch primaryCarrier {
+	case "telecom":
+		switch {
+		case primary.cn2 && !primary.ct163:
+			res = ReturnRouteResult{Route: "CN2 GIA", Confidence: "high"}
+		case primary.cn2 && primary.ct163:
+			res = ReturnRouteResult{Route: "CN2 GT", Confidence: "high"}
+		case primary.ct163:
+			res = ReturnRouteResult{Route: "163", Confidence: "high"}
+		case primary.ctProv:
+			res = ReturnRouteResult{
+				Route:      fmt.Sprintf("电信 (仅见 %s)", fallbackRouteLabel(primary.provASN, "AS4847")),
+				Confidence: "partial",
+				Reason:     "仅捕获电信省网/城域跳，未捕获 CN2/163 骨干跳",
+			}
+		}
+	case "unicom":
+		switch {
+		case primary.cu9929 && primary.cu10099:
+			res = ReturnRouteResult{Route: "CUG VIP", Confidence: "high"}
+		case primary.cu9929:
+			res = ReturnRouteResult{Route: "9929", Confidence: "high"}
+		case primary.cu10099 && primary.cu4837:
+			res = ReturnRouteResult{Route: "CUG 优化", Confidence: "high"}
+		case primary.cu4837:
+			res = ReturnRouteResult{Route: "4837", Confidence: "high"}
+		case primary.cuProv && !primary.cu10099 && !primary.cuIntlOrg && !primary.cuCNOrg:
+			res = ReturnRouteResult{
+				Route:      fmt.Sprintf("联通 (仅见 %s)", fallbackRouteLabel(primary.provASN, "AS4808")),
+				Confidence: "partial",
+				Reason:     "仅捕获联通省网/城域跳，未捕获 9929/4837 骨干跳",
+			}
+		default:
+			isDetour := handover.telecom.present || handover.mobile.present || ispNorm == "telecom" || ispNorm == "mobile"
+			if isDetour {
+				res = ReturnRouteResult{
+					Route:      "联通借道 (未区分9929/4837)",
+					Confidence: "partial",
+					Reason:     "捕获联通国际/国内互联线索，未捕获 AS9929 或 AS4837 骨干跳",
+				}
+			} else {
+				res = ReturnRouteResult{
+					Route:      "联通 (未区分9929/4837)",
+					Confidence: "partial",
+					Reason:     "捕获联通互联/省网跳，但未捕获 AS9929 或 AS4837 骨干跳",
+				}
+			}
+		}
+	case "mobile":
+		switch {
+		case primary.cmCmin2:
+			res = ReturnRouteResult{Route: "CMIN2", Confidence: "high"}
+		case primary.cmCmi:
+			res = ReturnRouteResult{Route: "CMI", Confidence: "high"}
+		case primary.cmCmnet:
+			res = ReturnRouteResult{Route: "CMNET", Confidence: "high"}
+		case primary.cmProv:
+			res = ReturnRouteResult{
+				Route:      fmt.Sprintf("移动 (仅见 %s)", fallbackRouteLabel(primary.provASN, "AS56048")),
+				Confidence: "partial",
+				Reason:     "仅捕获移动省网/城域跳，未捕获 CMIN2/CMI/CMNET 骨干跳",
+			}
+		}
+	}
+
+	if ispNorm != "" && ispNorm != primaryCarrier && res.Confidence == "high" {
+		res.Reason = "跨境段跨网命中实际骨干线路"
+	}
+	if handedOver {
+		if summary := formatHandoverSummary(handover); summary != "" {
+			if res.Reason != "" {
+				res.Reason += "；后段交接" + summary + "落地"
+			} else {
+				res.Reason = "后段交接" + summary + "落地"
+			}
+		}
+	}
+
+	return res
 }
 
 func normalizeASN(raw string) string {
@@ -1317,35 +2103,37 @@ func normalizeASN(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if !strings.HasPrefix(s, "AS") {
-		if _, err := strconv.Atoi(s); err == nil {
-			return "AS" + s
-		}
-	}
-	return s
-}
-
-func classifyIPThreeTier(ipStr string, extra *ReturnRouteClassifier) string {
-	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
-	if err != nil {
+	s = strings.TrimPrefix(s, "AS")
+	if s == "" {
 		return ""
 	}
-	// Tier 1: Local built-in China carrier signature prefixes.
-	for _, r := range builtinASNPrefixes {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return ""
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == 0 {
+		return ""
+	}
+	return "AS" + strconv.FormatUint(n, 10)
+}
+
+func lookupPrefixASN(rules []BGPPrefixRule, addr netip.Addr) string {
+	addr = addr.Unmap()
+	for _, r := range rules {
 		if r.Prefix.Contains(addr) {
 			return r.ASN
 		}
 	}
-	// Tier 2: Cached GitHub BGP prefix table.
-	if extra != nil {
-		for _, r := range extra.BGPPrefixes {
-			if r.Prefix.Contains(addr) {
-				return r.ASN
-			}
-		}
-		// Tier 3: Live Cymru/RIPEstat/BGPView fallback.
-		if extra.Tier3Lookup != nil {
-			return normalizeASN(extra.Tier3Lookup(ipStr))
+	return ""
+}
+
+func lookupBuiltinUnannouncedOrg(addr netip.Addr) string {
+	addr = addr.Unmap()
+	for _, r := range builtinUnannouncedOrgs {
+		if r.Prefix.Contains(addr) {
+			return r.Org
 		}
 	}
 	return ""
@@ -1367,39 +2155,55 @@ var builtinASNPrefixes = []BGPPrefixRule{
 	{Prefix: netip.MustParsePrefix("221.176.0.0/16"), ASN: "AS9808"},
 }
 
-// DefaultReturnRouteClassifier returns the production 3-tier return-route classifier:
-// Tier-1 builtin prefixes + Tier-2 extended carrier BGP prefixes + Tier-3 cached Team Cymru DNS TXT ASN lookup.
-func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
-	var cacheMu sync.RWMutex
-	cache := make(map[string]struct {
-		asn string
-		exp time.Time
-	})
-	return &ReturnRouteClassifier{
-		BGPPrefixes: []BGPPrefixRule{
-			{Prefix: netip.MustParsePrefix("240e::/20"), ASN: "AS4134"},
-			{Prefix: netip.MustParsePrefix("2408::/20"), ASN: "AS4837"},
-			{Prefix: netip.MustParsePrefix("2409::/20"), ASN: "AS9808"},
-			{Prefix: netip.MustParsePrefix("2402:4e00::/32"), ASN: "AS58807"},
-			{Prefix: netip.MustParsePrefix("103.22.144.0/22"), ASN: "AS10099"},
-		},
-		Tier3Lookup: func(ipStr string) string {
-			addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
-			if err != nil || !addr.Is4() || addr.IsPrivate() || addr.IsLoopback() {
-				return ""
-			}
-			key := addr.String()
-			now := time.Now()
-			cacheMu.RLock()
-			if ent, ok := cache[key]; ok && now.Before(ent.exp) {
-				cacheMu.RUnlock()
-				return ent.asn
-			}
-			cacheMu.RUnlock()
+var builtinUnannouncedOrgs = []unannouncedOrgRule{
+	{Prefix: netip.MustParsePrefix("162.255.48.0/24"), Org: "UNICOM-HK"},
+	{Prefix: netip.MustParsePrefix("210.78.0.0/19"), Org: "UNICOM-CN"},
+}
 
-			b := addr.As4()
-			query := fmt.Sprintf("%d.%d.%d.%d.origin.asn.cymru.com", b[3], b[2], b[1], b[0])
-			lookupCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+func rdapCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 3 {
+		return errors.New("rdap redirect limit exceeded")
+	}
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		return errors.New("rdap redirect must use https")
+	}
+	return nil
+}
+
+// DefaultReturnRouteClassifier returns the production 4-tier return-route classifier:
+// Tier-1 builtin prefixes + Tier-2 extended carrier BGP prefixes +
+// Tier-3 cached Team Cymru DNS TXT ASN lookup (IPv4 + IPv6) +
+// Tier-4 cached RDAP org lookup (HTTPS only, max 3 redirects, 256KiB cap).
+func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
+	asnCache := newBoundedTTLCache[string](returnRouteCacheMaxEntries)
+	rdapCache := newBoundedTTLCache[string](returnRouteCacheMaxEntries)
+	asnFlight := newIPFlightGroup()
+	rdapFlight := newIPFlightGroup()
+
+	rdapClient := &http.Client{
+		Timeout:       returnRouteRDAPTimeout,
+		CheckRedirect: rdapCheckRedirect,
+	}
+
+	tier3Ctx := func(ctx context.Context, ipStr string) string {
+		addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+		if err != nil || !isPublicRoutableIP(addr) {
+			return ""
+		}
+		addr = addr.Unmap()
+		key := addr.String()
+		if v, ok := asnCache.get(key, time.Now()); ok {
+			return v
+		}
+		query := cymruQueryForAddr(addr)
+		if query == "" {
+			return ""
+		}
+		return asnFlight.do(ctx, key, func() string {
+			if v, ok := asnCache.get(key, time.Now()); ok {
+				return v
+			}
+			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), returnRouteCymruTimeout)
 			defer cancel()
 			txts, err := net.DefaultResolver.LookupTXT(lookupCtx, query)
 			asn := ""
@@ -1412,20 +2216,70 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 					}
 				}
 			}
-			cacheMu.Lock()
-			if len(cache) > 2048 {
-				cache = make(map[string]struct {
-					asn string
-					exp time.Time
-				})
+			if asn != "" {
+				asnCache.set(key, asn, returnRouteCymruPosTTL, time.Now())
+			} else if lookupCtx.Err() != context.Canceled {
+				asnCache.set(key, "", returnRouteCymruNegTTL, time.Now())
 			}
-			cache[key] = struct {
-				asn string
-				exp time.Time
-			}{asn: asn, exp: now.Add(30 * time.Minute)}
-			cacheMu.Unlock()
 			return asn
+		})
+	}
+
+	tier4Ctx := func(ctx context.Context, ipStr string) string {
+		addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+		if err != nil || !isPublicRoutableIP(addr) {
+			return ""
+		}
+		addr = addr.Unmap()
+		key := addr.String()
+		if v, ok := rdapCache.get(key, time.Now()); ok {
+			return v
+		}
+		return rdapFlight.do(ctx, key, func() string {
+			if v, ok := rdapCache.get(key, time.Now()); ok {
+				return v
+			}
+			reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), returnRouteRDAPTimeout)
+			defer cancel()
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://rdap.org/ip/"+key, nil)
+			if err != nil {
+				return ""
+			}
+			resp, err := rdapClient.Do(req)
+			org := ""
+			if err == nil {
+				if resp.StatusCode == http.StatusOK {
+					body, readErr := io.ReadAll(io.LimitReader(resp.Body, returnRouteRDAPMaxBytes))
+					if readErr == nil {
+						org = extractRDAPOrg(body)
+					}
+				}
+				_ = resp.Body.Close()
+			}
+			if org != "" {
+				rdapCache.set(key, org, returnRouteRDAPPosTTL, time.Now())
+			} else if reqCtx.Err() != context.Canceled {
+				rdapCache.set(key, "", returnRouteRDAPNegTTL, time.Now())
+			}
+			return org
+		})
+	}
+
+	return &ReturnRouteClassifier{
+		BGPPrefixes: []BGPPrefixRule{
+			{Prefix: netip.MustParsePrefix("240e::/20"), ASN: "AS4134"},
+			{Prefix: netip.MustParsePrefix("2408::/20"), ASN: "AS4837"},
+			{Prefix: netip.MustParsePrefix("2409::/20"), ASN: "AS9808"},
+			{Prefix: netip.MustParsePrefix("103.22.144.0/22"), ASN: "AS10099"},
 		},
+		Tier3Lookup: func(ip string) string {
+			return tier3Ctx(context.Background(), ip)
+		},
+		Tier4RDAPLookup: func(ip string) string {
+			return tier4Ctx(context.Background(), ip)
+		},
+		tier3LookupCtx: tier3Ctx,
+		tier4LookupCtx: tier4Ctx,
 	}
 }
 
@@ -1449,6 +2303,19 @@ type ReturnRouteStateRow struct {
 // - recovery_confirm (default 3) consecutive matches => state="normal", notified_anomaly=0, sends STRICTLY 1 recovery alert.
 // Returns notificationKind: "" | "switched" | "recovered".
 func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetID, detectedRoute, expectedRoute string, switchConfirm, recoveryConfirm int, now time.Time) (string, *ReturnRouteStateRow, error) {
+	return s.ProcessReturnRouteCheckWithConfidence(ctx, nodeUUID, targetID, detectedRoute, "high", expectedRoute, switchConfirm, recoveryConfirm, now)
+}
+
+func isLowConfidenceRouteLabel(route string) bool {
+	r := strings.TrimSpace(route)
+	if r == "" || strings.EqualFold(r, "UNKNOWN") {
+		return true
+	}
+	return strings.HasPrefix(r, "联通") || strings.HasPrefix(r, "电信 (") || strings.HasPrefix(r, "移动 (")
+}
+
+// ProcessReturnRouteCheckWithConfidence gates state transitions by classification confidence ("high" | "partial" | "none").
+func (s *Service) ProcessReturnRouteCheckWithConfidence(ctx context.Context, nodeUUID, targetID, detectedRoute, confidence, expectedRoute string, switchConfirm, recoveryConfirm int, now time.Time) (string, *ReturnRouteStateRow, error) {
 	if switchConfirm <= 0 {
 		switchConfirm = 2
 	}
@@ -1469,6 +2336,10 @@ func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetI
 		&st.NodeUUID, &st.TargetID, &st.CurrentRoute, &st.ExpectedRoute, &st.State,
 		&st.ConsecutiveMismatch, &st.ConsecutiveRecovery, &notifiedInt, &lastChecked, &st.UpdatedAt,
 	)
+	hasValidExisting := !errors.Is(err, sql.ErrNoRows) &&
+		strings.TrimSpace(st.CurrentRoute) != "" &&
+		!strings.EqualFold(st.CurrentRoute, "UNKNOWN")
+
 	if errors.Is(err, sql.ErrNoRows) {
 		st = ReturnRouteStateRow{
 			NodeUUID:      nodeUUID,
@@ -1485,38 +2356,51 @@ func (s *Service) ProcessReturnRouteCheck(ctx context.Context, nodeUUID, targetI
 	if expectedRoute != "" {
 		st.ExpectedRoute = expectedRoute
 	}
-	st.CurrentRoute = detectedRoute
 	st.LastCheckedAt = nowStr
 	st.UpdatedAt = nowStr
 
 	notifyAction := ""
-	isMatch := st.ExpectedRoute == "" || strings.EqualFold(detectedRoute, st.ExpectedRoute)
-	if !isMatch {
-		st.ConsecutiveMismatch++
-		st.ConsecutiveRecovery = 0
-		if st.ConsecutiveMismatch >= switchConfirm {
-			st.State = "switched"
-			if !st.NotifiedAnomaly {
-				// Edge-triggered: notify STRICTLY ONCE per anomaly until recovered!
-				st.NotifiedAnomaly = true
-				notifyAction = "switched"
-			}
-		}
-	} else {
-		st.ConsecutiveMismatch = 0
-		if st.NotifiedAnomaly || st.State == "switched" {
-			st.ConsecutiveRecovery++
-			if st.ConsecutiveRecovery >= recoveryConfirm {
-				st.State = "normal"
-				st.ConsecutiveRecovery = 0
-				if st.NotifiedAnomaly {
-					st.NotifiedAnomaly = false
-					notifyAction = "recovered"
+	if confidence == "high" {
+		st.CurrentRoute = detectedRoute
+		isMatch := st.ExpectedRoute == "" || strings.EqualFold(detectedRoute, st.ExpectedRoute)
+		if !isMatch {
+			st.ConsecutiveMismatch++
+			st.ConsecutiveRecovery = 0
+			if st.ConsecutiveMismatch >= switchConfirm {
+				st.State = "switched"
+				if !st.NotifiedAnomaly {
+					// Edge-triggered: notify STRICTLY ONCE per anomaly until recovered!
+					st.NotifiedAnomaly = true
+					notifyAction = "switched"
 				}
 			}
 		} else {
-			st.State = "normal"
+			st.ConsecutiveMismatch = 0
+			if st.NotifiedAnomaly || st.State == "switched" {
+				st.ConsecutiveRecovery++
+				if st.ConsecutiveRecovery >= recoveryConfirm {
+					st.State = "normal"
+					st.ConsecutiveRecovery = 0
+					if st.NotifiedAnomaly {
+						st.NotifiedAnomaly = false
+						notifyAction = "recovered"
+					}
+				}
+			} else {
+				st.State = "normal"
+				st.ConsecutiveRecovery = 0
+			}
+		}
+	} else {
+		// Low confidence ("partial" or "none"): never advance mismatch, trigger alerts, or change NotifiedAnomaly.
+		if !hasValidExisting {
+			st.CurrentRoute = detectedRoute
+			st.State = "observing"
+			st.ConsecutiveMismatch = 0
 			st.ConsecutiveRecovery = 0
+			st.NotifiedAnomaly = false
+		} else if confidence == "partial" && st.State != "normal" && isLowConfidenceRouteLabel(st.CurrentRoute) {
+			st.CurrentRoute = detectedRoute
 		}
 	}
 
@@ -1809,13 +2693,191 @@ func (s *Service) ListReturnRouteStates(ctx context.Context, nodeUUID string) ([
 
 // --- HTTP Handlers for Alert Rules, Events & Return Route States ---
 
+// CarrierReturnRouteSummary represents the aggregated best/alert-preserving return-route verdict
+// across multiple city targets sharing the same (node_uuid, isp, ip_version).
+type CarrierReturnRouteSummary struct {
+	NodeUUID         string `json:"node_uuid"`
+	ISP              string `json:"isp"`
+	IPVersion        int    `json:"ip_version"`
+	Route            string `json:"route"`
+	State            string `json:"state"`
+	OK               bool   `json:"ok"`
+	SourceTargetID   string `json:"source_target_id"`
+	SourceTargetName string `json:"source_target_name,omitempty"`
+	FallbackUsed     bool   `json:"fallback_used,omitempty"`
+	TotalTargets     int    `json:"total_targets"`
+	HighConfTargets  int    `json:"high_conf_targets"`
+	LastCheckedAt    string `json:"last_checked_at,omitempty"`
+}
+
+func carrierISPSortRank(isp string) int {
+	switch normalizeISP(isp) {
+	case "telecom":
+		return 0
+	case "unicom":
+		return 1
+	case "mobile":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func returnRouteAggregatePriority(rs ReturnRouteStateRow) int {
+	route := strings.TrimSpace(rs.CurrentRoute)
+	isUnknown := route == "" || strings.EqualFold(route, "UNKNOWN")
+	lowConf := isLowConfidenceRouteLabel(route)
+
+	if strings.EqualFold(rs.State, "suspected_blocked") || (!lowConf && strings.EqualFold(rs.State, "switched")) {
+		return 1
+	}
+	if !lowConf && (strings.EqualFold(rs.State, "normal") || strings.EqualFold(rs.State, "ok")) {
+		return 2
+	}
+	if !isUnknown && (lowConf || strings.EqualFold(rs.State, "observing")) {
+		return 3
+	}
+	return 4
+}
+
+// AggregateCarrierReturnRoutes selects the best/alert-preserving return-route verdict
+// per (node_uuid, isp, ip_version), keeping orphan or non-ISP rows standalone.
+func AggregateCarrierReturnRoutes(states []ReturnRouteStateRow, targets map[string]MonitorTarget) []CarrierReturnRouteSummary {
+	type groupKey struct {
+		nodeUUID string
+		isp      string
+		ipVer    int
+		orphan   bool
+		targetID string
+	}
+	type groupEntry struct {
+		key         groupKey
+		displayISP  string
+		rows        []ReturnRouteStateRow
+	}
+
+	groups := make(map[groupKey]*groupEntry, len(states))
+	for _, rs := range states {
+		t, ok := targets[rs.TargetID]
+		normISP := ""
+		if ok {
+			normISP = normalizeISP(t.ISP)
+		}
+
+		var k groupKey
+		var dispISP string
+		if !ok || normISP == "" {
+			ipVer := 4
+			if ok && t.IPVersion == 6 {
+				ipVer = 6
+			}
+			dispISP = rs.TargetID
+			if ok && strings.TrimSpace(t.Name) != "" {
+				dispISP = strings.TrimSpace(t.Name)
+			}
+			k = groupKey{
+				nodeUUID: rs.NodeUUID,
+				isp:      dispISP,
+				ipVer:    ipVer,
+				orphan:   true,
+				targetID: rs.TargetID,
+			}
+		} else {
+			ipVer := t.IPVersion
+			if ipVer != 6 {
+				ipVer = 4
+			}
+			dispISP = normISP
+			k = groupKey{
+				nodeUUID: rs.NodeUUID,
+				isp:      normISP,
+				ipVer:    ipVer,
+			}
+		}
+
+		g, exists := groups[k]
+		if !exists {
+			g = &groupEntry{key: k, displayISP: dispISP}
+			groups[k] = g
+		}
+		g.rows = append(g.rows, rs)
+	}
+
+	out := make([]CarrierReturnRouteSummary, 0, len(groups))
+	for _, g := range groups {
+		highConf := 0
+		best := g.rows[0]
+		bestPrio := returnRouteAggregatePriority(best)
+		for _, rs := range g.rows {
+			if !isLowConfidenceRouteLabel(rs.CurrentRoute) {
+				highConf++
+			}
+			p := returnRouteAggregatePriority(rs)
+			if p < bestPrio ||
+				(p == bestPrio && rs.LastCheckedAt > best.LastCheckedAt) ||
+				(p == bestPrio && rs.LastCheckedAt == best.LastCheckedAt && rs.TargetID < best.TargetID) {
+				best = rs
+				bestPrio = p
+			}
+		}
+		total := len(g.rows)
+		isUnknown := strings.TrimSpace(best.CurrentRoute) == "" || strings.EqualFold(best.CurrentRoute, "UNKNOWN")
+		okState := !isUnknown && (strings.EqualFold(best.State, "normal") || strings.EqualFold(best.State, "ok"))
+		srcName := ""
+		if t, ok := targets[best.TargetID]; ok {
+			srcName = t.Name
+		}
+		out = append(out, CarrierReturnRouteSummary{
+			NodeUUID:         g.key.nodeUUID,
+			ISP:              g.displayISP,
+			IPVersion:        g.key.ipVer,
+			Route:            best.CurrentRoute,
+			State:            best.State,
+			OK:               okState,
+			SourceTargetID:   best.TargetID,
+			SourceTargetName: srcName,
+			FallbackUsed:     total > 1 && highConf > 0 && highConf < total,
+			TotalTargets:     total,
+			HighConfTargets:  highConf,
+			LastCheckedAt:    best.LastCheckedAt,
+		})
+	}
+
+	slices.SortFunc(out, func(a, b CarrierReturnRouteSummary) int {
+		if c := cmp.Compare(a.NodeUUID, b.NodeUUID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(carrierISPSortRank(a.ISP), carrierISPSortRank(b.ISP)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ISP, b.ISP); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.IPVersion, b.IPVersion); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.SourceTargetID, b.SourceTargetID)
+	})
+	return out
+}
+
 func (s *Service) handleListReturnRouteStates(w http.ResponseWriter, r *http.Request) {
 	items, err := s.ListReturnRouteStates(r.Context(), r.URL.Query().Get("node_uuid"))
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	targetMap := make(map[string]MonitorTarget)
+	if targets, err := s.ListMonitorTargets(r.Context(), ""); err == nil {
+		for _, t := range targets {
+			targetMap[t.ID] = t
+		}
+	}
+	aggregated := AggregateCarrierReturnRoutes(items, targetMap)
+	apierr.WriteJSON(w, http.StatusOK, map[string]any{
+		"items":      items,
+		"aggregated": aggregated,
+	})
 }
 
 func (s *Service) handleListAlertRules(w http.ResponseWriter, r *http.Request) {

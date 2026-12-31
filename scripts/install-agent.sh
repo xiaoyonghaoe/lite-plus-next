@@ -13,7 +13,7 @@ AGENT_TOKEN=""
 RUN_USER="lite-agent"
 INSTALL_DIR="/opt/lite-plus-agent"
 SERVICE_NAME="lite-plus-agent"
-BIN_PATH="/usr/local/bin/lite-agent"
+SYMLINK_PATH="/usr/local/bin/lite-agent"
 CAPS="CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE"
 IGNORE_CERT="0"
 IP_FROM_NIC="0"
@@ -108,6 +108,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+INSTALL_DIR="${INSTALL_DIR%/}"
+BIN_PATH="${INSTALL_DIR}/bin/lite-agent"
+GUARD_PATH="${INSTALL_DIR}/bin/prestart-guard.sh"
+
 if [ "$(id -u)" -ne 0 ]; then
   log_err "请使用 root 权限或 sudo 运行此脚本"
   exit 1
@@ -146,7 +150,7 @@ do_uninstall() {
   systemctl disable "${SERVICE_NAME}.service" lite-plus-firewall.service 2>/dev/null || true
   rm -f "/etc/systemd/system/${SERVICE_NAME}.service" /etc/systemd/system/lite-plus-firewall.service
   systemctl daemon-reload
-  rm -f "$BIN_PATH"
+  rm -f "$BIN_PATH" "$GUARD_PATH" "$SYMLINK_PATH"
 
   if [ "$PURGE" = "1" ]; then
     rm -rf "$INSTALL_DIR" /etc/sysctl.d/zzz-lite-plus-tuning.conf /etc/systemd/journald.conf.d/99-lite-plus-limit.conf
@@ -190,6 +194,54 @@ compute_sha256() {
   fi
 }
 
+write_prestart_guard() {
+  mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/upgrade"
+  cat >"${GUARD_PATH}" <<EOF
+#!/bin/sh
+set -eu
+DATA_DIR="${INSTALL_DIR}"
+STATE_FILE="\${DATA_DIR}/upgrade/state.json"
+LIVE_BIN="\${DATA_DIR}/bin/lite-agent"
+BAK_BIN="\${DATA_DIR}/bin/lite-agent.bak"
+
+[ -f "\$STATE_FILE" ] || exit 0
+
+STATUS=\$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$STATE_FILE" | head -n 1)
+[ "\$STATUS" = "verifying" ] || exit 0
+
+ATTEMPTS=\$(sed -n 's/.*"attempts"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "\$STATE_FILE" | head -n 1)
+MAX_ATTEMPTS=\$(sed -n 's/.*"max_attempts"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "\$STATE_FILE" | head -n 1)
+FROM_VER=\$(sed -n 's/.*"from_version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$STATE_FILE" | head -n 1)
+TO_VER=\$(sed -n 's/.*"to_version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$STATE_FILE" | head -n 1)
+SHA=\$(sed -n 's/.*"staged_sha256"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$STATE_FILE" | head -n 1)
+
+ATTEMPTS=\${ATTEMPTS:-0}
+MAX_ATTEMPTS=\${MAX_ATTEMPTS:-2}
+NEXT=\$((ATTEMPTS + 1))
+NOW=\$(date +%s 2>/dev/null || echo 0)
+
+if [ "\$NEXT" -gt "\$MAX_ATTEMPTS" ]; then
+  if [ -f "\$BAK_BIN" ]; then
+    mv -f "\$BAK_BIN" "\$LIVE_BIN"
+    chmod 0755 "\$LIVE_BIN" || true
+  fi
+  cat >"\${STATE_FILE}.tmp" <<JSON
+{"status":"rolled_back","from_version":"\${FROM_VER}","to_version":"\${TO_VER}","attempts":\${NEXT},"max_attempts":\${MAX_ATTEMPTS},"error":"new binary crashed repeatedly on boot; prestart guard automatically restored previous version","updated_at_unix":\${NOW}}
+JSON
+  mv -f "\${STATE_FILE}.tmp" "\$STATE_FILE"
+  exit 0
+fi
+
+cat >"\${STATE_FILE}.tmp" <<JSON
+{"status":"verifying","from_version":"\${FROM_VER}","to_version":"\${TO_VER}","staged_sha256":"\${SHA}","attempts":\${NEXT},"max_attempts":\${MAX_ATTEMPTS},"updated_at_unix":\${NOW}}
+JSON
+mv -f "\${STATE_FILE}.tmp" "\$STATE_FILE"
+exit 0
+EOF
+  chown "${RUN_USER}:${RUN_USER}" "${GUARD_PATH}"
+  chmod 0755 "${GUARD_PATH}"
+}
+
 install_binary() {
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
@@ -230,17 +282,33 @@ install_binary() {
     log_warn "已显式指定 --allow-unverified，跳过自定义 URL 的 SHA256 校验"
   fi
 
-  chown root:root "${TMP_DIR}/${AGENT_ASSET}"
+  mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/upgrade"
+  if id -u "$RUN_USER" >/dev/null 2>&1; then
+    chown -R "${RUN_USER}:${RUN_USER}" "${INSTALL_DIR}/bin" "${INSTALL_DIR}/upgrade"
+    chown "${RUN_USER}:${RUN_USER}" "${TMP_DIR}/${AGENT_ASSET}"
+  fi
   chmod 0755 "${TMP_DIR}/${AGENT_ASSET}"
   mv -f "${TMP_DIR}/${AGENT_ASSET}" "$BIN_PATH"
-  if command -v setcap >/dev/null 2>&1; then
-    setcap cap_net_bind_service,cap_net_admin,cap_net_raw=ep "$BIN_PATH" || true
-  fi
+  ln -sfn "$BIN_PATH" "$SYMLINK_PATH"
 }
 
 if [ "$ACTION" = "upgrade" ]; then
   install_binary
-  if systemctl cat "${SERVICE_NAME}.service" >/dev/null 2>&1 || [ -f "/etc/systemd/system/${SERVICE_NAME}.service" ]; then
+  write_prestart_guard
+  UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+  if [ -f "$UNIT_FILE" ]; then
+    # Migrate legacy /usr/local/bin/lite-agent unit to non-root self-upgradeable bin path + ExecStartPre guard
+    if grep -q "ExecStart=/usr/local/bin/lite-agent" "$UNIT_FILE"; then
+      sed -i "s|ExecStart=/usr/local/bin/lite-agent|ExecStart=${BIN_PATH}|g" "$UNIT_FILE"
+    fi
+    if ! grep -q "ExecStartPre=" "$UNIT_FILE"; then
+      sed -i "/^ExecStart=/i ExecStartPre=/bin/sh ${GUARD_PATH}" "$UNIT_FILE"
+    fi
+    systemctl daemon-reload
+    systemctl restart "${SERVICE_NAME}.service"
+    log_ok "Lite-Plus Agent (${SERVICE_NAME}) 已原地升级并启用非 root 面板自升级能力"
+    exit 0
+  elif systemctl cat "${SERVICE_NAME}.service" >/dev/null 2>&1; then
     systemctl restart "${SERVICE_NAME}.service"
     log_ok "Lite-Plus Agent (${SERVICE_NAME}) 已原地升级并重启完成"
     exit 0
@@ -337,14 +405,15 @@ ensure_firewall_deps() {
 # Ensure nftables & setcap are installed before setting capabilities and service units
 ensure_firewall_deps
 
-# Create dedicated non-root system user & data directories
+# Create dedicated non-root system user & data directories (including self-upgrade bin & state dirs)
 id -u "$RUN_USER" >/dev/null 2>&1 || useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin "$RUN_USER"
-mkdir -p "${INSTALL_DIR}/certs" "${INSTALL_DIR}/geodata" "${INSTALL_DIR}/decoy"
+mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/upgrade" "${INSTALL_DIR}/certs" "${INSTALL_DIR}/geodata" "${INSTALL_DIR}/decoy"
 chown -R "${RUN_USER}:${RUN_USER}" "$INSTALL_DIR"
 chmod 0750 "$INSTALL_DIR"
 
-# Install read-only root:root 0755 binary
+# Install non-root self-upgradeable binary and Layer-3 ExecStartPre rollback guard
 install_binary
+write_prestart_guard
 
 EXTRA_ARGS=""
 if [ "$IGNORE_CERT" = "1" ]; then
@@ -376,6 +445,7 @@ Environment=LITE_AGENT_ENDPOINT=${WS_ENDPOINT}
 Environment=LITE_AGENT_TOKEN=${AGENT_TOKEN}
 Environment=CF_ACCESS_CLIENT_ID=${CF_ACCESS_ID}
 Environment=CF_ACCESS_CLIENT_SECRET=${CF_ACCESS_SECRET}
+ExecStartPre=/bin/sh ${GUARD_PATH}
 ExecStart=${BIN_PATH} --data-dir=${INSTALL_DIR}${EXTRA_ARGS}
 Restart=always
 RestartSec=3

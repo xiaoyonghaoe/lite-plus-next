@@ -98,6 +98,8 @@ func (m *Manager) Certs() *CertManager       { return m.certs }
 func (m *Manager) SingVersion() string       { return m.singRunner.Version() }
 func (m *Manager) XrayVersion() string       { return m.xrayRunner.Version() }
 func (m *Manager) DualStackOverlap() bool    { return m.canOverlap }
+func (m *Manager) ActiveBusinessConns() int  { return m.interceptor.ActiveConnCount() }
+func (m *Manager) IdleSeconds() int          { return m.interceptor.IdleSeconds() }
 
 // RestoreLastGoodSnapshot loads proxy-snapshot.json from disk and applies it on Agent boot.
 func (m *Manager) RestoreLastGoodSnapshot(ctx context.Context) error {

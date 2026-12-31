@@ -170,9 +170,10 @@ type authCredMapping struct {
 // - atomic byte accounting flushed every 64 KiB / 2s / conn close
 // - eTLD+1 root domain normalization (2048-key cap, Top-30 report) & (inbound_id, virtual_inbound_id) ledger
 type Interceptor struct {
-	layout  *agentrt.Layout
-	statsOn atomic.Bool
-	nowFn   func() time.Time
+	layout         *agentrt.Layout
+	statsOn        atomic.Bool
+	lastActivityAt atomic.Int64
+	nowFn          func() time.Time
 
 	mu          sync.RWMutex
 	policies    map[string]*userPolicy
@@ -216,8 +217,32 @@ func NewInterceptor(layout *agentrt.Layout) *Interceptor {
 		domainDeltas: make(map[domainKey]*byteCounter),
 	}
 	in.statsOn.Store(true)
+	in.lastActivityAt.Store(now.Unix())
 	in.loadDenyLists()
 	return in
+}
+
+// ActiveConnCount returns the exact number of currently open proxy sessions/connections
+// across all embedded cores (including both end-user traffic and internal __relay traffic).
+func (in *Interceptor) ActiveConnCount() int {
+	in.mu.RLock()
+	n := len(in.activeConns)
+	in.mu.RUnlock()
+	return n
+}
+
+// IdleSeconds returns how many consecutive seconds the proxy has had zero active connections
+// and zero transferred bytes. Returns 0 whenever any proxy connection is currently open.
+func (in *Interceptor) IdleSeconds() int {
+	if in.ActiveConnCount() > 0 {
+		return 0
+	}
+	last := in.lastActivityAt.Load()
+	now := in.nowFn().Unix()
+	if last <= 0 || now <= last {
+		return 0
+	}
+	return int(now - last)
 }
 
 // SetStatsEnabled toggles domain/traffic stats collection (lock-free fast path when disabled).
@@ -574,6 +599,7 @@ func (in *Interceptor) authorizeLocked(userID, pubIP string, now int64) (*tokenB
 
 func (in *Interceptor) registerSessionLocked(sess activeSession, userID, pubIP string, now int64) {
 	in.activeConns[sess] = activeConnEntry{sess: sess, userID: userID, ip: pubIP}
+	in.lastActivityAt.Store(now)
 	if pubIP != "" && userID != "" && !wsproto.IsInternalRelayUser(userID) && !wsproto.IsInternalBridgeTag(userID) {
 		if in.userIPRefs[userID] == nil {
 			in.userIPRefs[userID] = make(map[string]int)
@@ -696,6 +722,7 @@ func (in *Interceptor) recordFlush(meta ConnMeta, rootDomain string, up, down in
 	if up <= 0 && down <= 0 {
 		return false
 	}
+	in.lastActivityAt.Store(in.nowFn().Unix())
 	// Exempt system-managed internal relay & cross-core bridge traffic from user quota,
 	// traffic stats, and domain heatmaps so relayed traffic is accounted once at the entry inbound only.
 	if wsproto.IsInternalRelayUser(meta.UserID) || wsproto.IsInternalBridgeTag(meta.InboundID) || wsproto.IsInternalBridgeTag(meta.UserID) {
@@ -761,6 +788,7 @@ func (in *Interceptor) releaseSession(c activeSession) {
 	entry, ok := in.activeConns[c]
 	if ok {
 		delete(in.activeConns, c)
+		in.lastActivityAt.Store(in.nowFn().Unix())
 		if entry.ip != "" {
 			if refs := in.userIPRefs[entry.userID]; refs != nil {
 				refs[entry.ip]--

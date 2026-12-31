@@ -24,6 +24,19 @@ func NewLayout(dataDir string) *Layout {
 func (l *Layout) CertsDir() string         { return filepath.Join(l.Root, "certs") }
 func (l *Layout) GeodataDir() string       { return filepath.Join(l.Root, "geodata") }
 func (l *Layout) DecoyDir() string         { return filepath.Join(l.Root, "decoy") }
+func (l *Layout) BinDir() string           { return filepath.Join(l.Root, "bin") }
+func (l *Layout) UpgradeDir() string       { return filepath.Join(l.Root, "upgrade") }
+func (l *Layout) AgentBinaryPath() string  { return filepath.Join(l.BinDir(), "lite-agent") }
+func (l *Layout) AgentNewBinaryPath() string {
+	return filepath.Join(l.BinDir(), "lite-agent.new")
+}
+func (l *Layout) AgentBackupBinaryPath() string {
+	return filepath.Join(l.BinDir(), "lite-agent.bak")
+}
+func (l *Layout) UpgradeStatePath() string { return filepath.Join(l.UpgradeDir(), "state.json") }
+func (l *Layout) PreStartGuardPath() string {
+	return filepath.Join(l.BinDir(), "prestart-guard.sh")
+}
 func (l *Layout) PendingUsagePath() string { return filepath.Join(l.Root, "pending-usage.json") }
 func (l *Layout) NetStaticPath() string    { return filepath.Join(l.Root, "net_static.json") }
 func (l *Layout) FirewallBootPath() string { return filepath.Join(l.Root, "firewall-boot.nft") }
@@ -47,6 +60,8 @@ func (l *Layout) EnsureDirs() error {
 		{l.CertsDir(), 0o750},
 		{l.GeodataDir(), 0o750},
 		{l.DecoyDir(), 0o750},
+		{l.BinDir(), 0o750},
+		{l.UpgradeDir(), 0o750},
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d.path, d.perm); err != nil {

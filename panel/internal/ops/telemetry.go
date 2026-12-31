@@ -72,6 +72,10 @@ type nodeTelemetry struct {
 	lastIPv6           string
 	lastRegion         string
 	lastCapsJSON       string
+	lastAgentVersion   string
+	lastUpgradeStatus  string
+	lastStagedVersion  string
+	lastUpgradeError   string
 	lastOnline         bool
 }
 
@@ -123,6 +127,10 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 			(payload.PublicIPv6 != "" && payload.PublicIPv6 != prevNT.lastIPv6) ||
 			(payload.Region != "" && payload.Region != prevNT.lastRegion) ||
 			(capsBytes != "{}" && capsBytes != prevNT.lastCapsJSON) ||
+			(payload.AgentVersion != "" && payload.AgentVersion != prevNT.lastAgentVersion) ||
+			(payload.UpgradeState != "" && payload.UpgradeState != prevNT.lastUpgradeStatus) ||
+			(payload.StagedVersion != prevNT.lastStagedVersion) ||
+			(payload.UpgradeError != prevNT.lastUpgradeError) ||
 			!prevNT.lastOnline {
 			metaChanged = true
 		}
@@ -167,12 +175,21 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 				ipv6 = CASE WHEN ? != '' THEN ? ELSE ipv6 END,
 				region = CASE WHEN ? != '' THEN ? ELSE region END,
 				capabilities_json = CASE WHEN ? != '{}' THEN ? ELSE capabilities_json END,
+				agent_version = CASE WHEN ? != '' THEN ? ELSE agent_version END,
+				upgrade_status = CASE WHEN ? != '' THEN ? ELSE upgrade_status END,
+				upgrade_staged_version = CASE WHEN ? != '' THEN ? ELSE upgrade_staged_version END,
+				upgrade_error = CASE WHEN ? != '' THEN ? WHEN ? = 'idle' THEN '' ELSE upgrade_error END,
 				online = 1,
 				last_seen_at = ?,
 				updated_at = ?
 			WHERE uuid = ?
 		`, payload.PublicIPv4, payload.PublicIPv4, payload.PublicIPv6, payload.PublicIPv6,
-			detectedRegion, detectedRegion, capsBytes, capsBytes, nowStr, nowStr, nodeUUID)
+			detectedRegion, detectedRegion, capsBytes, capsBytes,
+			payload.AgentVersion, payload.AgentVersion,
+			payload.UpgradeState, payload.UpgradeState,
+			payload.UpgradeState, payload.StagedVersion,
+			payload.UpgradeError, payload.UpgradeError, payload.UpgradeState,
+			nowStr, nowStr, nodeUUID)
 	}
 	if ipChanged {
 		s.mu.RLock()
@@ -253,6 +270,14 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 		}
 		if capsBytes != "{}" {
 			nt.lastCapsJSON = capsBytes
+		}
+		if payload.AgentVersion != "" {
+			nt.lastAgentVersion = payload.AgentVersion
+		}
+		if payload.UpgradeState != "" {
+			nt.lastUpgradeStatus = payload.UpgradeState
+			nt.lastStagedVersion = payload.StagedVersion
+			nt.lastUpgradeError = payload.UpgradeError
 		}
 	}
 	sample := MetricSample{Timestamp: now, Metrics: payload}
@@ -372,6 +397,8 @@ func (s *Service) HandleEventNotify(ctx context.Context, nodeUUID string, frame 
 				_, _ = s.BroadcastGroupBan(ctx, groupID, nodeUUID, ip, durSec, ev.Message)
 			}
 		}
+	case wsproto.EventAgentUpgradeResult:
+		s.handleAgentUpgradeResultEvent(ctx, nodeUUID, ev)
 	}
 
 	s.recordAudit(nil, "agent.event."+ev.Kind, "server", nodeUUID, audit.StatusOK, map[string]any{

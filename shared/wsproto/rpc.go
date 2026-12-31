@@ -30,8 +30,11 @@ const (
 	TypeProtectionBan           = "protection.ban"
 	TypeProtectionGroupSnapshot = "protection.group_snapshot"
 
-	// Agent Runtime Config RPC
-	TypeAgentConfigApply = "agent.config.apply"
+	// Agent Runtime Config & Self-Upgrade RPCs
+	TypeAgentConfigApply   = "agent.config.apply"
+	TypeAgentUpgradeStage  = "agent.upgrade.stage"
+	TypeAgentUpgradeApply  = "agent.upgrade.apply"
+	TypeAgentUpgradeCancel = "agent.upgrade.cancel"
 )
 
 // Locked adaptive metrics interval modes.
@@ -42,10 +45,11 @@ const (
 
 // Locked event.notify kinds.
 const (
-	EventPublicIPChanged  = "public_ip_changed"
-	EventFirewallTampered = "firewall_tampered"
-	EventCertReloaded     = "cert_reloaded"
-	EventProtectionHit    = "protection_hit"
+	EventPublicIPChanged    = "public_ip_changed"
+	EventFirewallTampered   = "firewall_tampered"
+	EventCertReloaded       = "cert_reloaded"
+	EventProtectionHit      = "protection_hit"
+	EventAgentUpgradeResult = "agent_upgrade_result"
 )
 
 // Locked 8 standardized outbound probe error categories (Spec Section 7.2).
@@ -90,10 +94,15 @@ type SystemMetricsPayload struct {
 	PublicIPv4   string        `json:"public_ipv4,omitempty"`
 	PublicIPv6   string        `json:"public_ipv6,omitempty"`
 	Region       string        `json:"region,omitempty"`
-	AgentVersion string        `json:"agent_version,omitempty"`
-	XrayVersion  string        `json:"xray_version,omitempty"`
-	SingVersion  string        `json:"sing_box_version,omitempty"`
-	Capabilities *AgentCaps    `json:"capabilities,omitempty"`
+	AgentVersion     string        `json:"agent_version,omitempty"`
+	XrayVersion      string        `json:"xray_version,omitempty"`
+	SingVersion      string        `json:"sing_box_version,omitempty"`
+	ActiveProxyConns int           `json:"active_proxy_conns,omitempty"`
+	IdleSeconds      int           `json:"idle_seconds,omitempty"`
+	UpgradeState     string        `json:"upgrade_state,omitempty"`
+	StagedVersion    string        `json:"staged_version,omitempty"`
+	UpgradeError     string        `json:"upgrade_error,omitempty"`
+	Capabilities     *AgentCaps    `json:"capabilities,omitempty"`
 }
 
 type GPUMetric struct {
@@ -111,6 +120,7 @@ type AgentCaps struct {
 	FirewallGeoIP   bool `json:"firewall_geoip,omitempty"`
 	Protection      bool `json:"protection"`
 	DualStackListen bool `json:"dual_stack_listen"`
+	SelfUpgrade     bool `json:"self_upgrade,omitempty"`
 }
 
 // UsageMetricsPayload carries 15s proxy traffic deltas, Top-30 root domains, and active IPs (metrics.usage).
@@ -469,6 +479,43 @@ type AgentConfigApplyPayload struct {
 	TrafficResetDay     int      `json:"traffic_reset_day,omitempty"`
 	TrafficResetTime    string   `json:"traffic_reset_time,omitempty"`
 	TrafficResetTZ      string   `json:"traffic_reset_tz,omitempty"`
+}
+
+// AgentUpgradeStagePayload instructs an Agent to download and pre-verify a new binary
+// without interrupting running proxy traffic (Phase 1 of zero-disruption two-phase upgrade).
+type AgentUpgradeStagePayload struct {
+	TargetVersion string `json:"target_version"`
+	DownloadURL   string `json:"download_url"`
+	FallbackURL   string `json:"fallback_url,omitempty"`
+	SHA256        string `json:"sha256"`
+}
+
+// AgentUpgradeApplyPayload instructs an Agent to switch to a staged binary immediately,
+// when idle (0 active proxy conns for idle_seconds), or inside a maintenance window.
+type AgentUpgradeApplyPayload struct {
+	TargetVersion string `json:"target_version"`
+	Mode          string `json:"mode"` // "immediate" | "idle" | "window" | "window_idle"
+	IdleSeconds   int    `json:"idle_seconds,omitempty"`
+	WindowStart   string `json:"window_start,omitempty"` // "HH:MM"
+	WindowEnd     string `json:"window_end,omitempty"`   // "HH:MM"
+	Timezone      string `json:"timezone,omitempty"`     // e.g. "Asia/Shanghai"
+	Force         bool   `json:"force,omitempty"`
+}
+
+// AgentUpgradeCancelPayload cancels any pending/armed upgrade watcher and removes staged artifacts.
+type AgentUpgradeCancelPayload struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+// AgentUpgradeAckResponse is returned by agent.upgrade.stage / apply / cancel RPCs.
+type AgentUpgradeAckResponse struct {
+	OK               bool   `json:"ok"`
+	State            string `json:"state"` // idle | staging | staged | waiting_idle | applying | verifying | rolled_back | failed
+	CurrentVersion   string `json:"current_version,omitempty"`
+	StagedVersion    string `json:"staged_version,omitempty"`
+	ActiveProxyConns int    `json:"active_proxy_conns,omitempty"`
+	IdleSeconds      int    `json:"idle_seconds,omitempty"`
+	Detail           string `json:"detail,omitempty"`
 }
 
 // GenericAckResponse is returned for mutating RPCs without custom payloads.

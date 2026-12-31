@@ -350,6 +350,7 @@ func (i *Instance) Start(ctx context.Context) {
 		i.Ops.StartSSHQueuePoller(bgCtx)
 		i.Ops.StartMonitorProbeLoop(bgCtx)
 		i.Ops.StartTrafficReportScheduler(bgCtx)
+		i.Ops.StartAgentUpgradeScheduler(bgCtx)
 		i.NodeMgt.StartCertRenewScheduler(bgCtx)
 		i.NodeMgt.StartGeoManifestScheduler(bgCtx)
 		i.NodeMgt.StartSNICatalogScheduler(bgCtx)

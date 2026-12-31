@@ -8,7 +8,8 @@ import (
 const (
 	DefaultServiceName = "lite-agent"
 	DefaultDataDir     = "/opt/lite-plus-agent"
-	DefaultBinaryPath  = "/usr/local/bin/lite-agent"
+	DefaultBinaryPath  = "/opt/lite-plus-agent/bin/lite-agent"
+	DefaultSymlinkPath = "/usr/local/bin/lite-agent"
 	DefaultUser        = "lite-agent"
 	DefaultGroup       = "lite-agent"
 )
@@ -34,8 +35,9 @@ func (p Params) withDefaults() Params {
 	if out.DataDir == "" {
 		out.DataDir = DefaultDataDir
 	}
+	out.DataDir = strings.TrimRight(out.DataDir, "/")
 	if out.BinaryPath == "" {
-		out.BinaryPath = DefaultBinaryPath
+		out.BinaryPath = out.DataDir + "/bin/lite-agent"
 	}
 	if out.ServiceName == "" {
 		out.ServiceName = DefaultServiceName
@@ -44,6 +46,56 @@ func (p Params) withDefaults() Params {
 		out.DownloadURL = "https://github.com/xiaoyonghaoe/lite-plus-next/releases/latest/download/lite-agent-linux-amd64"
 	}
 	return out
+}
+
+// RenderPreStartGuardScript renders the Layer-3 non-root POSIX shell crash-loop rollback guard
+// executed by systemd ExecStartPre before launching lite-agent.
+func RenderPreStartGuardScript(dataDir string) string {
+	dir := strings.TrimRight(strings.TrimSpace(dataDir), "/")
+	if dir == "" {
+		dir = DefaultDataDir
+	}
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+DATA_DIR="%s"
+STATE_FILE="${DATA_DIR}/upgrade/state.json"
+LIVE_BIN="${DATA_DIR}/bin/lite-agent"
+BAK_BIN="${DATA_DIR}/bin/lite-agent.bak"
+
+[ -f "$STATE_FILE" ] || exit 0
+
+STATUS=$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" | head -n 1)
+[ "$STATUS" = "verifying" ] || exit 0
+
+ATTEMPTS=$(sed -n 's/.*"attempts"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$STATE_FILE" | head -n 1)
+MAX_ATTEMPTS=$(sed -n 's/.*"max_attempts"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$STATE_FILE" | head -n 1)
+FROM_VER=$(sed -n 's/.*"from_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" | head -n 1)
+TO_VER=$(sed -n 's/.*"to_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" | head -n 1)
+SHA=$(sed -n 's/.*"staged_sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" | head -n 1)
+
+ATTEMPTS=${ATTEMPTS:-0}
+MAX_ATTEMPTS=${MAX_ATTEMPTS:-2}
+NEXT=$((ATTEMPTS + 1))
+NOW=$(date +%%s 2>/dev/null || echo 0)
+
+if [ "$NEXT" -gt "$MAX_ATTEMPTS" ]; then
+  if [ -f "$BAK_BIN" ]; then
+    mv -f "$BAK_BIN" "$LIVE_BIN"
+    chmod 0755 "$LIVE_BIN" || true
+  fi
+  cat >"${STATE_FILE}.tmp" <<JSON
+{"status":"rolled_back","from_version":"${FROM_VER}","to_version":"${TO_VER}","attempts":${NEXT},"max_attempts":${MAX_ATTEMPTS},"error":"new binary crashed repeatedly on boot; prestart guard automatically restored previous version","updated_at_unix":${NOW}}
+JSON
+  mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
+  exit 0
+fi
+
+cat >"${STATE_FILE}.tmp" <<JSON
+{"status":"verifying","from_version":"${FROM_VER}","to_version":"${TO_VER}","staged_sha256":"${SHA}","attempts":${NEXT},"max_attempts":${MAX_ATTEMPTS},"updated_at_unix":${NOW}}
+JSON
+mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
+exit 0
+`, dir)
 }
 
 // ComputeSysctlBufMax returns the Appendix A.3 3-tier adaptive socket buffer size in bytes:
@@ -121,6 +173,8 @@ func RenderSystemdUnit(raw Params) string {
 		b.WriteString("Environment=CF_ACCESS_CLIENT_ID=" + p.CFAccessClientID + "\n")
 		b.WriteString("Environment=CF_ACCESS_CLIENT_SECRET=" + p.CFAccessSecret + "\n")
 	}
+	guardPath := p.DataDir + "/bin/prestart-guard.sh"
+	b.WriteString("ExecStartPre=/bin/sh " + guardPath + "\n")
 	execCmd := p.BinaryPath + " --data-dir=" + p.DataDir
 	if p.InsecureTLS {
 		execCmd += " --insecure-tls"
@@ -217,27 +271,36 @@ fi
 }
 
 // RenderLinuxInstallScript renders the full Linux systemd installer with non-root user creation,
-// read-only root:root 0755 binary, sandbox units, and Appendix A.3 system tuning.
+// self-upgradeable non-root binary under <DataDir>/bin, ExecStartPre rollback guard,
+// sandbox units, and Appendix A.3 system tuning.
 func RenderLinuxInstallScript(raw Params) string {
 	p := raw.withDefaults()
 	dlURL := p.DownloadURL
 	if p.GitHubProxy != "" {
 		dlURL = strings.TrimRight(p.GitHubProxy, "/") + "/" + strings.TrimLeft(dlURL, "/")
 	}
+	guardPath := p.DataDir + "/bin/prestart-guard.sh"
 	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 
-# Create dedicated non-root system user & data directory
+# Create dedicated non-root system user & data directory (including self-upgrade bin & state dirs)
 id -u %s >/dev/null 2>&1 || useradd --system --home-dir %s --shell /usr/sbin/nologin %s
-mkdir -p %s/certs %s/geodata %s/decoy
+mkdir -p %s/bin %s/upgrade %s/certs %s/geodata %s/decoy
 chown -R %s:%s %s
 chmod 0750 %s
 
-# Install agent binary as root:root 0755 (tamper resistant)
+# Install non-root self-upgradeable agent binary under %s/bin (plus convenience symlink)
 curl -fsSL %q -o %s.tmp
-chown root:root %s.tmp
+chown %s:%s %s.tmp
 chmod 0755 %s.tmp
-mv %s.tmp %s
+mv -f %s.tmp %s
+ln -sfn %s %s
+
+# Install Layer-3 non-root crash-loop rollback guard
+cat >%s <<'GUARD'
+%sGUARD
+chown %s:%s %s
+chmod 0755 %s
 
 cat >/etc/systemd/system/%s.service <<'UNIT'
 %sUNIT
@@ -249,9 +312,17 @@ cat >/etc/systemd/system/lite-plus-firewall.service <<'FWUNIT'
 systemctl daemon-reload
 systemctl enable --now lite-plus-firewall.service %s.service
 `, DefaultUser, p.DataDir, DefaultUser,
-		p.DataDir, p.DataDir, p.DataDir,
+		p.DataDir, p.DataDir, p.DataDir, p.DataDir, p.DataDir,
 		DefaultUser, DefaultGroup, p.DataDir, p.DataDir,
-		dlURL, p.BinaryPath, p.BinaryPath, p.BinaryPath, p.BinaryPath, p.BinaryPath,
+		p.DataDir,
+		dlURL, p.BinaryPath,
+		DefaultUser, DefaultGroup, p.BinaryPath,
+		p.BinaryPath,
+		p.BinaryPath, p.BinaryPath,
+		p.BinaryPath, DefaultSymlinkPath,
+		guardPath, RenderPreStartGuardScript(p.DataDir),
+		DefaultUser, DefaultGroup, guardPath,
+		guardPath,
 		p.ServiceName, RenderSystemdUnit(p),
 		RenderFirewallBootUnit(p),
 		RenderLinuxTuningScript(),

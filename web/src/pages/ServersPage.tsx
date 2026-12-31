@@ -1,4 +1,16 @@
-import { Check, Copy, Globe, Pencil, Plus, RefreshCw, Search, Terminal, Trash2 } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  Check,
+  Copy,
+  Globe,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Terminal,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { confirmAction } from '@/components/ui/confirm-dialog';
@@ -17,6 +29,7 @@ import { AppSelect, type SelectOption } from '@/components/ui/select';
 import { SegmentedTabs, UnderlineTabs } from '@/components/ui/tabs';
 import { ApiClientError } from '../api/client';
 import {
+  useBatchUpgradeServersMutation,
   useCalibrateTrafficMutation,
   useDeleteServerMutation,
   useDetectServerRegionsMutation,
@@ -25,9 +38,10 @@ import {
   useRotateAgentTokenMutation,
   useServerInstallCommand,
   useServers,
+  useTriggerServerUpgradeMutation,
   useUpsertServerMutation,
 } from '../api/endpoints';
-import type { ServerItem } from '../api/types';
+import type { ServerItem, ServerUpgradeMode } from '../api/types';
 import { EmptyState, FeedbackBanner, KpiCard, LoadingBar } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { NumberInput } from '../components/ui/NumberInput';
@@ -44,7 +58,7 @@ import {
 } from '../lib/billing';
 import { copyText, formatBytes, formatDateShort, formatSpeed } from '../lib/format';
 
-type EditTab = 'basic' | 'traffic' | 'billing';
+type EditTab = 'basic' | 'traffic' | 'billing' | 'upgrade';
 
 interface ServerDraft {
   uuid?: string;
@@ -66,6 +80,77 @@ interface ServerDraft {
   billing_cycle_days: number;
   billing_expired_at: string;
   auto_renewal: boolean;
+  upgrade_mode: ServerUpgradeMode;
+  upgrade_auto_stage: boolean;
+  upgrade_idle_seconds: number;
+  upgrade_window_start: string;
+  upgrade_window_end: string;
+  upgrade_timezone: string;
+}
+
+const UPGRADE_MODE_OPTIONS: readonly SelectOption[] = [
+  { value: 'manual', label: '点击手动升级（默认 · 最稳妥）' },
+  { value: 'idle', label: '无活跃连接自动升级（空闲触发）' },
+  { value: 'window', label: '维护窗口自动升级（定时）' },
+  { value: 'window_idle', label: '维护窗口 + 无活跃连接自动升级' },
+  { value: 'immediate', label: '主控更新后自动滚动升级（逐台）' },
+];
+
+function formatVersionLabel(ver?: string): string {
+  const clean = (ver || '').trim();
+  if (!clean) return '';
+  return clean.startsWith('v') || clean.startsWith('V') ? clean : `v${clean}`;
+}
+
+function getUpgradeBadge(s: ServerItem): {
+  label: string;
+  variant: 'primary' | 'success' | 'warning' | 'error' | 'muted';
+  title?: string;
+} | null {
+  if (!s.online) return null;
+  const st = (s.upgrade_status || 'idle').toLowerCase();
+  if (st === 'staging') {
+    return { label: '预下载中...', variant: 'primary', title: '正在静默下载并校验新版 Agent，不影响当前连接' };
+  }
+  if (st === 'applying' || st === 'verifying') {
+    return { label: '升级验证中...', variant: 'primary', title: '正在切换新版并执行 30s 健康自检，异常将自动回滚' };
+  }
+  if (st === 'rolled_back') {
+    return { label: '已自动回滚', variant: 'error', title: s.upgrade_error || '新版启动异常，已自动回退到上一稳定版本' };
+  }
+  if (st === 'failed') {
+    return { label: '升级失败', variant: 'error', title: s.upgrade_error || '升级校验或下载失败，当前业务未受影响' };
+  }
+  if (st === 'waiting_idle') {
+    const conns = s.active_proxy_conns ?? 0;
+    return {
+      label: conns > 0 ? `待空闲 (${conns} 连接)` : `待空闲 (${s.idle_seconds ?? 0}s)`,
+      variant: 'warning',
+      title: `已预下载 ${formatVersionLabel(s.upgrade_staged_version)}，等待全部代理与中转连接归零并满足空闲阈值后自动切换`,
+    };
+  }
+  if (st === 'staged' && s.upgrade_staged_version) {
+    return {
+      label: `已就绪 ${formatVersionLabel(s.upgrade_staged_version)}`,
+      variant: 'success',
+      title: '新版已完成 SHA256 与离线预检，可随时点击「升级」在 1~3 秒内完成切换',
+    };
+  }
+  if (s.upgrade_available) {
+    if (!s.capabilities?.self_upgrade) {
+      return {
+        label: '旧目录需迁移',
+        variant: 'muted',
+        title: '当前节点仍运行在只读 /usr/local/bin，请先执行一次 install-agent.sh --upgrade 启用非 root 面板自升级',
+      };
+    }
+    return {
+      label: `可升级 ${formatVersionLabel(s.panel_version)}`,
+      variant: 'primary',
+      title: `当前 ${formatVersionLabel(s.agent_version)}，主控目标版本 ${formatVersionLabel(s.panel_version)}`,
+    };
+  }
+  return null;
 }
 
 const NUMBER_INPUT_CLASS =
@@ -232,6 +317,12 @@ const EMPTY_DRAFT: ServerDraft = {
   billing_cycle_days: 30,
   billing_expired_at: '',
   auto_renewal: false,
+  upgrade_mode: 'manual',
+  upgrade_auto_stage: true,
+  upgrade_idle_seconds: 180,
+  upgrade_window_start: '03:00',
+  upgrade_window_end: '05:00',
+  upgrade_timezone: 'Asia/Shanghai',
 };
 
 function toDraft(s: ServerItem): ServerDraft {
@@ -256,6 +347,12 @@ function toDraft(s: ServerItem): ServerDraft {
     billing_cycle_days: s.billing_cycle_days ?? 30,
     billing_expired_at: s.billing_expired_at ? s.billing_expired_at.slice(0, 10) : '',
     auto_renewal: s.auto_renewal,
+    upgrade_mode: s.upgrade_mode || 'manual',
+    upgrade_auto_stage: s.upgrade_auto_stage ?? true,
+    upgrade_idle_seconds: s.upgrade_idle_seconds ?? 180,
+    upgrade_window_start: s.upgrade_window_start || '03:00',
+    upgrade_window_end: s.upgrade_window_end || '05:00',
+    upgrade_timezone: s.upgrade_timezone || 'Asia/Shanghai',
   };
 }
 
@@ -268,6 +365,9 @@ export function ServersPage() {
   const resetCalibMutation = useResetTrafficCalibrationMutation();
   const rotateMutation = useRotateAgentTokenMutation();
   const detectRegionsMutation = useDetectServerRegionsMutation();
+  const upgradeMutation = useTriggerServerUpgradeMutation();
+  const batchUpgradeMutation = useBatchUpgradeServersMutation();
+  const [upgradingUuid, setUpgradingUuid] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [editOpen, setEditOpen] = useState(false);
@@ -358,6 +458,10 @@ export function ServersPage() {
   }, [servers, search]);
 
   const onlineCount = servers.filter((s) => s.online).length;
+  const upgradableServers = useMemo(
+    () => servers.filter((s) => s.online && s.upgrade_available && s.capabilities?.self_upgrade),
+    [servers],
+  );
   const totalMonthBytes = servers.reduce((acc, s) => acc + (s.month_used_bytes ?? 0), 0);
   const monthlyBillCnyMicros = useMemo(
     () =>
@@ -443,6 +547,12 @@ export function ServersPage() {
             ? ''
             : null,
         auto_renewal: draft.auto_renewal,
+        upgrade_mode: draft.upgrade_mode,
+        upgrade_auto_stage: draft.upgrade_auto_stage,
+        upgrade_idle_seconds: Math.max(30, Math.min(3600, Math.floor(draft.upgrade_idle_seconds || 180))),
+        upgrade_window_start: draft.upgrade_window_start.trim() || '03:00',
+        upgrade_window_end: draft.upgrade_window_end.trim() || '05:00',
+        upgrade_timezone: draft.upgrade_timezone.trim() || 'Asia/Shanghai',
       });
 
       if (shouldCalibrate && draft.uuid) {
@@ -505,6 +615,61 @@ export function ServersPage() {
     }
   };
 
+  const handleTriggerUpgrade = async (
+    srv: ServerItem,
+    action: 'stage' | 'apply' | 'cancel',
+    force = false,
+  ) => {
+    setErrorState(null);
+    setNotice(null);
+    if (action === 'apply') {
+      const conns = srv.active_proxy_conns ?? 0;
+      const targetTxt = formatVersionLabel(srv.panel_version || srv.upgrade_staged_version);
+      const ok = await confirmAction({
+        title: `升级节点 Agent · ${srv.name}`,
+        description:
+          conns > 0
+            ? `当前节点有 ${conns} 条活跃代理/中转连接。确认立即切换至 ${targetTxt} 并重启 Agent（预计中断 1~3 秒，启动失败将自动回滚并推送 Telegram 通知）？`
+            : `确认将节点「${srv.name}」切换至 ${targetTxt}（当前无活跃连接，预计耗时 1~3 秒，异常自动回滚）？`,
+        confirmText: '确认立即升级',
+      });
+      if (!ok) return;
+    }
+    setUpgradingUuid(srv.uuid);
+    try {
+      const res = await upgradeMutation.mutateAsync({
+        uuid: srv.uuid,
+        action,
+        force,
+      });
+      if (res.ack.ok) {
+        setNotice(`节点「${srv.name}」：${res.ack.detail || '升级指令已受理'}`);
+      } else {
+        setErrorState(new Error(res.ack.detail || '节点拒绝升级指令'));
+      }
+    } catch (err) {
+      setErrorState(err);
+    } finally {
+      setUpgradingUuid(null);
+    }
+  };
+
+  const handleBatchStageAll = async () => {
+    if (upgradableServers.length === 0) return;
+    setErrorState(null);
+    setNotice(null);
+    try {
+      const res = await batchUpgradeMutation.mutateAsync({
+        uuids: upgradableServers.map((s) => s.uuid),
+        action: 'stage',
+      });
+      const okCount = res.items.filter((i) => i.ok).length;
+      setNotice(`批量静默预下载完成：${okCount}/${res.items.length} 台节点已校验就绪（零中断）`);
+    } catch (err) {
+      setErrorState(err);
+    }
+  };
+
   const handleRotateToken = async (force = false) => {
     if (!installUuid) return;
     setErrorState(null);
@@ -552,6 +717,24 @@ export function ServersPage() {
             />
           </div>
           <div className="grid grid-cols-2 sm:flex items-center gap-2">
+            {upgradableServers.length > 0 && (
+              <Button
+                variant="outline"
+                className="w-full sm:w-auto justify-center border-primary/40 text-primary hover:bg-primary/10"
+                disabled={batchUpgradeMutation.isPending}
+                onClick={() => void handleBatchStageAll()}
+                title="后台静默预下载并校验新版 Agent（零业务中断）"
+              >
+                <ArrowUpCircle
+                  className={`h-3.5 w-3.5 shrink-0 ${batchUpgradeMutation.isPending ? 'animate-pulse' : ''}`}
+                />
+                <span>
+                  {batchUpgradeMutation.isPending
+                    ? '预下载中...'
+                    : `预下载新版 (${upgradableServers.length})`}
+                </span>
+              </Button>
+            )}
             <Button
               variant="outline"
               className="w-full sm:w-auto justify-center"
@@ -647,6 +830,16 @@ export function ServersPage() {
                   const resetTxt =
                     s.traffic_reset_day > 0 ? `每月 ${s.traffic_reset_day} 日重置` : '不重置';
                   const regionText = s.region_override || s.region;
+                  const upgradeBadge = getUpgradeBadge(s);
+                  const canQuickUpgrade = Boolean(
+                    s.online && s.upgrade_available && s.capabilities?.self_upgrade,
+                  );
+                  const isWaitingIdle = s.upgrade_status === 'waiting_idle';
+                  const isBusyUpgrade =
+                    upgradingUuid === s.uuid ||
+                    s.upgrade_status === 'staging' ||
+                    s.upgrade_status === 'applying' ||
+                    s.upgrade_status === 'verifying';
 
                   const ramDetail =
                     (s.mem_total_bytes ?? 0) > 0
@@ -670,11 +863,26 @@ export function ServersPage() {
                   return (
                     <TableRow key={s.uuid}>
                       <TableCell className="py-3 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-medium">
                             {regionText ? `${regionText} ` : ''}
                             {s.name}
                           </span>
+                          {s.agent_version && (
+                            <span className="text-[10px] font-mono text-muted-foreground">
+                              {formatVersionLabel(s.agent_version)}
+                            </span>
+                          )}
+                          {upgradeBadge && (
+                            <span title={upgradeBadge.title} className="inline-flex">
+                              <Pill
+                                variant={upgradeBadge.variant}
+                                className="text-[10px] px-1.5 py-0"
+                              >
+                                {upgradeBadge.label}
+                              </Pill>
+                            </span>
+                          )}
                           {s.hidden && (
                             <Pill variant="warning" className="text-[10px] px-1.5 py-0">
                               隐藏
@@ -766,6 +974,30 @@ export function ServersPage() {
 
                       <TableCell className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          {canQuickUpgrade && (
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              disabled={isBusyUpgrade}
+                              className="border-primary/40 text-primary hover:bg-primary/10"
+                              title={`点击立即升级至 ${formatVersionLabel(s.panel_version)}`}
+                              onClick={() => void handleTriggerUpgrade(s, 'apply', true)}
+                            >
+                              <ArrowUpCircle className="h-3 w-3" />
+                              <span>{isBusyUpgrade ? '处理中' : '升级'}</span>
+                            </Button>
+                          )}
+                          {isWaitingIdle && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={upgradingUuid === s.uuid}
+                              title="取消待空闲自动升级"
+                              onClick={() => void handleTriggerUpgrade(s, 'cancel')}
+                            >
+                              <XCircle className="h-3 w-3" />
+                            </Button>
+                          )}
                           <Button
                             variant="outline"
                             size="xs"
@@ -810,6 +1042,15 @@ export function ServersPage() {
               const resetTxt =
                 s.traffic_reset_day > 0 ? `每月 ${s.traffic_reset_day} 日重置` : '不重置';
               const regionDisplay = regionBadgeText(s.region_override || s.region);
+              const upgradeBadge = getUpgradeBadge(s);
+              const canQuickUpgrade = Boolean(
+                s.online && s.upgrade_available && s.capabilities?.self_upgrade,
+              );
+              const isBusyUpgrade =
+                upgradingUuid === s.uuid ||
+                s.upgrade_status === 'staging' ||
+                s.upgrade_status === 'applying' ||
+                s.upgrade_status === 'verifying';
               const cpuPct = Math.min(100, Math.max(0, s.cpu_pct ?? 0));
               const memPct = Math.min(100, Math.max(0, Math.round(s.mem_pct ?? 0)));
               const diskPct = Math.min(100, Math.max(0, Math.round(s.disk_pct ?? 0)));
@@ -834,6 +1075,21 @@ export function ServersPage() {
                         <span className="font-semibold text-[13px] text-foreground truncate">
                           {s.name}
                         </span>
+                        {s.agent_version && (
+                          <span className="text-[10px] font-mono text-muted-foreground">
+                            {formatVersionLabel(s.agent_version)}
+                          </span>
+                        )}
+                        {upgradeBadge && (
+                          <span title={upgradeBadge.title} className="inline-flex">
+                            <Pill
+                              variant={upgradeBadge.variant}
+                              className="text-[10px] px-1.5 py-0"
+                            >
+                              {upgradeBadge.label}
+                            </Pill>
+                          </span>
+                        )}
                         {s.hidden && (
                           <Pill variant="warning" className="text-[10px] px-1.5 py-0">
                             隐藏
@@ -971,39 +1227,57 @@ export function ServersPage() {
                   </div>
 
                   {/* Thumb-Friendly Footer Action Bar */}
-                  <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-border/70">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 w-full justify-center px-2 text-xs"
-                      onClick={() => {
-                        setInstallUuid(s.uuid);
-                        setInstallRawToken(null);
-                        setInstallGraceUntil(s.previous_token_expires_at ?? null);
-                        setConfirmForceRotate(false);
-                      }}
-                    >
-                      <Terminal className="h-3.5 w-3.5 shrink-0" />
-                      <span>部署命令</span>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 w-full justify-center px-2 text-xs"
-                      onClick={() => openEdit(s)}
-                    >
-                      <Pencil className="h-3.5 w-3.5 shrink-0" />
-                      <span>编辑</span>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 w-full justify-center px-2 text-xs border-destructive/30 text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
-                      onClick={() => void handleDelete(s)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                      <span>删除</span>
-                    </Button>
+                  <div className="space-y-2 pt-2.5 border-t border-border/70">
+                    {canQuickUpgrade && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusyUpgrade}
+                        className="h-8 w-full justify-center px-2 text-xs border-primary/40 text-primary hover:bg-primary/10"
+                        onClick={() => void handleTriggerUpgrade(s, 'apply', true)}
+                      >
+                        <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {isBusyUpgrade
+                            ? '正在升级...'
+                            : `立即升级 Agent → ${formatVersionLabel(s.panel_version)}`}
+                        </span>
+                      </Button>
+                    )}
+                    <div className="grid grid-cols-3 gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 w-full justify-center px-2 text-xs"
+                        onClick={() => {
+                          setInstallUuid(s.uuid);
+                          setInstallRawToken(null);
+                          setInstallGraceUntil(s.previous_token_expires_at ?? null);
+                          setConfirmForceRotate(false);
+                        }}
+                      >
+                        <Terminal className="h-3.5 w-3.5 shrink-0" />
+                        <span>部署命令</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 w-full justify-center px-2 text-xs"
+                        onClick={() => openEdit(s)}
+                      >
+                        <Pencil className="h-3.5 w-3.5 shrink-0" />
+                        <span>编辑</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 w-full justify-center px-2 text-xs border-destructive/30 text-[var(--error)] hover:text-[var(--error)] hover:bg-destructive/10"
+                        onClick={() => void handleDelete(s)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>删除</span>
+                      </Button>
+                    </div>
                   </div>
                 </Card>
               );
@@ -1027,6 +1301,7 @@ export function ServersPage() {
               { key: 'basic', label: '基础与 SSH 端口' },
               { key: 'traffic', label: '带宽与流量重置' },
               { key: 'billing', label: '到期时间与账单周期' },
+              { key: 'upgrade', label: 'Agent 升级策略' },
             ]}
           />
         }
@@ -1353,6 +1628,137 @@ export function ServersPage() {
                   ariaLabel="在线自动续费"
                 />
               </div>
+            </div>
+          </div>
+        )}
+
+        {editTab === 'upgrade' && (
+          <div className="space-y-3.5">
+            {editingServer && (
+              <div className="p-3.5 sm:p-4 rounded-xl border border-border bg-muted/35 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">当前节点版本与运行状态</div>
+                  <div className="flex items-center gap-1.5">
+                    {editingServer.agent_version && (
+                      <Pill variant="muted" className="font-mono text-[10px]">
+                        Agent {formatVersionLabel(editingServer.agent_version)}
+                      </Pill>
+                    )}
+                    {editingServer.panel_version && (
+                      <Pill variant="primary" className="font-mono text-[10px]">
+                        主控 {formatVersionLabel(editingServer.panel_version)}
+                      </Pill>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span>
+                    非 root 在线自升级：
+                    <strong className="text-foreground ml-1">
+                      {editingServer.capabilities?.self_upgrade ? '已就绪' : '未就绪（需执行一次 --upgrade 迁移）'}
+                    </strong>
+                  </span>
+                  {editingServer.online && (
+                    <span className="tabular-nums">
+                      当前活跃连接：{editingServer.active_proxy_conns ?? 0} 条 · 连续空闲：
+                      {editingServer.idle_seconds ?? 0}s
+                    </span>
+                  )}
+                </div>
+                {editingServer.upgrade_error && (
+                  <div className="p-2 rounded-lg soft-warning-box text-[11px]">
+                    最近异常：{editingServer.upgrade_error}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="p-3.5 sm:p-4 rounded-xl border border-border bg-muted/35 space-y-3">
+              <div className="font-semibold">节点升级触发策略（无需 root 提权）</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2 space-y-1.5">
+                  <Label className="text-muted-foreground">版本切换方式</Label>
+                  <AppSelect
+                    value={draft.upgrade_mode}
+                    onValueChange={(v) =>
+                      setDraft({ ...draft, upgrade_mode: v as ServerUpgradeMode })
+                    }
+                    options={UPGRADE_MODE_OPTIONS}
+                    ariaLabel="版本切换方式"
+                  />
+                </div>
+
+                {(draft.upgrade_mode === 'idle' || draft.upgrade_mode === 'window_idle') && (
+                  <div className="space-y-1.5">
+                    <Label className="text-muted-foreground">
+                      连续空闲判定时长（秒，30~3600）
+                    </Label>
+                    <NumberInput
+                      min={30}
+                      max={3600}
+                      value={draft.upgrade_idle_seconds}
+                      onChange={(v) => setDraft({ ...draft, upgrade_idle_seconds: v })}
+                      className={`${NUMBER_INPUT_CLASS} tabular-nums`}
+                    />
+                  </div>
+                )}
+
+                {(draft.upgrade_mode === 'window' || draft.upgrade_mode === 'window_idle') && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label className="text-muted-foreground">维护窗口开始（HH:MM）</Label>
+                      <Input
+                        type="text"
+                        value={draft.upgrade_window_start}
+                        onChange={(e) =>
+                          setDraft({ ...draft, upgrade_window_start: e.target.value })
+                        }
+                        placeholder="03:00"
+                        className="font-mono tabular-nums"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-muted-foreground">维护窗口结束（HH:MM）</Label>
+                      <Input
+                        type="text"
+                        value={draft.upgrade_window_end}
+                        onChange={(e) =>
+                          setDraft({ ...draft, upgrade_window_end: e.target.value })
+                        }
+                        placeholder="05:00"
+                        className="font-mono tabular-nums"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-muted-foreground">维护窗口时区</Label>
+                      <AppSelect
+                        value={draft.upgrade_timezone}
+                        onValueChange={(v) => setDraft({ ...draft, upgrade_timezone: v })}
+                        options={TRAFFIC_RESET_TZ_OPTIONS}
+                        ariaLabel="维护窗口时区"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-border">
+                <div className="min-w-0">
+                  <div className="font-medium">后台静默预下载与离线校验（推荐开启）</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    主控更新后自动将新版静默拉取到节点并完成 SHA256 与 --version 预检，零中断；点击或满足条件时 1~3 秒瞬切
+                  </div>
+                </div>
+                <Switch
+                  checked={draft.upgrade_auto_stage}
+                  onChange={(next) => setDraft({ ...draft, upgrade_auto_stage: next })}
+                  ariaLabel="后台静默预下载"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg soft-success-box text-[11px] leading-relaxed">
+              三重防变砖与 Telegram 通知：全程保持非 root 沙箱（NoNewPrivileges=true）；切换前执行离线预检、启动后 30 秒内未连回主控自动回滚旧版、连续崩溃由 systemd 非 root 守卫自动恢复，升级成功与自动回滚均实时推送 Telegram 通知。
             </div>
           </div>
         )}

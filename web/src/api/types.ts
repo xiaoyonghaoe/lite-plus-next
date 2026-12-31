@@ -13,7 +13,19 @@ export interface AgentCapabilities {
   firewall_version?: number;
   protection?: boolean;
   dual_stack_listen?: boolean;
+  self_upgrade?: boolean;
 }
+
+export type ServerUpgradeMode = 'manual' | 'idle' | 'window' | 'window_idle' | 'immediate';
+export type ServerUpgradeStatus =
+  | 'idle'
+  | 'staging'
+  | 'staged'
+  | 'waiting_idle'
+  | 'applying'
+  | 'verifying'
+  | 'rolled_back'
+  | 'failed';
 
 export interface ServerLatencySample {
   target_id: string;
@@ -76,11 +88,63 @@ export interface ServerItem {
   udp_conns?: number;
   processes?: number;
   agent_version?: string;
+  panel_version?: string;
+  upgrade_available?: boolean;
+  upgrade_mode?: ServerUpgradeMode;
+  upgrade_auto_stage?: boolean;
+  upgrade_idle_seconds?: number;
+  upgrade_window_start?: string;
+  upgrade_window_end?: string;
+  upgrade_timezone?: string;
+  upgrade_status?: ServerUpgradeStatus | string;
+  upgrade_staged_version?: string;
+  upgrade_error?: string;
+  active_proxy_conns?: number;
+  idle_seconds?: number;
   avg_latency_ms?: number;
   latencies?: ServerLatencySample[];
   token_grace_expires_at?: string | null;
   previous_token_expires_at?: string | null;
   capabilities?: AgentCapabilities;
+}
+
+export interface TriggerServerUpgradeRequest {
+  uuid: string;
+  action: 'stage' | 'apply' | 'cancel';
+  force?: boolean;
+  target_version?: string;
+}
+
+export interface TriggerServerUpgradeResponse {
+  server_uuid: string;
+  action: string;
+  target_version: string;
+  ack: {
+    ok: boolean;
+    state: string;
+    current_version: string;
+    staged_version?: string;
+    active_proxy_conns?: number;
+    idle_seconds?: number;
+    detail?: string;
+  };
+}
+
+export interface BatchUpgradeServersRequest {
+  uuids?: string[];
+  action: 'stage' | 'apply' | 'cancel';
+  force?: boolean;
+  target_version?: string;
+}
+
+export interface BatchUpgradeServersResponse {
+  items: Array<{
+    server_uuid: string;
+    server_name: string;
+    ok: boolean;
+    state?: string;
+    detail?: string;
+  }>;
 }
 
 export interface ServerInstallCommandResponse {

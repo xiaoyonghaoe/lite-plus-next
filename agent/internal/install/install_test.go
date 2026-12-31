@@ -1,6 +1,10 @@
 package install
 
 import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,6 +32,8 @@ func TestSystemdSandboxAndNonRootFirewallUnit(t *testing.T) {
 		"Environment=GOGC=50",
 		"Environment=AGENT_DATA_DIR=/opt/lite-plus-agent",
 		"Environment=XRAY_LOCATION_ASSET=/opt/lite-plus-agent/geodata",
+		"ExecStartPre=/bin/sh /opt/lite-plus-agent/bin/prestart-guard.sh",
+		"ExecStart=/opt/lite-plus-agent/bin/lite-agent --data-dir=/opt/lite-plus-agent",
 	}
 	for _, needle := range required {
 		if !strings.Contains(unit, needle) {
@@ -106,5 +112,62 @@ func TestAppendixA3TuningAndMultiPlatformInstallers(t *testing.T) {
 		if !strings.Contains(docker, want) {
 			t.Fatalf("docker compose missing %q", want)
 		}
+	}
+}
+
+func TestPreStartGuardCrashLoopRollback(t *testing.T) {
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	upgDir := filepath.Join(dir, "upgrade")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	if err := os.MkdirAll(upgDir, 0o755); err != nil {
+		t.Fatalf("mkdir upgrade: %v", err)
+	}
+
+	guardPath := filepath.Join(binDir, "prestart-guard.sh")
+	if err := os.WriteFile(guardPath, []byte(RenderPreStartGuardScript(dir)), 0o755); err != nil {
+		t.Fatalf("write guard: %v", err)
+	}
+	livePath := filepath.Join(binDir, "lite-agent")
+	bakPath := filepath.Join(binDir, "lite-agent.bak")
+	statePath := filepath.Join(upgDir, "state.json")
+
+	if err := os.WriteFile(livePath, []byte("broken-v3.2.0"), 0o755); err != nil {
+		t.Fatalf("write live: %v", err)
+	}
+	if err := os.WriteFile(bakPath, []byte("good-v3.0.0"), 0o755); err != nil {
+		t.Fatalf("write bak: %v", err)
+	}
+	if err := os.WriteFile(statePath, []byte(`{"status":"verifying","from_version":"3.0.0","to_version":"3.2.0","attempts":0,"max_attempts":2}`), 0o600); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+
+	runGuard := func() {
+		t.Helper()
+		out, err := exec.Command("/bin/sh", guardPath).CombinedOutput()
+		if err != nil {
+			t.Fatalf("prestart guard failed: %v (%s)", err, string(out))
+		}
+	}
+
+	// Attempt 1 & 2: stays in verifying, does not rollback yet.
+	runGuard()
+	runGuard()
+	gotLive, _ := os.ReadFile(livePath)
+	if !bytes.Equal(gotLive, []byte("broken-v3.2.0")) {
+		t.Fatalf("should not rollback on attempt 2, got %q", string(gotLive))
+	}
+
+	// Attempt 3 (> max_attempts=2): automatically restores .bak -> live and marks rolled_back.
+	runGuard()
+	gotLive, _ = os.ReadFile(livePath)
+	if !bytes.Equal(gotLive, []byte("good-v3.0.0")) {
+		t.Fatalf("expected rollback to good-v3.0.0 on attempt 3, got %q", string(gotLive))
+	}
+	gotState, _ := os.ReadFile(statePath)
+	if !strings.Contains(string(gotState), `"status":"rolled_back"`) || !strings.Contains(string(gotState), `"to_version":"3.2.0"`) {
+		t.Fatalf("expected rolled_back state file, got %s", string(gotState))
 	}
 }

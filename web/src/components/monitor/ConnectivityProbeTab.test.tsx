@@ -1,16 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { ApiClientError } from '../../api/client';
-import type { ConnectivityJobItem } from '../../api/types';
+import type { ConnectivityJobItem, ConnectivityJobSnapshot } from '../../api/types';
 import {
   buildDirectionalPairRows,
   buildMatrixModel,
+  canRetryConnectivityItem,
   compactNodeLabel,
+  connectivityItemKey,
   evaluatePairSymmetry,
   formatConnectivityApiError,
   formatMatrixCellTone,
   formatSymmetryStatus,
   isCompactMatrixMode,
   isHttpUrlDomainWarning,
+  mergeRetriedConnectivityItem,
   parseOptionalPort,
   POLL_RETRY_DELAYS_MS,
   resolveCapabilitiesBannerState,
@@ -515,5 +518,222 @@ describe('ConnectivityProbeTab helpers', () => {
 
     const canceled: ConnectivityJobItem = { source_uuid: 's5', status: 'canceled' };
     expect(resolveItemStatusBadge(canceled)).toEqual({ label: '已取消', variant: 'warning' });
+  });
+
+  it('builds stable connectivity item keys with and without target_uuid', () => {
+    expect(connectivityItemKey({ source_uuid: 'src-a', target_uuid: 'tgt-b' })).toBe(
+      'src-a::tgt-b',
+    );
+    expect(connectivityItemKey({ source_uuid: 'src-a' })).toBe('src-a::');
+    expect(connectivityItemKey({ source_uuid: 'src-a', target_uuid: '' })).toBe('src-a::');
+  });
+
+  it('determines retry eligibility for error, canceled, and partial failure items', () => {
+    expect(
+      canRetryConnectivityItem({
+        source_uuid: 'a',
+        target_uuid: 'b',
+        status: 'error',
+        error: 'AGENT_RPC_TIMEOUT',
+      }),
+    ).toBe(true);
+
+    expect(
+      canRetryConnectivityItem({
+        source_uuid: 'a',
+        target_uuid: 'b',
+        status: 'canceled',
+      }),
+    ).toBe(true);
+
+    // Partial failure: Ping ok:true + traceroute.error
+    expect(
+      canRetryConnectivityItem({
+        source_uuid: 'a',
+        target_ip: '1.1.1.1',
+        status: 'completed',
+        ping: {
+          target: '1.1.1.1',
+          ok: true,
+          avg_rtt_ms: 120,
+          min_rtt_ms: 118,
+          max_rtt_ms: 122,
+          loss_pct: 0,
+        },
+        traceroute: {
+          target: '1.1.1.1',
+          reached: false,
+          hops: [],
+          error: 'traceroute timed out',
+        },
+      }),
+    ).toBe(true);
+
+    // Partial failure: Ping ok:false + traceroute returned GSL / Zayo / Lumen
+    expect(
+      canRetryConnectivityItem({
+        source_uuid: 'a',
+        target_ip: '1.1.1.1',
+        status: 'completed',
+        ping: {
+          target: '1.1.1.1',
+          ok: false,
+          avg_rtt_ms: 0,
+          min_rtt_ms: 0,
+          max_rtt_ms: 0,
+          loss_pct: 100,
+        },
+        traceroute: {
+          target: '1.1.1.1',
+          reached: true,
+          hops: [
+            { ttl: 1, ip: '1.1.1.2', backbone: 'GSL', network_role: 'tier1' },
+            { ttl: 2, ip: '1.1.1.3', backbone: 'Zayo', network_role: 'tier1' },
+            { ttl: 3, ip: '1.1.1.4', backbone: 'Lumen', network_role: 'tier1' },
+          ],
+          transit_path: ['GSL', 'Zayo', 'Lumen'],
+        },
+      }),
+    ).toBe(true);
+
+    // Full success, running, and pending are not retryable
+    expect(
+      canRetryConnectivityItem({
+        source_uuid: 'a',
+        target_uuid: 'b',
+        status: 'completed',
+        ping: {
+          target: '1.1.1.1',
+          ok: true,
+          avg_rtt_ms: 35,
+          min_rtt_ms: 30,
+          max_rtt_ms: 40,
+          loss_pct: 0,
+        },
+        traceroute: { target: '1.1.1.1', reached: true, hops: [] },
+      }),
+    ).toBe(false);
+
+    expect(canRetryConnectivityItem({ source_uuid: 'a', status: 'running' })).toBe(false);
+    expect(canRetryConnectivityItem({ source_uuid: 'a', status: 'pending' })).toBe(false);
+  });
+
+  it('merges retried item in place, recalculates completed, and updates single-pair symmetry only', () => {
+    const fwd: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'b',
+      status: 'completed',
+      traceroute: { target: '2.2.2.2', reached: true, hops: [], transit_path: ['GSL', 'Zayo'] },
+    };
+    const bwdErr: ConnectivityJobItem = {
+      source_uuid: 'b',
+      target_uuid: 'a',
+      status: 'error',
+      error: 'AGENT_RPC_TIMEOUT',
+    };
+    const singleRT: ConnectivityJobSnapshot = {
+      job_id: 'job-1',
+      kind: 'server',
+      mode: 'directional',
+      include_return: true,
+      status: 'completed',
+      total: 2,
+      completed: 1,
+      symmetric: null,
+      symmetry_reason: '反向节点离线/探测失败，无法判定对称性',
+      created_at: '2027-01-01T00:00:00Z',
+      items: [fwd, bwdErr],
+    };
+
+    const bwdSymOk: ConnectivityJobItem = {
+      source_uuid: 'b',
+      target_uuid: 'a',
+      status: 'completed',
+      traceroute: { target: '1.1.1.1', reached: true, hops: [], transit_path: ['Zayo', 'GSL'] },
+    };
+    const mergedSym = mergeRetriedConnectivityItem(singleRT, bwdSymOk);
+    expect(mergedSym.items[0]).toBe(fwd);
+    expect(mergedSym.items[1]).toEqual(bwdSymOk);
+    expect(mergedSym.completed).toBe(2);
+    expect(mergedSym.symmetric).toBe(true);
+    expect(mergedSym.symmetry_reason).toBe('去回程骨干链路一致');
+    // Original snapshot untouched
+    expect(singleRT.items[1]).toBe(bwdErr);
+    expect(singleRT.symmetric).toBeNull();
+
+    const bwdAsymOk: ConnectivityJobItem = {
+      source_uuid: 'b',
+      target_uuid: 'a',
+      status: 'completed',
+      traceroute: { target: '1.1.1.1', reached: true, hops: [], transit_path: ['Lumen', 'GSL'] },
+    };
+    const mergedAsym = mergeRetriedConnectivityItem(singleRT, bwdAsymOk);
+    expect(mergedAsym.symmetric).toBe(false);
+    expect(mergedAsym.symmetry_reason).toBe('去回程骨干链路不对称');
+
+    // Multi-pair directional snapshot keeps top-level symmetric/symmetry_reason untouched
+    const multiSnap: ConnectivityJobSnapshot = {
+      job_id: 'job-2',
+      kind: 'server',
+      mode: 'directional',
+      include_return: true,
+      status: 'completed',
+      total: 4,
+      completed: 4,
+      symmetric: null,
+      symmetry_reason: 'multi-pair-untouched',
+      created_at: '2027-01-01T00:00:00Z',
+      items: [
+        fwd,
+        bwdErr,
+        {
+          source_uuid: 'a',
+          target_uuid: 'c',
+          status: 'completed',
+          traceroute: { target: '3.3.3.3', reached: true, hops: [], transit_path: ['GSL'] },
+        },
+        {
+          source_uuid: 'c',
+          target_uuid: 'a',
+          status: 'completed',
+          traceroute: { target: '1.1.1.1', reached: true, hops: [], transit_path: ['GSL'] },
+        },
+      ],
+    };
+    const mergedMulti = mergeRetriedConnectivityItem(multiSnap, bwdSymOk);
+    expect(mergedMulti.items[1]).toEqual(bwdSymOk);
+    expect(mergedMulti.items[2]).toBe(multiSnap.items[2]);
+    expect(mergedMulti.completed).toBe(4);
+    expect(mergedMulti.symmetric).toBeNull();
+    expect(mergedMulti.symmetry_reason).toBe('multi-pair-untouched');
+
+    // External snapshot replaces matching source_uuid without touching other items or symmetry
+    const extSnap: ConnectivityJobSnapshot = {
+      job_id: 'job-3',
+      kind: 'external',
+      mode: 'external',
+      status: 'completed',
+      total: 2,
+      completed: 2,
+      target: '1.1.1.1',
+      symmetric: null,
+      symmetry_reason: 'ext-untouched',
+      created_at: '2027-01-01T00:00:00Z',
+      items: [
+        { source_uuid: 's1', status: 'error', error: 'timeout' },
+        { source_uuid: 's2', status: 'completed', ping: { target: '1.1.1.1', ok: true, avg_rtt_ms: 20, min_rtt_ms: 19, max_rtt_ms: 21, loss_pct: 0 } },
+      ],
+    };
+    const extUpdated: ConnectivityJobItem = {
+      source_uuid: 's1',
+      status: 'completed',
+      ping: { target: '1.1.1.1', ok: true, avg_rtt_ms: 35, min_rtt_ms: 30, max_rtt_ms: 40, loss_pct: 0 },
+    };
+    const mergedExt = mergeRetriedConnectivityItem(extSnap, extUpdated);
+    expect(mergedExt.items[0]).toEqual(extUpdated);
+    expect(mergedExt.items[1]).toBe(extSnap.items[1]);
+    expect(mergedExt.completed).toBe(2);
+    expect(mergedExt.symmetric).toBeNull();
+    expect(mergedExt.symmetry_reason).toBe('ext-untouched');
   });
 });

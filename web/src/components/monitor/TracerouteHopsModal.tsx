@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, Loader2, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Loader2, RotateCw, ShieldAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Table,
@@ -344,6 +344,8 @@ export interface TracerouteHopsModalProps {
   reprobingMode?: 'small' | 'large' | 'tcp' | null;
   onReprobe?: (mode: 'small' | 'large' | 'tcp') => void;
   onSelectResult?: (result: TracerouteProbeResult) => void;
+  onRetryItem?: () => void;
+  retryingItem?: boolean;
   onClose: () => void;
 }
 
@@ -359,6 +361,8 @@ export function TracerouteHopsModal({
   reprobingMode,
   onReprobe,
   onSelectResult,
+  onRetryItem,
+  retryingItem,
   onClose,
 }: TracerouteHopsModalProps) {
   return (
@@ -405,9 +409,23 @@ export function TracerouteHopsModal({
               </Button>
             </div>
           )}
-          <Button variant="outline" onClick={onClose}>
-            关闭
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onRetryItem && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!result || Boolean(retryingItem)}
+                aria-busy={Boolean(retryingItem)}
+                onClick={onRetryItem}
+              >
+                <RotateCw className={`h-3.5 w-3.5 ${retryingItem ? 'animate-spin' : ''}`} />
+                <span>{retryingItem ? '重试中...' : '重试该条'}</span>
+              </Button>
+            )}
+            <Button variant="outline" onClick={onClose}>
+              关闭
+            </Button>
+          </div>
         </div>
       }
     >

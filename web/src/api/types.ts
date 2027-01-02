@@ -674,7 +674,7 @@ export interface TracerouteProbeResult {
   transit_path?: string[];
 }
 
-export type ConnectivityServerProbeMode = 'pair' | 'bidirectional' | 'matrix';
+export type ConnectivityServerProbeMode = 'directional' | 'matrix';
 export type ConnectivityProbeType = 'ping' | 'traceroute' | 'both';
 export type ConnectivityPingMode = 'tcping' | 'icmp' | 'httping';
 export type ConnectivityTraceProtocol = 'icmp' | 'tcp' | 'auto';
@@ -682,7 +682,13 @@ export type ConnectivityTraceProtocol = 'icmp' | 'tcp' | 'auto';
 export interface ConnectivityCapabilities {
   asn_mmdb_loaded: boolean;
   max_matrix_nodes: number;
+  max_matrix_nodes_ping: number;
+  max_matrix_nodes_trace: number;
   max_pairs: number;
+  max_pairs_ping: number;
+  max_pairs_trace: number;
+  max_directional_pairs: number;
+  max_external_sources: number;
   max_active_jobs: number;
   per_node_concurrency: number;
 }
@@ -691,6 +697,7 @@ export interface ConnectivityServerProbeRequest {
   mode: ConnectivityServerProbeMode;
   source_uuids: string[];
   target_uuids?: string[];
+  include_return?: boolean;
   ip_version?: 0 | 4 | 6;
   probe_type?: ConnectivityProbeType;
   ping_mode?: ConnectivityPingMode;
@@ -738,6 +745,7 @@ export interface ConnectivityJobSnapshot {
   job_id: string;
   kind: 'server' | 'external';
   mode: ConnectivityServerProbeMode | 'external';
+  include_return?: boolean;
   status: 'running' | 'completed' | 'canceled';
   total: number;
   completed: number;

@@ -2,15 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { ApiClientError } from '../../api/client';
 import type { ConnectivityJobItem } from '../../api/types';
 import {
+  buildDirectionalPairRows,
   buildMatrixModel,
+  compactNodeLabel,
+  evaluatePairSymmetry,
   formatConnectivityApiError,
   formatMatrixCellTone,
   formatSymmetryStatus,
+  isCompactMatrixMode,
   isHttpUrlDomainWarning,
   parseOptionalPort,
   POLL_RETRY_DELAYS_MS,
   resolveCapabilitiesBannerState,
   resolveItemStatusBadge,
+  resolveMatrixLimits,
   resolvePollErrorAction,
   resolveStopFailureAction,
   validateExternalInput,
@@ -139,45 +144,135 @@ describe('ConnectivityProbeTab helpers', () => {
     expect(unknown.detail).toContain('反向节点离线');
   });
 
-  it('validates server pair selection including self-loop exclusion and edge limits', () => {
-    expect(validateServerSelection('pair', [], ['b']).valid).toBe(false);
-    expect(validateServerSelection('pair', ['a'], []).valid).toBe(false);
-    const selfOnly = validateServerSelection('pair', ['a'], ['a']);
+  it('validates directional selection including self-loop exclusion, return dedup, and 200-edge limit', () => {
+    expect(validateServerSelection('directional', [], ['b']).valid).toBe(false);
+    expect(validateServerSelection('directional', ['a'], []).valid).toBe(false);
+    const selfOnly = validateServerSelection('directional', ['a'], ['a']);
     expect(selfOnly.valid).toBe(false);
     expect(selfOnly.error).toContain('自环');
 
-    const valid = validateServerSelection('pair', ['a', 'b'], ['b', 'c']);
-    expect(valid.valid).toBe(true);
-    expect(valid.pairCount).toBe(3);
+    const oneWay = validateServerSelection('directional', ['a', 'b'], ['b', 'c']);
+    expect(oneWay.valid).toBe(true);
+    expect(oneWay.pairCount).toBe(3);
+    expect(oneWay.roundTripCount).toBe(0);
 
-    const overLimit = validateServerSelection(
-      'pair',
-      ['1', '2', '3', '4', '5', '6'],
-      ['1', '2', '3', '4', '5', '6', '7'],
-      6,
-      30,
+    // Round-trip deduplicates overlapping (a,b) / (b,a)
+    const roundTrip = validateServerSelection('directional', ['a', 'b'], ['b', 'c'], {
+      includeReturn: true,
+    });
+    expect(roundTrip.valid).toBe(true);
+    expect(roundTrip.pairCount).toBe(6);
+    expect(roundTrip.roundTripCount).toBe(3);
+
+    const overlapRT = validateServerSelection('directional', ['a', 'b'], ['b', 'a'], {
+      includeReturn: true,
+    });
+    expect(overlapRT.valid).toBe(true);
+    expect(overlapRT.pairCount).toBe(2);
+    expect(overlapRT.roundTripCount).toBe(1);
+
+    // Exact 200 edges allowed; 201 rejected
+    const ids20 = Array.from({ length: 20 }, (_, i) => `n${i}`);
+    const exact200 = validateServerSelection('directional', ids20.slice(0, 15), ids20.slice(5, 19));
+    expect(exact200.valid).toBe(true);
+    expect(exact200.pairCount).toBe(200);
+
+    const over200 = validateServerSelection('directional', ids20.slice(0, 15), ids20.slice(6, 20));
+    expect(over200.valid).toBe(false);
+    expect(over200.pairCount).toBe(201);
+    expect(over200.error).toContain('200');
+  });
+
+  it('validates dynamic matrix limits (Ping 16/240, Trace 12/132) and compact threshold (>6)', () => {
+    const pingLimits = resolveMatrixLimits('ping');
+    expect(pingLimits).toEqual({ maxNodes: 16, maxPairs: 240 });
+    const traceLimits = resolveMatrixLimits('both');
+    expect(traceLimits).toEqual({ maxNodes: 12, maxPairs: 132 });
+    expect(resolveMatrixLimits('traceroute')).toEqual({ maxNodes: 12, maxPairs: 132 });
+
+    const ids17 = Array.from({ length: 17 }, (_, i) => `n${i}`);
+    expect(validateServerSelection('matrix', ['a'], [], { maxMatrixNodes: pingLimits.maxNodes, maxPairs: pingLimits.maxPairs }).valid).toBe(false);
+    expect(validateServerSelection('matrix', ids17.slice(0, 16), [], { maxMatrixNodes: pingLimits.maxNodes, maxPairs: pingLimits.maxPairs }).pairCount).toBe(240);
+    expect(validateServerSelection('matrix', ids17.slice(0, 16), [], { maxMatrixNodes: pingLimits.maxNodes, maxPairs: pingLimits.maxPairs }).valid).toBe(true);
+    const pingTooMany = validateServerSelection('matrix', ids17, [], { maxMatrixNodes: pingLimits.maxNodes, maxPairs: pingLimits.maxPairs });
+    expect(pingTooMany.valid).toBe(false);
+    expect(pingTooMany.error).toContain('16');
+
+    expect(validateServerSelection('matrix', ids17.slice(0, 12), [], { maxMatrixNodes: traceLimits.maxNodes, maxPairs: traceLimits.maxPairs }).pairCount).toBe(132);
+    expect(validateServerSelection('matrix', ids17.slice(0, 12), [], { maxMatrixNodes: traceLimits.maxNodes, maxPairs: traceLimits.maxPairs }).valid).toBe(true);
+    const traceTooMany = validateServerSelection('matrix', ids17.slice(0, 13), [], { maxMatrixNodes: traceLimits.maxNodes, maxPairs: traceLimits.maxPairs });
+    expect(traceTooMany.valid).toBe(false);
+    expect(traceTooMany.error).toContain('12');
+
+    expect(isCompactMatrixMode(6)).toBe(false);
+    expect(isCompactMatrixMode(7)).toBe(true);
+    expect(compactNodeLabel('🇯🇵 Tokyo-01')).toBe('Tokyo-01');
+    expect(compactNodeLabel('HK-BGP')).toBe('HK-BGP');
+  });
+
+  it('groups multi-pair directional items into round-trip rows with honest reverse symmetry', () => {
+    const items: ConnectivityJobItem[] = [
+      {
+        source_uuid: 'a',
+        target_uuid: 'b',
+        status: 'completed',
+        traceroute: { target: '1.1.1.2', reached: true, hops: [], transit_path: ['CN2', 'NTT'] },
+      },
+      {
+        source_uuid: 'b',
+        target_uuid: 'a',
+        status: 'completed',
+        traceroute: { target: '1.1.1.1', reached: true, hops: [], transit_path: ['NTT', 'CN2'] },
+      },
+      {
+        source_uuid: 'a',
+        target_uuid: 'c',
+        status: 'completed',
+        traceroute: { target: '1.1.1.3', reached: true, hops: [], transit_path: ['CN2'] },
+      },
+      {
+        source_uuid: 'c',
+        target_uuid: 'a',
+        status: 'completed',
+        traceroute: { target: '1.1.1.1', reached: true, hops: [], transit_path: ['163'] },
+      },
+      {
+        source_uuid: 'b',
+        target_uuid: 'c',
+        status: 'completed',
+        traceroute: { target: '1.1.1.3', reached: true, hops: [], transit_path: ['NTT'] },
+      },
+      {
+        source_uuid: 'c',
+        target_uuid: 'b',
+        status: 'error',
+        error: 'agent offline',
+      },
+    ];
+    const rows = buildDirectionalPairRows(
+      items,
+      new Map([
+        ['a', 'Tokyo'],
+        ['b', 'LA'],
+        ['c', 'SG'],
+      ]),
     );
-    expect(overLimit.valid).toBe(false);
-    expect(overLimit.error).toContain('30');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.symmetric).toBe(true);
+    expect(rows[0]!.nodeAName).toBe('Tokyo');
+    expect(rows[0]!.nodeBName).toBe('LA');
+    expect(rows[1]!.symmetric).toBe(false);
+    expect(rows[2]!.symmetric).toBeNull();
+    expect(rows[2]!.symmetryReason).toContain('离线');
+    expect(evaluatePairSymmetry(items[0], undefined).symmetric).toBeNull();
   });
 
-  it('validates bidirectional and matrix node bounds', () => {
-    expect(validateServerSelection('bidirectional', ['a'], []).valid).toBe(false);
-    expect(validateServerSelection('bidirectional', ['a', 'b'], []).valid).toBe(true);
-    expect(validateServerSelection('bidirectional', ['a', 'b', 'c'], []).valid).toBe(false);
-
-    expect(validateServerSelection('matrix', ['a'], []).valid).toBe(false);
-    expect(validateServerSelection('matrix', ['a', 'b'], []).pairCount).toBe(2);
-    expect(validateServerSelection('matrix', ['1', '2', '3', '4', '5', '6'], []).pairCount).toBe(30);
-    const tooMany = validateServerSelection('matrix', ['1', '2', '3', '4', '5', '6', '7'], []);
-    expect(tooMany.valid).toBe(false);
-    expect(tooMany.error).toContain('6');
-  });
-
-  it('validates external probe input and flags httping with domain names', () => {
+  it('validates external probe input (max 30 sources) and flags httping with domain names', () => {
+    const ids31 = Array.from({ length: 31 }, (_, i) => `s${i}`);
     expect(validateExternalInput([], '1.1.1.1').valid).toBe(false);
     expect(validateExternalInput(['a'], '   ').valid).toBe(false);
-    expect(validateExternalInput(['1', '2', '3', '4', '5', '6', '7'], '1.1.1.1').valid).toBe(false);
+    expect(validateExternalInput(ids31.slice(0, 30), '1.1.1.1').valid).toBe(true);
+    expect(validateExternalInput(ids31, '1.1.1.1').valid).toBe(false);
     expect(validateExternalInput(['a', 'b'], '1.1.1.1').valid).toBe(true);
 
     expect(isHttpUrlDomainWarning('httping', 'example.com')).toBe(true);
@@ -257,8 +352,14 @@ describe('ConnectivityProbeTab helpers', () => {
         isError: false,
         data: {
           asn_mmdb_loaded: true,
-          max_matrix_nodes: 6,
-          max_pairs: 30,
+          max_matrix_nodes: 12,
+          max_matrix_nodes_ping: 16,
+          max_matrix_nodes_trace: 12,
+          max_pairs: 132,
+          max_pairs_ping: 240,
+          max_pairs_trace: 132,
+          max_directional_pairs: 200,
+          max_external_sources: 30,
           max_active_jobs: 2,
           per_node_concurrency: 4,
         },
@@ -270,8 +371,14 @@ describe('ConnectivityProbeTab helpers', () => {
       isError: false,
       data: {
         asn_mmdb_loaded: false,
-        max_matrix_nodes: 6,
-        max_pairs: 30,
+        max_matrix_nodes: 12,
+        max_matrix_nodes_ping: 16,
+        max_matrix_nodes_trace: 12,
+        max_pairs: 132,
+        max_pairs_ping: 240,
+        max_pairs_trace: 132,
+        max_directional_pairs: 200,
+        max_external_sources: 30,
         max_active_jobs: 2,
         per_node_concurrency: 4,
       },

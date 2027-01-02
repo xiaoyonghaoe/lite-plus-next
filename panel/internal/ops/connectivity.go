@@ -26,19 +26,24 @@ import (
 )
 
 const (
-	maxMatrixNodes                   = 6
-	maxConnectivityPairs             = 30
-	maxActiveConnectivityJobs        = 2
-	maxFinishedConnectivityJobs      = 20
-	connectivityJobTTL               = 10 * time.Minute
-	connectivityJobMaxDuration       = 5 * time.Minute
-	connectivityJobWorkerConcurrency = 4
-	connectivityPerNodeConcurrency   = 4
-	connectivityPingTimeout          = 10 * time.Second
-	connectivityTraceTimeout         = 35 * time.Second
-	connectivityClassifyTimeout      = 10 * time.Second
-	connectivityShutdownWaitTimeout  = 5 * time.Second
-	maxConnectivityJSONBodyBytes     = 64 << 10
+	maxExternalSourceNodes             = 30
+	maxDirectionalPairs                = 200
+	maxMatrixNodesPing                 = 16
+	maxMatrixPairsPing                 = 240
+	maxMatrixNodesTrace                = 12
+	maxMatrixPairsTrace                = 132
+	connectivityWorkerConcurrencyPing  = 12
+	connectivityWorkerConcurrencyTrace = 8
+	maxActiveConnectivityJobs          = 2
+	maxFinishedConnectivityJobs        = 20
+	connectivityJobTTL                 = 10 * time.Minute
+	connectivityJobMaxDuration         = 10 * time.Minute
+	connectivityPerNodeConcurrency     = 4
+	connectivityPingTimeout            = 10 * time.Second
+	connectivityTraceTimeout           = 35 * time.Second
+	connectivityClassifyTimeout        = 10 * time.Second
+	connectivityShutdownWaitTimeout    = 5 * time.Second
+	maxConnectivityJSONBodyBytes       = 64 << 10
 
 	connectivityJobRunning   = "running"
 	connectivityJobCompleted = "completed"
@@ -444,11 +449,17 @@ func (s *Service) handleTopologyInboundPortCheck(w http.ResponseWriter, r *http.
 // ConnectivityCapabilitiesResponse describes runtime connectivity probe capabilities.
 // It deliberately never exposes host filesystem paths.
 type ConnectivityCapabilitiesResponse struct {
-	ASNMMDBLoaded      bool `json:"asn_mmdb_loaded"`
-	MaxMatrixNodes     int  `json:"max_matrix_nodes"`
-	MaxPairs           int  `json:"max_pairs"`
-	MaxActiveJobs      int  `json:"max_active_jobs"`
-	PerNodeConcurrency int  `json:"per_node_concurrency"`
+	ASNMMDBLoaded       bool `json:"asn_mmdb_loaded"`
+	MaxMatrixNodes      int  `json:"max_matrix_nodes"`
+	MaxMatrixNodesPing  int  `json:"max_matrix_nodes_ping"`
+	MaxMatrixNodesTrace int  `json:"max_matrix_nodes_trace"`
+	MaxPairs            int  `json:"max_pairs"`
+	MaxPairsPing        int  `json:"max_pairs_ping"`
+	MaxPairsTrace       int  `json:"max_pairs_trace"`
+	MaxDirectionalPairs int  `json:"max_directional_pairs"`
+	MaxExternalSources  int  `json:"max_external_sources"`
+	MaxActiveJobs       int  `json:"max_active_jobs"`
+	PerNodeConcurrency  int  `json:"per_node_concurrency"`
 }
 
 // ConnectivityJobAcceptedResponse is returned with HTTP 202 when a probe job is created.
@@ -482,6 +493,7 @@ type ConnectivityJobSnapshot struct {
 	JobID          string                `json:"job_id"`
 	Kind           string                `json:"kind"`
 	Mode           string                `json:"mode"`
+	IncludeReturn  bool                  `json:"include_return,omitempty"`
 	Status         string                `json:"status"`
 	Total          int                   `json:"total"`
 	Completed      int                   `json:"completed"`
@@ -520,19 +532,20 @@ type nodeSemaphore struct {
 }
 
 type connectivityJob struct {
-	id         string
-	kind       string
-	mode       string
-	status     string
-	total      int
-	completed  int
-	target     string
-	resolvedIP string
-	ipVersion  int
-	createdAt  time.Time
-	finishedAt time.Time
-	items      []ConnectivityJobItem
-	cancel     context.CancelFunc
+	id            string
+	kind          string
+	mode          string
+	includeReturn bool
+	status        string
+	total         int
+	completed     int
+	target        string
+	resolvedIP    string
+	ipVersion     int
+	createdAt     time.Time
+	finishedAt    time.Time
+	items         []ConnectivityJobItem
+	cancel        context.CancelFunc
 }
 
 type connectivityJobManager struct {
@@ -731,13 +744,15 @@ func (j *connectivityJob) snapshotLocked() ConnectivityJobSnapshot {
 	}
 	var sym *bool
 	var symReason string
-	if j.mode == "bidirectional" {
+	if j.mode == "directional" && j.includeReturn && len(items) == 2 &&
+		items[0].SourceUUID == items[1].TargetUUID && items[0].TargetUUID == items[1].SourceUUID {
 		sym, symReason = evaluateBidirectionalSymmetry(items)
 	}
 	snap := ConnectivityJobSnapshot{
 		JobID:          j.id,
 		Kind:           j.kind,
 		Mode:           j.mode,
+		IncludeReturn:  j.includeReturn,
 		Status:         j.status,
 		Total:          j.total,
 		Completed:      j.completed,
@@ -755,7 +770,7 @@ func (j *connectivityJob) snapshotLocked() ConnectivityJobSnapshot {
 	return snap
 }
 
-func (m *connectivityJobManager) createJob(kind, mode, target, resolvedIP string, ipVersion int, items []ConnectivityJobItem, hasRunnable bool) (*connectivityJob, context.Context, context.CancelFunc, error) {
+func (m *connectivityJobManager) createJob(kind, mode string, includeReturn bool, target, resolvedIP string, ipVersion int, items []ConnectivityJobItem, hasRunnable bool) (*connectivityJob, context.Context, context.CancelFunc, error) {
 	id, err := generateConnectivityJobID()
 	if err != nil {
 		return nil, nil, nil, apierr.Internal("failed to generate job id")
@@ -780,17 +795,18 @@ func (m *connectivityJobManager) createJob(kind, mode, target, resolvedIP string
 	}
 
 	j := &connectivityJob{
-		id:         id,
-		kind:       kind,
-		mode:       mode,
-		status:     connectivityJobRunning,
-		total:      len(items),
-		completed:  preCompleted,
-		target:     target,
-		resolvedIP: resolvedIP,
-		ipVersion:  ipVersion,
-		createdAt:  now,
-		items:      items,
+		id:            id,
+		kind:          kind,
+		mode:          mode,
+		includeReturn: includeReturn,
+		status:        connectivityJobRunning,
+		total:         len(items),
+		completed:     preCompleted,
+		target:        target,
+		resolvedIP:    resolvedIP,
+		ipVersion:     ipVersion,
+		createdAt:     now,
+		items:         items,
 	}
 
 	var (
@@ -1275,11 +1291,14 @@ func (s *Service) executeConnectivityTask(jobCtx context.Context, mgr *connectiv
 	return out
 }
 
-func (s *Service) startConnectivityJobWorkers(mgr *connectivityJobManager, job *connectivityJob, jobCtx context.Context, jobCancel context.CancelFunc, tasks []connectivityProbeTask) {
+func (s *Service) startConnectivityJobWorkers(mgr *connectivityJobManager, job *connectivityJob, jobCtx context.Context, jobCancel context.CancelFunc, probeType string, tasks []connectivityProbeTask) {
 	if len(tasks) == 0 {
 		return
 	}
-	workers := connectivityJobWorkerConcurrency
+	workers := connectivityWorkerConcurrencyTrace
+	if probeType == "ping" {
+		workers = connectivityWorkerConcurrencyPing
+	}
 	if len(tasks) < workers {
 		workers = len(tasks)
 	}
@@ -1324,11 +1343,17 @@ func (s *Service) startConnectivityJobWorkers(mgr *connectivityJobManager, job *
 
 func (s *Service) handleGetConnectivityCapabilities(w http.ResponseWriter, _ *http.Request) {
 	apierr.WriteJSON(w, http.StatusOK, ConnectivityCapabilitiesResponse{
-		ASNMMDBLoaded:      s.HasASNMMDB(),
-		MaxMatrixNodes:     maxMatrixNodes,
-		MaxPairs:           maxConnectivityPairs,
-		MaxActiveJobs:      maxActiveConnectivityJobs,
-		PerNodeConcurrency: connectivityPerNodeConcurrency,
+		ASNMMDBLoaded:       s.HasASNMMDB(),
+		MaxMatrixNodes:      maxMatrixNodesTrace,
+		MaxMatrixNodesPing:  maxMatrixNodesPing,
+		MaxMatrixNodesTrace: maxMatrixNodesTrace,
+		MaxPairs:            maxMatrixPairsTrace,
+		MaxPairsPing:        maxMatrixPairsPing,
+		MaxPairsTrace:       maxMatrixPairsTrace,
+		MaxDirectionalPairs: maxDirectionalPairs,
+		MaxExternalSources:  maxExternalSourceNodes,
+		MaxActiveJobs:       maxActiveConnectivityJobs,
+		PerNodeConcurrency:  connectivityPerNodeConcurrency,
 	})
 }
 
@@ -1337,6 +1362,7 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 		Mode          string   `json:"mode"`
 		SourceUUIDs   []string `json:"source_uuids"`
 		TargetUUIDs   []string `json:"target_uuids"`
+		IncludeReturn bool     `json:"include_return,omitempty"`
 		IPVersion     int      `json:"ip_version"`
 		ProbeType     string   `json:"probe_type"`
 		PingMode      string   `json:"ping_mode"`
@@ -1350,11 +1376,11 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
-	case "pair", "bidirectional", "matrix":
+	case "directional", "matrix":
 	default:
 		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "invalid mode").
 			WithField("mode").
-			WithAllowedValues("pair", "bidirectional", "matrix"))
+			WithAllowedValues("directional", "matrix"))
 		return
 	}
 
@@ -1380,11 +1406,25 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 
 	type directedEdge struct{ src, tgt string }
 	var (
-		edges    []directedEdge
-		allUUIDs []string
+		edges         []directedEdge
+		allUUIDs      []string
+		includeReturn = mode == "directional" && req.IncludeReturn
 	)
+	seenEdges := make(map[directedEdge]struct{})
+	addEdge := func(src, tgt string) {
+		if src == tgt {
+			return
+		}
+		e := directedEdge{src: src, tgt: tgt}
+		if _, ok := seenEdges[e]; ok {
+			return
+		}
+		seenEdges[e] = struct{}{}
+		edges = append(edges, e)
+	}
+
 	switch mode {
-	case "pair":
+	case "directional":
 		if len(sources) == 0 {
 			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "source_uuids must contain at least 1 server").WithField("source_uuids"))
 			return
@@ -1395,40 +1435,28 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 		}
 		for _, src := range sources {
 			for _, tgt := range targets {
-				if src == tgt {
-					continue
+				addEdge(src, tgt)
+				if includeReturn {
+					addEdge(tgt, src)
 				}
-				edges = append(edges, directedEdge{src: src, tgt: tgt})
 			}
 		}
 		if len(edges) == 0 {
 			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "no valid non-self probe pairs generated"))
 			return
 		}
-		if len(edges) > maxConnectivityPairs {
-			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", maxConnectivityPairs)))
+		if len(edges) > maxDirectionalPairs {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", maxDirectionalPairs)))
 			return
 		}
 		allUUIDs = dedupUUIDs(append(slices.Clone(sources), targets...))
-	case "bidirectional":
-		var a, b string
-		if len(sources) == 1 && len(targets) == 1 && sources[0] != targets[0] {
-			a, b = sources[0], targets[0]
-		} else if len(sources) == 2 && len(targets) == 0 {
-			a, b = sources[0], sources[1]
-		} else {
-			union := dedupUUIDs(append(slices.Clone(sources), targets...))
-			if len(union) != 2 {
-				apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "bidirectional mode requires exactly 2 distinct servers"))
-				return
-			}
-			a, b = union[0], union[1]
-		}
-		edges = []directedEdge{{src: a, tgt: b}, {src: b, tgt: a}}
-		allUUIDs = []string{a, b}
 	case "matrix":
-		if len(sources) < 2 || len(sources) > maxMatrixNodes {
-			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("matrix mode requires 2..%d distinct source servers", maxMatrixNodes)).WithField("source_uuids"))
+		nodeLimit, pairLimit := maxMatrixNodesTrace, maxMatrixPairsTrace
+		if probeType == "ping" {
+			nodeLimit, pairLimit = maxMatrixNodesPing, maxMatrixPairsPing
+		}
+		if len(sources) < 2 || len(sources) > nodeLimit {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("matrix mode requires 2..%d distinct source servers", nodeLimit)).WithField("source_uuids"))
 			return
 		}
 		for i, src := range sources {
@@ -1436,11 +1464,11 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 				if i == j {
 					continue
 				}
-				edges = append(edges, directedEdge{src: src, tgt: tgt})
+				addEdge(src, tgt)
 			}
 		}
-		if len(edges) > maxConnectivityPairs {
-			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", maxConnectivityPairs)))
+		if len(edges) > pairLimit {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", pairLimit)))
 			return
 		}
 		allUUIDs = sources
@@ -1564,13 +1592,13 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 	}
 
 	mgr := s.getConnectivityJobManager()
-	job, jobCtx, jobCancel, err := mgr.createJob("server", mode, "", "", ipVersion, items, len(tasks) > 0)
+	job, jobCtx, jobCancel, err := mgr.createJob("server", mode, includeReturn, "", "", ipVersion, items, len(tasks) > 0)
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
 	}
 	if len(tasks) > 0 {
-		s.startConnectivityJobWorkers(mgr, job, jobCtx, jobCancel, tasks)
+		s.startConnectivityJobWorkers(mgr, job, jobCtx, jobCancel, probeType, tasks)
 	}
 
 	apierr.WriteJSON(w, http.StatusAccepted, ConnectivityJobAcceptedResponse{
@@ -1609,8 +1637,8 @@ func (s *Service) handleCreateExternalConnectivityJob(w http.ResponseWriter, r *
 	}
 
 	sources := dedupUUIDs(req.SourceUUIDs)
-	if len(sources) == 0 || len(sources) > maxMatrixNodes {
-		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("source_uuids must contain 1..%d distinct servers", maxMatrixNodes)).WithField("source_uuids"))
+	if len(sources) == 0 || len(sources) > maxExternalSourceNodes {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("source_uuids must contain 1..%d distinct servers", maxExternalSourceNodes)).WithField("source_uuids"))
 		return
 	}
 
@@ -1667,12 +1695,12 @@ func (s *Service) handleCreateExternalConnectivityJob(w http.ResponseWriter, r *
 	}
 
 	mgr := s.getConnectivityJobManager()
-	job, jobCtx, jobCancel, err := mgr.createJob("external", "external", resolved.DisplayTarget, resolved.ResolvedIP, resolved.IPVersion, items, true)
+	job, jobCtx, jobCancel, err := mgr.createJob("external", "external", false, resolved.DisplayTarget, resolved.ResolvedIP, resolved.IPVersion, items, true)
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
 	}
-	s.startConnectivityJobWorkers(mgr, job, jobCtx, jobCancel, tasks)
+	s.startConnectivityJobWorkers(mgr, job, jobCtx, jobCancel, probeType, tasks)
 
 	apierr.WriteJSON(w, http.StatusAccepted, ConnectivityJobAcceptedResponse{
 		JobID:      job.id,

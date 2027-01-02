@@ -1768,13 +1768,36 @@ components:
 
     ConnectivityCapabilitiesResponse:
       type: object
-      required: [asn_mmdb_loaded, max_matrix_nodes, max_pairs, max_active_jobs, per_node_concurrency]
+      required:
+        - asn_mmdb_loaded
+        - max_matrix_nodes
+        - max_matrix_nodes_ping
+        - max_matrix_nodes_trace
+        - max_pairs
+        - max_pairs_ping
+        - max_pairs_trace
+        - max_directional_pairs
+        - max_external_sources
+        - max_active_jobs
+        - per_node_concurrency
       properties:
         asn_mmdb_loaded:
           type: boolean
         max_matrix_nodes:
           type: integer
+        max_matrix_nodes_ping:
+          type: integer
+        max_matrix_nodes_trace:
+          type: integer
         max_pairs:
+          type: integer
+        max_pairs_ping:
+          type: integer
+        max_pairs_trace:
+          type: integer
+        max_directional_pairs:
+          type: integer
+        max_external_sources:
           type: integer
         max_active_jobs:
           type: integer
@@ -1787,7 +1810,7 @@ components:
       properties:
         mode:
           type: string
-          enum: [pair, bidirectional, matrix]
+          enum: [directional, matrix]
         source_uuids:
           type: array
           items:
@@ -1796,6 +1819,10 @@ components:
           type: array
           items:
             type: string
+        include_return:
+          type: boolean
+          default: false
+          description: "When true in directional mode, also probe reverse edges (t -> s) with deduplication"
         ip_version:
           type: integer
           enum: [0, 4, 6]
@@ -1827,6 +1854,7 @@ components:
       properties:
         source_uuids:
           type: array
+          maxItems: 30
           items:
             type: string
         target:
@@ -1916,7 +1944,9 @@ components:
           enum: [server, external]
         mode:
           type: string
-          enum: [pair, bidirectional, matrix, external]
+          enum: [directional, matrix, external]
+        include_return:
+          type: boolean
         status:
           type: string
           enum: [running, completed, canceled]

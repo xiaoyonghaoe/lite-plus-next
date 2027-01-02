@@ -62,12 +62,44 @@ import {
 
 type ProbeCategory = 'server' | 'external';
 
-const DEFAULT_MAX_MATRIX_NODES = 6;
-const DEFAULT_MAX_PAIRS = 30;
+const DEFAULT_MAX_MATRIX_NODES_PING = 16;
+const DEFAULT_MAX_PAIRS_PING = 240;
+const DEFAULT_MAX_MATRIX_NODES_TRACE = 12;
+const DEFAULT_MAX_PAIRS_TRACE = 132;
+const DEFAULT_MAX_DIRECTIONAL_PAIRS = 200;
+const DEFAULT_MAX_EXTERNAL_SOURCES = 30;
 const DEFAULT_MAX_ACTIVE_JOBS = 2;
+export const MATRIX_COMPACT_THRESHOLD = 6;
 const POLL_INTERVAL_MS = 800;
 export const POLL_MAX_RETRIES = 3;
 export const POLL_RETRY_DELAYS_MS = [1000, 2000, 3000] as const;
+
+export function resolveMatrixLimits(
+  probeType: ConnectivityProbeType,
+  caps?: Partial<ConnectivityCapabilities>,
+): { maxNodes: number; maxPairs: number } {
+  if (probeType === 'ping') {
+    return {
+      maxNodes: caps?.max_matrix_nodes_ping ?? DEFAULT_MAX_MATRIX_NODES_PING,
+      maxPairs: caps?.max_pairs_ping ?? DEFAULT_MAX_PAIRS_PING,
+    };
+  }
+  return {
+    maxNodes:
+      caps?.max_matrix_nodes_trace ?? caps?.max_matrix_nodes ?? DEFAULT_MAX_MATRIX_NODES_TRACE,
+    maxPairs: caps?.max_pairs_trace ?? caps?.max_pairs ?? DEFAULT_MAX_PAIRS_TRACE,
+  };
+}
+
+export function isCompactMatrixMode(nodeCount: number): boolean {
+  return nodeCount > MATRIX_COMPACT_THRESHOLD;
+}
+
+export function compactNodeLabel(name: string): string {
+  const trimmed = name.trim();
+  const stripped = trimmed.replace(/^[\u{1F1E6}-\u{1F1FF}]{2}\s*/u, '');
+  return stripped || trimmed;
+}
 
 export function resolveCapabilitiesBannerState(state: {
   isLoading: boolean;
@@ -273,26 +305,36 @@ export function validateServerSelection(
   mode: ConnectivityServerProbeMode,
   sourceUuids: string[],
   targetUuids: string[],
-  maxMatrixNodes = DEFAULT_MAX_MATRIX_NODES,
-  maxPairs = DEFAULT_MAX_PAIRS,
-): { valid: boolean; error: string | null; pairCount: number } {
+  options?: {
+    includeReturn?: boolean;
+    maxMatrixNodes?: number;
+    maxPairs?: number;
+    maxDirectionalPairs?: number;
+  },
+): { valid: boolean; error: string | null; pairCount: number; roundTripCount: number } {
   const uniqSources = Array.from(new Set(sourceUuids.filter(Boolean)));
   const uniqTargets = Array.from(new Set(targetUuids.filter(Boolean)));
+  const includeReturn = Boolean(options?.includeReturn);
+  const maxMatrixNodes = options?.maxMatrixNodes ?? DEFAULT_MAX_MATRIX_NODES_TRACE;
+  const maxPairs = options?.maxPairs ?? DEFAULT_MAX_PAIRS_TRACE;
+  const maxDirectionalPairs = options?.maxDirectionalPairs ?? DEFAULT_MAX_DIRECTIONAL_PAIRS;
 
   if (mode === 'matrix') {
     const pairCount = uniqSources.length * Math.max(0, uniqSources.length - 1);
     if (uniqSources.length < 2) {
       return {
         valid: false,
-        error: `请选择 2..${maxMatrixNodes} 台服务器以构建互联矩阵（当前已选 ${uniqSources.length} 台）`,
+        error: `请选择 2..${maxMatrixNodes} 台服务器以构建全量矩阵（当前已选 ${uniqSources.length} 台）`,
         pairCount: 0,
+        roundTripCount: 0,
       };
     }
     if (uniqSources.length > maxMatrixNodes) {
       return {
         valid: false,
-        error: `矩阵模式最多支持 ${maxMatrixNodes} 台节点（当前已选 ${uniqSources.length} 台，请取消多余勾选）`,
+        error: `当前探测类型下矩阵最多支持 ${maxMatrixNodes} 台节点（当前已选 ${uniqSources.length} 台，请取消多余勾选或切至「仅 Ping」）`,
         pairCount,
+        roundTripCount: pairCount / 2,
       };
     }
     if (pairCount > maxPairs) {
@@ -300,56 +342,56 @@ export function validateServerSelection(
         valid: false,
         error: `生成的有向边数（${pairCount}）超出上限 ${maxPairs} 条`,
         pairCount,
+        roundTripCount: pairCount / 2,
       };
     }
-    return { valid: true, error: null, pairCount };
+    return { valid: true, error: null, pairCount, roundTripCount: pairCount / 2 };
   }
 
-  if (mode === 'bidirectional') {
-    if (uniqSources.length !== 2) {
-      return {
-        valid: false,
-        error: `双向探测需恰好选择 2 台不同服务器（当前已选 ${uniqSources.length} 台）`,
-        pairCount: 0,
-      };
-    }
-    return { valid: true, error: null, pairCount: 2 };
-  }
-
-  // pair mode
+  // directional mode (1->1, 1->N, N->1, N->N, optional return)
   if (uniqSources.length === 0) {
-    return { valid: false, error: '请至少选择 1 台源服务器', pairCount: 0 };
+    return { valid: false, error: '请至少选择 1 台源服务器', pairCount: 0, roundTripCount: 0 };
   }
   if (uniqTargets.length === 0) {
-    return { valid: false, error: '请至少选择 1 台目标服务器', pairCount: 0 };
+    return { valid: false, error: '请至少选择 1 台目标服务器', pairCount: 0, roundTripCount: 0 };
   }
-  let pairCount = 0;
+  const edgeKeys = new Set<string>();
+  const unorderedPairs = new Set<string>();
   for (const s of uniqSources) {
     for (const t of uniqTargets) {
-      if (s !== t) pairCount++;
+      if (s === t) continue;
+      edgeKeys.add(`${s}->${t}`);
+      if (includeReturn) {
+        edgeKeys.add(`${t}->${s}`);
+        unorderedPairs.add(s < t ? `${s}<->${t}` : `${t}<->${s}`);
+      }
     }
   }
+  const pairCount = edgeKeys.size;
+  const roundTripCount = includeReturn ? unorderedPairs.size : 0;
   if (pairCount === 0) {
     return {
       valid: false,
       error: '所选源节点与目标节点完全相同（已排除自环），请至少选择 1 组不同节点',
       pairCount: 0,
+      roundTripCount: 0,
     };
   }
-  if (pairCount > maxPairs) {
+  if (pairCount > maxDirectionalPairs) {
     return {
       valid: false,
-      error: `生成探测边数（${pairCount}）超过上限 ${maxPairs} 条，请缩减节点选择`,
+      error: `生成有向边数（${pairCount}）超过上限 ${maxDirectionalPairs} 条，请缩减节点选择${includeReturn ? '或关闭「包含回程」' : ''}`,
       pairCount,
+      roundTripCount,
     };
   }
-  return { valid: true, error: null, pairCount };
+  return { valid: true, error: null, pairCount, roundTripCount };
 }
 
 export function validateExternalInput(
   sourceUuids: string[],
   target: string,
-  maxSources = DEFAULT_MAX_MATRIX_NODES,
+  maxSources = DEFAULT_MAX_EXTERNAL_SOURCES,
 ): { valid: boolean; error: string | null } {
   const uniqSources = Array.from(new Set(sourceUuids.filter(Boolean)));
   if (uniqSources.length === 0) {
@@ -488,6 +530,91 @@ export function formatMatrixCellTone(item?: ConnectivityJobItem): string {
   return 'border-border bg-card text-foreground';
 }
 
+export interface DirectionalPairRow {
+  pairKey: string;
+  nodeAUuid: string;
+  nodeAName: string;
+  nodeBUuid: string;
+  nodeBName: string;
+  forward?: ConnectivityJobItem;
+  backward?: ConnectivityJobItem;
+  symmetric: boolean | null;
+  symmetryReason: string;
+}
+
+export function evaluatePairSymmetry(
+  forward?: ConnectivityJobItem,
+  backward?: ConnectivityJobItem,
+): { symmetric: boolean | null; reason: string } {
+  const isFinished = (s?: ConnectivityJobItem['status']) =>
+    s === 'completed' || s === 'error' || s === 'canceled';
+  if (!forward || !backward || !isFinished(forward.status) || !isFinished(backward.status)) {
+    return { symmetric: null, reason: '等待往返探测完成' };
+  }
+  for (const it of [forward, backward]) {
+    if (it.status === 'error' || it.status === 'canceled') {
+      return { symmetric: null, reason: '反向节点离线/探测失败，无法判定对称性' };
+    }
+    if (it.traceroute?.error) {
+      return { symmetric: null, reason: '反向节点离线/探测失败，无法判定对称性' };
+    }
+  }
+  const p0 = forward.traceroute?.transit_path ?? [];
+  const p1 = backward.traceroute?.transit_path ?? [];
+  if (p0.length === 0 || p1.length === 0) {
+    return { symmetric: null, reason: '线索不足，无法判定对称性' };
+  }
+  const revP1 = [...p1].reverse();
+  if (p0.length === revP1.length && p0.every((v, i) => v === revP1[i])) {
+    return { symmetric: true, reason: '去回程骨干链路一致' };
+  }
+  return { symmetric: false, reason: '去回程骨干链路不对称' };
+}
+
+export function buildDirectionalPairRows(
+  items: ConnectivityJobItem[],
+  nodeNameMap: Map<string, string>,
+): DirectionalPairRow[] {
+  const rowMap = new Map<string, DirectionalPairRow>();
+  const rows: DirectionalPairRow[] = [];
+
+  for (const item of items) {
+    const src = item.source_uuid;
+    const tgt = item.target_uuid || '';
+    if (!tgt) continue;
+    const pairKey = src < tgt ? `${src}<->${tgt}` : `${tgt}<->${src}`;
+    let row = rowMap.get(pairKey);
+    if (!row) {
+      const srcName = item.source_name || nodeNameMap.get(src) || src.slice(0, 8);
+      const tgtName = item.target_name || nodeNameMap.get(tgt) || tgt.slice(0, 8);
+      row = {
+        pairKey,
+        nodeAUuid: src,
+        nodeAName: srcName,
+        nodeBUuid: tgt,
+        nodeBName: tgtName,
+        forward: item,
+        backward: undefined,
+        symmetric: null,
+        symmetryReason: '',
+      };
+      rowMap.set(pairKey, row);
+      rows.push(row);
+    } else if (src === row.nodeAUuid && tgt === row.nodeBUuid) {
+      row.forward = item;
+    } else {
+      row.backward = item;
+    }
+  }
+
+  for (const row of rows) {
+    const sym = evaluatePairSymmetry(row.forward, row.backward);
+    row.symmetric = sym.symmetric;
+    row.symmetryReason = sym.reason;
+  }
+  return rows;
+}
+
 function summarizePingText(item: ConnectivityJobItem): string {
   if (!item.ping) return '--';
   if (!item.ping.ok || item.ping.loss_pct >= 100) {
@@ -495,6 +622,17 @@ function summarizePingText(item: ConnectivityJobItem): string {
   }
   const loss = item.ping.loss_pct > 0 ? ` · 丢包 ${item.ping.loss_pct.toFixed(0)}%` : '';
   return `${item.ping.avg_rtt_ms.toFixed(1)} ms${loss}`;
+}
+
+function summarizeCompactPing(item?: ConnectivityJobItem): string {
+  if (!item) return '—';
+  if (item.status === 'pending') return '·';
+  if (item.status === 'running') return '…';
+  if (item.status === 'canceled') return '取';
+  if (item.status === 'error') return '×';
+  if (!item.ping) return `${item.traceroute?.hops?.length ?? 0}跳`;
+  if (!item.ping.ok || item.ping.loss_pct >= 100) return '×';
+  return `${Math.round(item.ping.avg_rtt_ms)}`;
 }
 
 export function parseOptionalPort(raw: string): number {
@@ -584,17 +722,24 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const serverProbeMutation = useCreateServerConnectivityJobMutation();
   const externalProbeMutation = useCreateExternalConnectivityJobMutation();
 
-  const maxMatrixNodes = capsQuery.data?.max_matrix_nodes ?? DEFAULT_MAX_MATRIX_NODES;
-  const maxPairs = capsQuery.data?.max_pairs ?? DEFAULT_MAX_PAIRS;
+  const maxMatrixNodesPing = capsQuery.data?.max_matrix_nodes_ping ?? DEFAULT_MAX_MATRIX_NODES_PING;
+  const maxMatrixNodesTrace =
+    capsQuery.data?.max_matrix_nodes_trace ??
+    capsQuery.data?.max_matrix_nodes ??
+    DEFAULT_MAX_MATRIX_NODES_TRACE;
+  const maxDirectionalPairs =
+    capsQuery.data?.max_directional_pairs ?? DEFAULT_MAX_DIRECTIONAL_PAIRS;
+  const maxExternalSources =
+    capsQuery.data?.max_external_sources ?? DEFAULT_MAX_EXTERNAL_SOURCES;
   const maxActiveJobs = capsQuery.data?.max_active_jobs ?? DEFAULT_MAX_ACTIVE_JOBS;
 
   const [category, setCategory] = useState<ProbeCategory>('server');
-  const [serverMode, setServerMode] = useState<ConnectivityServerProbeMode>('bidirectional');
+  const [serverMode, setServerMode] = useState<ConnectivityServerProbeMode>('directional');
 
   // Selection state
-  const [pairSources, setPairSources] = useState<string[]>([]);
-  const [pairTargets, setPairTargets] = useState<string[]>([]);
-  const [biNodes, setBiNodes] = useState<string[]>([]);
+  const [dirSources, setDirSources] = useState<string[]>([]);
+  const [dirTargets, setDirTargets] = useState<string[]>([]);
+  const [includeReturn, setIncludeReturn] = useState(false);
   const [matrixNodes, setMatrixNodes] = useState<string[]>([]);
   const [extSources, setExtSources] = useState<string[]>([]);
   const [extTarget, setExtTarget] = useState('');
@@ -612,6 +757,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ConnectivityJobSnapshot | null>(null);
   const [lastMatrixOrder, setLastMatrixOrder] = useState<string[]>([]);
+  const [lastProbeType, setLastProbeType] = useState<ConnectivityProbeType>('both');
   const [isCanceling, setIsCanceling] = useState(false);
   const [pollPaused, setPollPaused] = useState(false);
   const [jobExpired, setJobExpired] = useState(false);
@@ -724,19 +870,27 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const parsedPort = parseOptionalPort(portInput);
   const portInvalid = parsedPort === -1;
 
+  const matrixLimits = useMemo(
+    () => resolveMatrixLimits(probeType, capsQuery.data),
+    [probeType, capsQuery.data],
+  );
+
   const serverValidation = useMemo(() => {
-    if (serverMode === 'pair') {
-      return validateServerSelection('pair', pairSources, pairTargets, maxMatrixNodes, maxPairs);
+    if (serverMode === 'directional') {
+      return validateServerSelection('directional', dirSources, dirTargets, {
+        includeReturn,
+        maxDirectionalPairs,
+      });
     }
-    if (serverMode === 'bidirectional') {
-      return validateServerSelection('bidirectional', biNodes, [], maxMatrixNodes, maxPairs);
-    }
-    return validateServerSelection('matrix', matrixNodes, [], maxMatrixNodes, maxPairs);
-  }, [serverMode, pairSources, pairTargets, biNodes, matrixNodes, maxMatrixNodes, maxPairs]);
+    return validateServerSelection('matrix', matrixNodes, [], {
+      maxMatrixNodes: matrixLimits.maxNodes,
+      maxPairs: matrixLimits.maxPairs,
+    });
+  }, [serverMode, dirSources, dirTargets, includeReturn, matrixNodes, matrixLimits, maxDirectionalPairs]);
 
   const externalValidation = useMemo(
-    () => validateExternalInput(extSources, extTarget, maxMatrixNodes),
-    [extSources, extTarget, maxMatrixNodes],
+    () => validateExternalInput(extSources, extTarget, maxExternalSources),
+    [extSources, extTarget, maxExternalSources],
   );
 
   const isRunning = activeJobId !== null && snapshot?.status === 'running';
@@ -771,6 +925,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     };
 
     try {
+      setLastProbeType(probeType);
       let created;
       if (category === 'server') {
         if (serverMode === 'matrix') {
@@ -778,13 +933,9 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
         }
         created = await serverProbeMutation.mutateAsync({
           mode: serverMode,
-          source_uuids:
-            serverMode === 'pair'
-              ? pairSources
-              : serverMode === 'bidirectional'
-                ? biNodes
-                : matrixNodes,
-          target_uuids: serverMode === 'pair' ? pairTargets : undefined,
+          source_uuids: serverMode === 'directional' ? dirSources : matrixNodes,
+          target_uuids: serverMode === 'directional' ? dirTargets : undefined,
+          include_return: serverMode === 'directional' ? includeReturn : undefined,
           ip_version: Number(serverIpVersion) === 6 ? 6 : 4,
           ...common,
         });
@@ -803,6 +954,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
         job_id: created.job_id,
         kind: category,
         mode: category === 'server' ? serverMode : 'external',
+        include_return: category === 'server' && serverMode === 'directional' ? includeReturn : undefined,
         status: created.status,
         total: created.total,
         completed: 0,
@@ -924,6 +1076,30 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     return buildMatrixModel(snapshot.items, lastMatrixOrder, nodeNameMap);
   }, [snapshot, lastMatrixOrder, nodeNameMap]);
 
+  const isMatrixCompact = matrixModel ? isCompactMatrixMode(matrixModel.nodes.length) : false;
+
+  const isMatrixPingOnly = useMemo(() => {
+    if (!snapshot || snapshot.mode !== 'matrix') return false;
+    if (snapshot.items.length === 0) return lastProbeType === 'ping';
+    const hasFinished = snapshot.items.some((it) => it.status === 'completed');
+    if (!hasFinished) return lastProbeType === 'ping';
+    return snapshot.items.every((it) => !it.traceroute);
+  }, [snapshot, lastProbeType]);
+
+  const isSingleRoundTrip =
+    snapshot?.mode === 'directional' &&
+    Boolean(snapshot.include_return) &&
+    snapshot.items.length === 2 &&
+    snapshot.items[0]?.source_uuid === snapshot.items[1]?.target_uuid &&
+    snapshot.items[0]?.target_uuid === snapshot.items[1]?.source_uuid;
+
+  const directionalPairRows = useMemo(() => {
+    if (!snapshot || snapshot.mode !== 'directional' || !snapshot.include_return || isSingleRoundTrip) {
+      return [];
+    }
+    return buildDirectionalPairRows(snapshot.items, nodeNameMap);
+  }, [snapshot, isSingleRoundTrip, nodeNameMap]);
+
   const showHttpDomainHint =
     category === 'external' &&
     probeType !== 'traceroute' &&
@@ -971,7 +1147,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
         </div>
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground tabular-nums">
           <span className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-foreground/90">
-            上限：矩阵 ≤ {maxMatrixNodes} 节点 / {maxPairs} 边 · 活跃任务 ≤ {maxActiveJobs}
+            定向 ≤ {maxDirectionalPairs} 边 · 矩阵 Ping≤{maxMatrixNodesPing} / Trace≤{maxMatrixNodesTrace} · 外部源 ≤ {maxExternalSources} · 活跃 ≤ {maxActiveJobs}
           </span>
         </div>
       </div>
@@ -999,21 +1175,16 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                 setServerMode(next);
                 setErrorMsg(null);
               }}
-              listClassName="grid w-full grid-cols-3 sm:inline-flex sm:w-auto"
+              listClassName="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
               tabs={[
                 {
-                  key: 'pair',
-                  label: '单向（A → B）',
+                  key: 'directional',
+                  label: '定向互联',
                   icon: <ArrowRight className="h-3 w-3 hidden sm:inline" />,
                 },
                 {
-                  key: 'bidirectional',
-                  label: '双向（A ↔ B）',
-                  icon: <ArrowLeftRight className="h-3 w-3 hidden sm:inline" />,
-                },
-                {
                   key: 'matrix',
-                  label: '矩阵（N × N）',
+                  label: '全量矩阵',
                   icon: <Grid3X3 className="h-3 w-3 hidden sm:inline" />,
                 },
               ]}
@@ -1023,106 +1194,91 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
 
         {/* Node / Target Selection */}
         {category === 'server' ? (
-          serverMode === 'pair' ? (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label className="text-muted-foreground">源节点（已选 {pairSources.length}）</Label>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => setPairSources(servers.filter((s) => s.online).map((s) => s.uuid))}
-                    >
-                      选在线
-                    </Button>
-                    <Button variant="ghost" size="xs" onClick={() => setPairSources([])}>
-                      清空
-                    </Button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto scrollbar-thin pr-0.5">
-                  {servers.map((srv) => (
-                    <NodeSelectorCard
-                      key={`src-${srv.uuid}`}
-                      server={srv}
-                      selected={pairSources.includes(srv.uuid)}
-                      onToggle={() => setPairSources((prev) => toggleId(prev, srv.uuid))}
-                      ariaLabel={`选择源节点 ${srv.name}`}
-                    />
-                  ))}
+          serverMode === 'directional' ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-muted-foreground">
+                  支持 1对1 · 1对多 · 多对1 · 多对多（自动去重并排除自环，上限 {maxDirectionalPairs} 条有向边）
+                </p>
+                <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5">
+                  <ArrowLeftRight className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span className="text-[11px] font-medium text-foreground whitespace-nowrap">
+                    包含回程（往返对比）
+                  </span>
+                  <Switch
+                    checked={includeReturn}
+                    onChange={setIncludeReturn}
+                    ariaLabel="包含回程（往返对比）"
+                  />
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label className="text-muted-foreground">目标节点（已选 {pairTargets.length}）</Label>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => setPairTargets(servers.map((s) => s.uuid))}
-                    >
-                      全选
-                    </Button>
-                    <Button variant="ghost" size="xs" onClick={() => setPairTargets([])}>
-                      清空
-                    </Button>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label className="text-muted-foreground">源节点（已选 {dirSources.length}）</Label>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setDirSources(servers.filter((s) => s.online).map((s) => s.uuid))}
+                      >
+                        全选在线
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={() => setDirSources([])}>
+                        清空
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto scrollbar-thin pr-0.5">
+                    {servers.map((srv) => (
+                      <NodeSelectorCard
+                        key={`src-${srv.uuid}`}
+                        server={srv}
+                        selected={dirSources.includes(srv.uuid)}
+                        onToggle={() => setDirSources((prev) => toggleId(prev, srv.uuid))}
+                        ariaLabel={`选择源节点 ${srv.name}`}
+                      />
+                    ))}
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto scrollbar-thin pr-0.5">
-                  {servers.map((srv) => (
-                    <NodeSelectorCard
-                      key={`tgt-${srv.uuid}`}
-                      server={srv}
-                      selected={pairTargets.includes(srv.uuid)}
-                      onToggle={() => setPairTargets((prev) => toggleId(prev, srv.uuid))}
-                      ariaLabel={`选择目标节点 ${srv.name}`}
-                    />
-                  ))}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label className="text-muted-foreground">目标节点（已选 {dirTargets.length}）</Label>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setDirTargets(servers.filter((s) => s.online).map((s) => s.uuid))}
+                      >
+                        全选在线
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={() => setDirTargets([])}>
+                        清空
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto scrollbar-thin pr-0.5">
+                    {servers.map((srv) => (
+                      <NodeSelectorCard
+                        key={`tgt-${srv.uuid}`}
+                        server={srv}
+                        selected={dirTargets.includes(srv.uuid)}
+                        onToggle={() => setDirTargets((prev) => toggleId(prev, srv.uuid))}
+                        ariaLabel={`选择目标节点 ${srv.name}`}
+                      />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </div>
-          ) : serverMode === 'bidirectional' ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label className="text-muted-foreground">
-                  选择 2 台不同节点（已选 {biNodes.length} / 2）
-                </Label>
-                <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                  {biNodes.length === 2 && (
-                    <Pill variant="primary" className="max-w-full truncate">
-                      {nodeNameMap.get(biNodes[0]!) ?? biNodes[0]!.slice(0, 8)} ↔{' '}
-                      {nodeNameMap.get(biNodes[1]!) ?? biNodes[1]!.slice(0, 8)}
-                    </Pill>
-                  )}
-                  <Button variant="ghost" size="xs" onClick={() => setBiNodes([])}>
-                    清空
-                  </Button>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2">
-                {servers.map((srv) => {
-                  const isSelected = biNodes.includes(srv.uuid);
-                  const blocked = !isSelected && biNodes.length >= 2;
-                  return (
-                    <NodeSelectorCard
-                      key={`bi-${srv.uuid}`}
-                      server={srv}
-                      selected={isSelected}
-                      disabled={blocked}
-                      onToggle={() => setBiNodes((prev) => toggleId(prev, srv.uuid, 2))}
-                      ariaLabel={`选择双向探测节点 ${srv.name}`}
-                    />
-                  );
-                })}
               </div>
             </div>
           ) : (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-muted-foreground">
-                  选择矩阵节点（2..{maxMatrixNodes} 台 · 已选 {matrixNodes.length} / {maxMatrixNodes}）
+                  选择矩阵节点（2..{matrixLimits.maxNodes} 台 · 已选 {matrixNodes.length} / {matrixLimits.maxNodes}
+                  {probeType === 'ping' ? ' · 仅 Ping' : ' · 含 Trace'}）
                 </Label>
                 <div className="flex items-center gap-1">
                   <Button
@@ -1132,19 +1288,19 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                       setMatrixNodes(
                         servers
                           .filter((s) => s.online)
-                          .slice(0, maxMatrixNodes)
+                          .slice(0, matrixLimits.maxNodes)
                           .map((s) => s.uuid),
                       )
                     }
                   >
-                    前 {maxMatrixNodes} 台在线
+                    全选在线
                   </Button>
                   <Button variant="ghost" size="xs" onClick={() => setMatrixNodes([])}>
                     清空
                   </Button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2 max-h-64 overflow-y-auto scrollbar-thin pr-0.5">
                 {servers.map((srv) => (
                   <NodeSelectorCard
                     key={`mx-${srv.uuid}`}
@@ -1187,7 +1343,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-muted-foreground">
-                  选择源节点（1..{maxMatrixNodes} 台 · 已选 {extSources.length} / {maxMatrixNodes}）
+                  选择源节点（1..{maxExternalSources} 台 · 已选 {extSources.length} / {maxExternalSources}）
                 </Label>
                 <div className="flex items-center gap-1">
                   <Button
@@ -1197,19 +1353,19 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                       setExtSources(
                         servers
                           .filter((s) => s.online)
-                          .slice(0, maxMatrixNodes)
+                          .slice(0, maxExternalSources)
                           .map((s) => s.uuid),
                       )
                     }
                   >
-                    前 {maxMatrixNodes} 台在线
+                    全选在线
                   </Button>
                   <Button variant="ghost" size="xs" onClick={() => setExtSources([])}>
                     清空
                   </Button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2 max-h-64 overflow-y-auto scrollbar-thin pr-0.5">
                 {servers.map((srv) => (
                   <NodeSelectorCard
                     key={`ext-${srv.uuid}`}
@@ -1327,11 +1483,23 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
             {portInvalid ? (
               <span className="text-[var(--error)]">端口须为 1..65535 的整数，或留空使用默认。</span>
             ) : !activeValidation.valid ? (
-              <span>{activeValidation.error}</span>
+              <span className={serverMode === 'matrix' && matrixNodes.length > matrixLimits.maxNodes && category === 'server' ? 'text-[var(--error)]' : undefined}>
+                {activeValidation.error}
+              </span>
             ) : category === 'server' ? (
               <span className="tabular-nums">
-                就绪：预计执行 <strong className="text-foreground">{serverValidation.pairCount}</strong>{' '}
-                条有向探测（最多并发 4 条/节点）
+                就绪：
+                {serverMode === 'directional' && includeReturn ? (
+                  <>
+                    <strong className="text-foreground">{serverValidation.roundTripCount}</strong> 对往返 ·{' '}
+                    <strong className="text-foreground">{serverValidation.pairCount}</strong> 条边
+                  </>
+                ) : (
+                  <>
+                    <strong className="text-foreground">{serverValidation.pairCount}</strong> 条边
+                  </>
+                )}
+                （单源节点并发上限 4）
               </span>
             ) : (
               <span className="tabular-nums">
@@ -1410,7 +1578,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
           title="尚未发起互联探测"
           description={
             category === 'server'
-              ? '选择服务器节点与探测模式（单向 / 双向 / 矩阵），点击「开始探测」查看实时 RTT、丢包与骨干链路（TransitPath）。'
+              ? '选择服务器节点与探测模式（定向互联 / 全量矩阵），点击「开始探测」查看实时 RTT、丢包与骨干链路（TransitPath）。'
               : '选择源节点并填写公网 IP 或域名，横向对比各节点延迟与经过的骨干网链路。'
           }
         />
@@ -1424,11 +1592,11 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                 <span className="font-semibold text-xs text-foreground">
                   {snapshot.kind === 'external'
                     ? '外部 IP 横向探测'
-                    : snapshot.mode === 'bidirectional'
-                      ? '双向互联对称性检测'
-                      : snapshot.mode === 'matrix'
-                        ? '节点矩阵互联热力图'
-                        : '单向服务器互联探测'}
+                    : snapshot.mode === 'matrix'
+                      ? '全量矩阵互联热力图'
+                      : snapshot.include_return
+                        ? '定向互联（含往返对比）'
+                        : '定向互联探测'}
                 </span>
                 <Pill variant={jobExpired ? 'error' : formatJobStatusBadge(snapshot.status).variant}>
                   {jobExpired ? '已过期' : formatJobStatusBadge(snapshot.status).label}
@@ -1497,8 +1665,8 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
             )}
           </Card>
 
-          {/* Bidirectional View */}
-          {snapshot.mode === 'bidirectional' && (
+          {/* Single Round-Trip Pair View */}
+          {isSingleRoundTrip && (
             <div className="space-y-3">
               {snapshot.status !== 'running' &&
                 (() => {
@@ -1604,11 +1772,193 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
             </div>
           )}
 
+          {/* Multi-Pair Directional Round-Trip View */}
+          {snapshot.mode === 'directional' && snapshot.include_return && !isSingleRoundTrip && (
+            <>
+              <Card className="hidden md:block overflow-hidden">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="px-3">节点对</TableHead>
+                      <TableHead className="px-3">去程 RTT / 骨干</TableHead>
+                      <TableHead className="px-3">回程 RTT / 骨干</TableHead>
+                      <TableHead className="px-3">对称性</TableHead>
+                      <TableHead className="px-3 text-right w-36">详情</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {directionalPairRows.map((row) => {
+                      const sym = formatSymmetryStatus(row.symmetric, row.symmetryReason);
+                      const fwdErr = row.forward?.error || row.forward?.traceroute?.error;
+                      const bwdErr = row.backward?.error || row.backward?.traceroute?.error;
+                      return (
+                        <TableRow key={row.pairKey}>
+                          <TableCell className="px-3 font-medium text-foreground whitespace-nowrap">
+                            {row.nodeAName} ↔ {row.nodeBName}
+                          </TableCell>
+                          <TableCell className="px-3 max-w-[260px]">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-xs tabular-nums">
+                                  {row.forward ? summarizePingText(row.forward) : '--'}
+                                </span>
+                                {row.forward && <ItemStatusPill item={row.forward} />}
+                              </div>
+                              <TransitPathChips
+                                transitPath={row.forward?.traceroute?.transit_path}
+                                hops={row.forward?.traceroute?.hops}
+                                compact
+                              />
+                              {fwdErr && (
+                                <div className="text-[10px] text-[var(--error)] line-clamp-1" title={fwdErr}>
+                                  {fwdErr}
+                                </div>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="px-3 max-w-[260px]">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-xs tabular-nums">
+                                  {row.backward ? summarizePingText(row.backward) : '--'}
+                                </span>
+                                {row.backward && <ItemStatusPill item={row.backward} />}
+                              </div>
+                              <TransitPathChips
+                                transitPath={row.backward?.traceroute?.transit_path}
+                                hops={row.backward?.traceroute?.hops}
+                                compact
+                              />
+                              {bwdErr && (
+                                <div className="text-[10px] text-[var(--error)] line-clamp-1" title={bwdErr}>
+                                  {bwdErr}
+                                </div>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="px-3 whitespace-nowrap">
+                            <span title={sym.detail} className="inline-flex">
+                              <Pill variant={sym.variant}>{sym.label}</Pill>
+                            </span>
+                          </TableCell>
+                          <TableCell className="px-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={!row.forward?.traceroute}
+                                onClick={(e) => row.forward && openDetailModal(row.forward, e.currentTarget)}
+                              >
+                                去程
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={!row.backward?.traceroute}
+                                onClick={(e) => row.backward && openDetailModal(row.backward, e.currentTarget)}
+                              >
+                                回程
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Card>
+
+              <div className="md:hidden space-y-2.5">
+                {directionalPairRows.map((row) => {
+                  const sym = formatSymmetryStatus(row.symmetric, row.symmetryReason);
+                  const fwdErr = row.forward?.error || row.forward?.traceroute?.error;
+                  const bwdErr = row.backward?.error || row.backward?.traceroute?.error;
+                  return (
+                    <Card key={`m-rt-${row.pairKey}`} className="p-3 space-y-2.5 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-semibold text-xs text-foreground break-all min-w-0">
+                          {row.nodeAName} ↔ {row.nodeBName}
+                        </div>
+                        <span title={sym.detail} className="inline-flex shrink-0">
+                          <Pill variant={sym.variant}>{sym.label}</Pill>
+                        </span>
+                      </div>
+
+                      <div className="rounded-lg border border-border bg-muted/20 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Pill variant="primary">去程</Pill>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums">
+                              {row.forward ? summarizePingText(row.forward) : '--'}
+                            </span>
+                          </div>
+                          {row.forward && <ItemStatusPill item={row.forward} />}
+                        </div>
+                        <TransitPathChips
+                          transitPath={row.forward?.traceroute?.transit_path}
+                          hops={row.forward?.traceroute?.hops}
+                          compact
+                        />
+                        {fwdErr && (
+                          <div className="text-[11px] text-[var(--error)] break-words">{fwdErr}</div>
+                        )}
+                        <div className="flex justify-end">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={!row.forward?.traceroute}
+                            onClick={(e) => row.forward && openDetailModal(row.forward, e.currentTarget)}
+                          >
+                            查看去程详情
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-border bg-muted/20 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Pill variant="muted">回程</Pill>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums">
+                              {row.backward ? summarizePingText(row.backward) : '--'}
+                            </span>
+                          </div>
+                          {row.backward && <ItemStatusPill item={row.backward} />}
+                        </div>
+                        <TransitPathChips
+                          transitPath={row.backward?.traceroute?.transit_path}
+                          hops={row.backward?.traceroute?.hops}
+                          compact
+                        />
+                        {bwdErr && (
+                          <div className="text-[11px] text-[var(--error)] break-words">{bwdErr}</div>
+                        )}
+                        <div className="flex justify-end">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={!row.backward?.traceroute}
+                            onClick={(e) => row.backward && openDetailModal(row.backward, e.currentTarget)}
+                          >
+                            查看回程详情
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
           {/* Matrix View */}
           {snapshot.mode === 'matrix' && matrixModel && (
             <Card className="overflow-hidden">
               <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>行 = 源节点，列 = 目标节点；点击任意有效单元格查看逐跳 PTR / 骨干链路</span>
+                <span>
+                  行 = 源节点，列 = 目标节点
+                  {isMatrixCompact ? '（已启用紧凑热力模式，悬停表头查看全名）' : ''}
+                  ；点击任意有效单元格查看逐跳详情
+                </span>
                 <div className="flex items-center gap-2">
                   <span className="inline-flex items-center gap-1">
                     <span className="h-2 w-2 rounded-full bg-[var(--success)]" /> &lt;80ms
@@ -1625,30 +1975,47 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                 </div>
               </div>
               <div className="overflow-x-auto scrollbar-thin">
-                <table className="w-full border-collapse text-xs min-w-[540px]">
+                <table className={`w-full border-collapse text-xs ${isMatrixCompact ? '' : 'min-w-[540px]'}`}>
                   <thead>
                     <tr className="border-b border-border bg-muted/25">
-                      <th className="sticky left-0 z-10 bg-muted/95 backdrop-blur-sm px-3 py-2 text-left text-[11px] font-medium text-muted-foreground border-r border-border min-w-[120px]">
+                      <th
+                        className={`sticky left-0 z-10 bg-muted/95 backdrop-blur-sm text-left text-[11px] font-medium text-muted-foreground border-r border-border ${
+                          isMatrixCompact ? 'px-2 py-1.5 min-w-[88px] max-w-[116px]' : 'px-3 py-2 min-w-[120px]'
+                        }`}
+                      >
                         源 \ 目标
                       </th>
-                      {matrixModel.nodes.map((col) => (
-                        <th
-                          key={`col-${col.uuid}`}
-                          className="px-2.5 py-2 text-center text-[11px] font-semibold text-foreground min-w-[116px] max-w-[160px]"
-                        >
-                          <div className="truncate" title={col.name}>
-                            {col.name}
-                          </div>
-                        </th>
-                      ))}
+                      {matrixModel.nodes.map((col) => {
+                        const headerLabel = isMatrixCompact ? compactNodeLabel(col.name) : col.name;
+                        return (
+                          <th
+                            key={`col-${col.uuid}`}
+                            title={col.name}
+                            className={
+                              isMatrixCompact
+                                ? `px-1 py-1.5 text-center text-[10px] font-semibold text-foreground ${
+                                    isMatrixPingOnly ? 'min-w-[50px] max-w-[68px]' : 'min-w-[66px] max-w-[84px]'
+                                  }`
+                                : 'px-2.5 py-2 text-center text-[11px] font-semibold text-foreground min-w-[116px] max-w-[160px]'
+                            }
+                          >
+                            <div className="truncate">{headerLabel}</div>
+                          </th>
+                        );
+                      })}
                     </tr>
                   </thead>
                   <tbody>
                     {matrixModel.nodes.map((row) => (
                       <tr key={`row-${row.uuid}`} className="border-b border-border last:border-b-0">
-                        <th className="sticky left-0 z-10 bg-card px-3 py-2 text-left text-[11px] font-semibold text-foreground border-r border-border">
-                          <div className="truncate max-w-[130px]" title={row.name}>
-                            {row.name}
+                        <th
+                          title={row.name}
+                          className={`sticky left-0 z-10 bg-card text-left text-[11px] font-semibold text-foreground border-r border-border ${
+                            isMatrixCompact ? 'px-2 py-1 min-w-[88px] max-w-[116px]' : 'px-3 py-2'
+                          }`}
+                        >
+                          <div className={isMatrixCompact ? 'truncate max-w-[104px] text-[10px]' : 'truncate max-w-[130px]'}>
+                            {isMatrixCompact ? compactNodeLabel(row.name) : row.name}
                           </div>
                         </th>
                         {matrixModel.nodes.map((col) => {
@@ -1656,7 +2023,11 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                             return (
                               <td
                                 key={`cell-${row.uuid}-${col.uuid}`}
-                                className="px-2 py-2 text-center text-muted-foreground bg-muted/20"
+                                className={
+                                  isMatrixCompact
+                                    ? 'px-1 py-1 text-center text-[10px] text-muted-foreground bg-muted/20'
+                                    : 'px-2 py-2 text-center text-muted-foreground bg-muted/20'
+                                }
                               >
                                 —
                               </td>
@@ -1665,6 +2036,103 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                           const item = matrixModel.cellMap.get(`${row.uuid}->${col.uuid}`);
                           const tone = formatMatrixCellTone(item);
                           const clickable = Boolean(item?.traceroute);
+
+                          if (isMatrixCompact) {
+                            const compactTitle = `${row.name} → ${col.name}${
+                              item
+                                ? item.status === 'error'
+                                  ? `：${item.error || '离线/错误'}`
+                                  : item.ping
+                                    ? `：${summarizePingText(item)}${
+                                        item.traceroute?.transit_path?.length
+                                          ? ` · ${item.traceroute.transit_path.join(' → ')}`
+                                          : ''
+                                      }`
+                                    : item.traceroute?.transit_path?.length
+                                      ? `：${item.traceroute.transit_path.join(' → ')}`
+                                      : ''
+                                : ''
+                            }`;
+
+                            if (isMatrixPingOnly) {
+                              const val = summarizeCompactPing(item);
+                              const cellClass = `flex w-full min-w-[50px] h-8 items-center justify-center rounded border font-mono text-[11px] font-semibold tabular-nums ${tone}`;
+                              return (
+                                <td key={`cell-${row.uuid}-${col.uuid}`} className="p-0.5 align-middle">
+                                  {clickable ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => openDetailModal(item!, e.currentTarget)}
+                                      title={`${compactTitle}（点击查看详情）`}
+                                      className={`${cellClass} transition-opacity hover:opacity-85 outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                                    >
+                                      {val}
+                                    </button>
+                                  ) : (
+                                    <div className={cellClass} title={compactTitle}>
+                                      {val}
+                                    </div>
+                                  )}
+                                </td>
+                              );
+                            }
+
+                            const rttLine = !item
+                              ? '—'
+                              : item.status === 'pending'
+                                ? '·'
+                                : item.status === 'running'
+                                  ? '…'
+                                  : item.status === 'canceled'
+                                    ? '取'
+                                    : item.status === 'error'
+                                      ? '×'
+                                      : item.ping
+                                        ? item.ping.ok && item.ping.loss_pct < 100
+                                          ? `${Math.round(item.ping.avg_rtt_ms)}ms`
+                                          : '×'
+                                        : `${item.traceroute?.hops?.length ?? 0}跳`;
+                            const backboneLine =
+                              item?.status === 'completed'
+                                ? item.traceroute?.transit_path?.slice(0, 2).join('→') ||
+                                  item.traceroute?.detected_route ||
+                                  ''
+                                : '';
+                            const cellClass = `flex w-full min-w-[66px] h-[42px] flex-col items-center justify-center rounded border px-1 leading-tight ${tone}`;
+                            return (
+                              <td key={`cell-${row.uuid}-${col.uuid}`} className="p-0.5 align-middle">
+                                {clickable ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => openDetailModal(item!, e.currentTarget)}
+                                    title={`${compactTitle}（点击查看详情）`}
+                                    className={`${cellClass} transition-opacity hover:opacity-85 outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                                  >
+                                    <span className="font-mono text-[10px] font-semibold tabular-nums truncate max-w-full">
+                                      {rttLine}
+                                    </span>
+                                    {backboneLine && (
+                                      <span className="text-[9px] opacity-85 truncate max-w-full">
+                                        {backboneLine}
+                                      </span>
+                                    )}
+                                  </button>
+                                ) : (
+                                  <div className={cellClass} title={compactTitle}>
+                                    <span className="font-mono text-[10px] font-semibold tabular-nums truncate max-w-full">
+                                      {rttLine}
+                                    </span>
+                                    {backboneLine && (
+                                      <span className="text-[9px] opacity-85 truncate max-w-full">
+                                        {backboneLine}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          }
+
                           const compactPath = item?.traceroute?.transit_path?.slice(0, 3).join(' → ');
                           const primaryLine = !item
                             ? '--'
@@ -1728,8 +2196,9 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
             </Card>
           )}
 
-          {/* Pair & External List View */}
-          {(snapshot.mode === 'pair' || snapshot.mode === 'external') && (
+          {/* One-Way Directional & External List View */}
+          {((snapshot.mode === 'directional' && !snapshot.include_return) ||
+            snapshot.mode === 'external') && (
             <>
               <Card className="hidden md:block overflow-hidden">
                 <Table>

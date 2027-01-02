@@ -794,7 +794,16 @@ func TestConnectivityCapabilitiesAndAuthScopes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
 		t.Fatalf("decode caps: %v", err)
 	}
-	if caps.MaxMatrixNodes != 6 || caps.MaxPairs != 30 || caps.MaxActiveJobs != 2 || caps.PerNodeConcurrency != 4 {
+	if caps.MaxMatrixNodes != 12 ||
+		caps.MaxMatrixNodesPing != 16 ||
+		caps.MaxMatrixNodesTrace != 12 ||
+		caps.MaxPairs != 132 ||
+		caps.MaxPairsPing != 240 ||
+		caps.MaxPairsTrace != 132 ||
+		caps.MaxDirectionalPairs != 200 ||
+		caps.MaxExternalSources != 30 ||
+		caps.MaxActiveJobs != 2 ||
+		caps.PerNodeConcurrency != 4 {
 		t.Fatalf("unexpected capabilities payload: %+v", caps)
 	}
 
@@ -822,8 +831,20 @@ func TestConnectivityCapabilitiesAndAuthScopes(t *testing.T) {
 		}
 	}
 
+	// Legacy modes "pair" and "bidirectional" are rejected with 400 VALIDATION_FAILED.
+	for _, legacy := range []string{"pair", "bidirectional", "unknown"} {
+		r := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+			"mode":         legacy,
+			"source_uuids": []string{"a"},
+			"target_uuids": []string{"b"},
+		})
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), apierr.CodeValidationFailed) {
+			t.Fatalf("expected 400 VALIDATION_FAILED for legacy mode %q, got %d body=%s", legacy, r.Code, r.Body.String())
+		}
+	}
+
 	// Expired finished job returns 404.
-	job, _, _, err := env.svc.getConnectivityJobManager().createJob("server", "pair", "", "", 4, []ConnectivityJobItem{}, false)
+	job, _, _, err := env.svc.getConnectivityJobManager().createJob("server", "directional", false, "", "", 4, []ConnectivityJobItem{}, false)
 	if err != nil {
 		t.Fatalf("createJob: %v", err)
 	}
@@ -834,7 +855,7 @@ func TestConnectivityCapabilitiesAndAuthScopes(t *testing.T) {
 	}
 }
 
-func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
+func TestConnectivityServerProbeDirectionalAndRoundTripHonesty(t *testing.T) {
 	ctx := context.Background()
 	env := setupOpsTest(t)
 	env.svc.SetReturnRouteClassifier(&ReturnRouteClassifier{})
@@ -895,16 +916,16 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 	cancelB := startMockProbeAgent(t, ctx, env, srvB.Server.UUID, srvB.AgentToken, nil, traceFnFor("B"))
 	defer cancelB()
 
-	// Pair mode: self-loop excluded, missing IP and private IP become per-item errors without blocking valid edge.
+	// Directional 1->many: self-loop excluded, missing IP and private IP become per-item errors without blocking valid edge.
 	rec := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "pair",
+		"mode":         "directional",
 		"source_uuids": []string{srvA.Server.UUID},
 		"target_uuids": []string{srvA.Server.UUID, srvB.Server.UUID, srvNoIP.Server.UUID, srvPriv.Server.UUID},
 		"probe_type":   "ping",
 		"ping_mode":    "tcping",
 	})
 	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for pair, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 202 for directional 1->many, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	var accepted ConnectivityJobAcceptedResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
@@ -912,8 +933,8 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 		t.Fatalf("expected 3 non-self edges, got %+v", accepted)
 	}
 	pairSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
-	if pairSnap.Completed != 3 {
-		t.Fatalf("expected 3 completed items, got %+v", pairSnap)
+	if pairSnap.Completed != 3 || pairSnap.Symmetric != nil || pairSnap.IncludeReturn {
+		t.Fatalf("unexpected directional 1->many snapshot: %+v", pairSnap)
 	}
 	byTarget := map[string]ConnectivityJobItem{}
 	for _, it := range pairSnap.Items {
@@ -929,20 +950,37 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 		t.Fatalf("expected SSRF_BLOCKED for private IP target, got %+v", byTarget[srvPriv.Server.UUID])
 	}
 
-	// Bidirectional: symmetric == true (source=[A], target=[B])
+	// Directional many->1: [A, B] -> [A] excludes self-loop A->A leaving only B->A.
 	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "bidirectional",
-		"source_uuids": []string{srvA.Server.UUID},
-		"target_uuids": []string{srvB.Server.UUID},
-		"probe_type":   "both",
+		"mode":         "directional",
+		"source_uuids": []string{srvA.Server.UUID, srvB.Server.UUID},
+		"target_uuids": []string{srvA.Server.UUID},
+		"probe_type":   "ping",
 	})
 	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for bidirectional sym, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 202 for directional many->1, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 1 {
+		t.Fatalf("expected 1 non-self edge for many->1, got %+v", accepted)
+	}
+	waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+
+	// Directional 1->1 with include_return=true: symmetric == true
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":           "directional",
+		"include_return": true,
+		"source_uuids":   []string{srvA.Server.UUID},
+		"target_uuids":   []string{srvB.Server.UUID},
+		"probe_type":     "both",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for directional round-trip sym, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
 	symSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
-	if symSnap.Symmetric == nil || !*symSnap.Symmetric || symSnap.SymmetryReason != "去回程骨干链路一致" {
-		t.Fatalf("expected symmetric=true, got %+v (reason=%q)", symSnap.Symmetric, symSnap.SymmetryReason)
+	if !symSnap.IncludeReturn || symSnap.Symmetric == nil || !*symSnap.Symmetric || symSnap.SymmetryReason != "去回程骨干链路一致" {
+		t.Fatalf("expected include_return=true symmetric=true, got include_return=%v sym=%+v (reason=%q)", symSnap.IncludeReturn, symSnap.Symmetric, symSnap.SymmetryReason)
 	}
 
 	// Verify instant probes do NOT write return_route_states.
@@ -954,28 +992,36 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 		t.Fatalf("expected instant connectivity probe NOT to write return_route_states, got %d rows", rrCount)
 	}
 
-	// Bidirectional: asymmetric == false (source=[A,B], target=[])
+	// Directional many->many with include_return=true deduplicates overlapping edges:
+	// source=[A,B], target=[B,A] -> only {A->B, B->A} = 2 edges.
 	mode.Store("asym")
 	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "bidirectional",
-		"source_uuids": []string{srvA.Server.UUID, srvB.Server.UUID},
-		"probe_type":   "traceroute",
+		"mode":           "directional",
+		"include_return": true,
+		"source_uuids":   []string{srvA.Server.UUID, srvB.Server.UUID},
+		"target_uuids":   []string{srvB.Server.UUID, srvA.Server.UUID},
+		"probe_type":     "traceroute",
 	})
 	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for bidirectional asym, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 202 for directional round-trip asym, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 2 {
+		t.Fatalf("expected 2 deduplicated edges for overlapping many->many round-trip, got %+v", accepted)
+	}
 	asymSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
 	if asymSnap.Symmetric == nil || *asymSnap.Symmetric || asymSnap.SymmetryReason != "去回程骨干链路不对称" {
 		t.Fatalf("expected symmetric=false, got %+v (reason=%q)", asymSnap.Symmetric, asymSnap.SymmetryReason)
 	}
 
-	// Bidirectional: both empty transit_path -> symmetric == nil
+	// Directional round-trip: both empty transit_path -> symmetric == nil
 	mode.Store("empty")
 	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "bidirectional",
-		"source_uuids": []string{srvA.Server.UUID, srvB.Server.UUID},
-		"probe_type":   "traceroute",
+		"mode":           "directional",
+		"include_return": true,
+		"source_uuids":   []string{srvA.Server.UUID},
+		"target_uuids":   []string{srvB.Server.UUID},
+		"probe_type":     "traceroute",
 	})
 	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
 	emptySnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
@@ -983,7 +1029,7 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 		t.Fatalf("expected symmetric=nil for empty transit_path, got %+v (reason=%q)", emptySnap.Symmetric, emptySnap.SymmetryReason)
 	}
 
-	// Bidirectional: reverse offline -> symmetric == nil with honest reason
+	// Directional round-trip: reverse offline -> symmetric == nil with honest reason
 	cancelB()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && env.svc.isNodeConnected(srvB.Server.UUID) {
@@ -994,9 +1040,11 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 	}
 	mode.Store("sym")
 	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "bidirectional",
-		"source_uuids": []string{srvA.Server.UUID, srvB.Server.UUID},
-		"probe_type":   "traceroute",
+		"mode":           "directional",
+		"include_return": true,
+		"source_uuids":   []string{srvA.Server.UUID},
+		"target_uuids":   []string{srvB.Server.UUID},
+		"probe_type":     "traceroute",
 	})
 	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
 	offSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
@@ -1007,26 +1055,6 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 	// Multi-hop reverse symmetric path: ["CN2", "NTT"] (D->C) vs ["NTT", "CN2"] (C->D) -> symmetric == true.
 	var muSym sync.Mutex
 	var stepOrder []string
-	cancelA2 := startMockProbeAgent(t, ctx, env, srvA.Server.UUID, srvA.AgentToken, func(r wsproto.NetPingRequest) wsproto.NetPingResponse {
-		muSym.Lock()
-		stepOrder = append(stepOrder, "A:ping")
-		muSym.Unlock()
-		return wsproto.NetPingResponse{Target: r.Target, OK: true, AvgRTTMs: 10}
-	}, func(req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
-		muSym.Lock()
-		stepOrder = append(stepOrder, "A:trace")
-		muSym.Unlock()
-		return wsproto.NetTracerouteResponse{
-			Target:  req.Target,
-			Reached: true,
-			Hops: []wsproto.TracerouteHop{
-				{TTL: 1, IP: "59.43.10.1", RTTMs: 10, ASN: "AS4809"},
-				{TTL: 2, IP: "129.250.2.2", RTTMs: 20, ASN: "AS2914"},
-			},
-		}
-	})
-	defer cancelA2()
-	// Also test on a fresh pair so cancelB from above doesn't interfere.
 	srvC, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-C", IPv4: "9.9.9.9"})
 	if err != nil {
 		t.Fatalf("create C: %v", err)
@@ -1042,12 +1070,10 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 		}
 	})
 	defer cancelC()
-	// Shut down the old A mock first to avoid duplicate handler writes? Better: use a fresh node D instead of A!
 	srvD, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-D", IPv4: "4.2.2.2"})
 	if err != nil {
 		t.Fatalf("create D: %v", err)
 	}
-	cancelA2()
 	cancelD := startMockProbeAgent(t, ctx, env, srvD.Server.UUID, srvD.AgentToken, func(r wsproto.NetPingRequest) wsproto.NetPingResponse {
 		muSym.Lock()
 		stepOrder = append(stepOrder, "D:ping")
@@ -1068,13 +1094,14 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 	})
 	defer cancelD()
 	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "bidirectional",
-		"source_uuids": []string{srvD.Server.UUID},
-		"target_uuids": []string{srvC.Server.UUID},
-		"probe_type":   "both",
+		"mode":           "directional",
+		"include_return": true,
+		"source_uuids":   []string{srvD.Server.UUID},
+		"target_uuids":   []string{srvC.Server.UUID},
+		"probe_type":     "both",
 	})
 	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for reverse-sym bidirectional, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 202 for reverse-sym directional round-trip, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
 	revSymSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
@@ -1089,6 +1116,26 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 	}
 	muSym.Unlock()
 
+	// Multi-pair directional round-trip (1->2 with include_return=true -> 4 edges) leaves top-level Symmetric nil.
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":           "directional",
+		"include_return": true,
+		"source_uuids":   []string{srvD.Server.UUID},
+		"target_uuids":   []string{srvC.Server.UUID, srvA.Server.UUID},
+		"probe_type":     "traceroute",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for multi-pair directional round-trip, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 4 {
+		t.Fatalf("expected 4 edges for 1->2 round-trip, got %+v", accepted)
+	}
+	multiSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if !multiSnap.IncludeReturn || multiSnap.Symmetric != nil {
+		t.Fatalf("expected top-level Symmetric=nil for multi-pair round-trip, got include_return=%v sym=%+v", multiSnap.IncludeReturn, multiSnap.Symmetric)
+	}
+
 	// DELETE on already completed job returns 200 with status="completed" (does not rewrite to "canceled").
 	delDone := doJSONReq(mux, http.MethodDelete, "/api/v1/monitor/connectivity/jobs/"+accepted.JobID, opTok, nil)
 	if delDone.Code != http.StatusOK || !strings.Contains(delDone.Body.String(), `"completed"`) {
@@ -1101,7 +1148,7 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 
 	// Missing target_uuids reports field="target_uuids".
 	missRec := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "pair",
+		"mode":         "directional",
 		"source_uuids": []string{srvD.Server.UUID},
 		"target_uuids": []string{"non-existent-target-uuid"},
 		"probe_type":   "ping",
@@ -1116,9 +1163,10 @@ func TestConnectivityMatrixLimitsPartialDegradationAndConcurrencyCap(t *testing.
 	env := setupOpsTest(t)
 	mux, _, opTok := newConnectivityTestMux(t, env)
 
-	// Create 7 servers for >6 matrix limit test and >30 pair limit test.
+	// Create 31 servers to test ping matrix 16/17, trace matrix 12/13, directional 200/201, external 30/31.
 	var srvs []*CreateServerResult
-	for i := 0; i < 7; i++ {
+	uuids := make([]string, 31)
+	for i := 0; i < 31; i++ {
 		s, err := env.svc.CreateServer(ctx, CreateServerRequest{
 			Name: fmt.Sprintf("M-%d", i),
 			IPv4: fmt.Sprintf("1.1.1.%d", i+1),
@@ -1127,32 +1175,103 @@ func TestConnectivityMatrixLimitsPartialDegradationAndConcurrencyCap(t *testing.
 			t.Fatalf("create server %d: %v", i, err)
 		}
 		srvs = append(srvs, s)
+		uuids[i] = s.Server.UUID
 	}
 
-	// >6 nodes in matrix returns 400.
-	uuids7 := make([]string, 7)
-	for i := 0; i < 7; i++ {
-		uuids7[i] = srvs[i].Server.UUID
-	}
+	// Trace matrix: 13 nodes rejected (400), 12 nodes accepted (202, 132 edges).
 	rec := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
 		"mode":         "matrix",
-		"source_uuids": uuids7,
-		"probe_type":   "ping",
+		"source_uuids": uuids[:13],
+		"probe_type":   "both",
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for >6 matrix nodes, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for 13-node trace matrix, got %d body=%s", rec.Code, rec.Body.String())
 	}
-
-	// >30 pairs in pair mode returns 400 (7x6 = 42 non-self pairs).
 	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode":         "pair",
-		"source_uuids": uuids7,
-		"target_uuids": uuids7,
+		"mode":         "matrix",
+		"source_uuids": uuids[:12],
+		"probe_type":   "traceroute",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for 12-node trace matrix, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted ConnectivityJobAcceptedResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 132 {
+		t.Fatalf("expected 132 edges for 12-node trace matrix, got %+v", accepted)
+	}
+	waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+
+	// Ping matrix: 17 nodes rejected (400), 16 nodes accepted (202, 240 edges).
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "matrix",
+		"source_uuids": uuids[:17],
 		"probe_type":   "ping",
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for >30 pairs, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for 17-node ping matrix, got %d body=%s", rec.Code, rec.Body.String())
 	}
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "matrix",
+		"source_uuids": uuids[:16],
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for 16-node ping matrix, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 240 {
+		t.Fatalf("expected 240 edges for 16-node ping matrix, got %+v", accepted)
+	}
+	waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+
+	// Directional: 15*14 - 9 = 201 edges rejected (400); 15*14 - 10 = 200 edges accepted (202).
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "directional",
+		"source_uuids": uuids[:15],
+		"target_uuids": uuids[6:20],
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 201 directional edges, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "directional",
+		"source_uuids": uuids[:15],
+		"target_uuids": uuids[5:19],
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for 200 directional edges, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 200 {
+		t.Fatalf("expected 200 edges, got %+v", accepted)
+	}
+	waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+
+	// External probe: 31 sources rejected (400), 30 sources accepted (202).
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/external-probe", opTok, map[string]any{
+		"source_uuids": uuids[:31],
+		"target":       "1.1.1.1",
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 31 external sources, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/external-probe", opTok, map[string]any{
+		"source_uuids": uuids[:30],
+		"target":       "1.1.1.1",
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for 30 external sources, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 30 {
+		t.Fatalf("expected 30 items for external probe, got %+v", accepted)
+	}
+	waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
 
 	// Partial degradation in 3-node matrix where node 2 is offline.
 	var curInFlight, maxInFlight atomic.Int32
@@ -1181,7 +1300,6 @@ func TestConnectivityMatrixLimitsPartialDegradationAndConcurrencyCap(t *testing.
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 for 3-node matrix, got %d body=%s", rec.Code, rec.Body.String())
 	}
-	var accepted ConnectivityJobAcceptedResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
 	snap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
 	if snap.Total != 6 || snap.Completed != 6 {
@@ -1207,10 +1325,10 @@ func TestConnectivityMatrixLimitsPartialDegradationAndConcurrencyCap(t *testing.
 		srvs[4].Server.UUID, srvs[5].Server.UUID, srvs[6].Server.UUID,
 	}
 	r1 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets6, "probe_type": "ping",
+		"mode": "directional", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets6, "probe_type": "ping",
 	})
 	r2 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets6, "probe_type": "ping",
+		"mode": "directional", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets6, "probe_type": "ping",
 	})
 	if r1.Code != http.StatusAccepted || r2.Code != http.StatusAccepted {
 		t.Fatalf("expected both jobs accepted (202), got %d and %d", r1.Code, r2.Code)
@@ -1382,10 +1500,10 @@ func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
 	}
 
 	r1 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets, "probe_type": "ping",
+		"mode": "directional", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets, "probe_type": "ping",
 	})
 	r2 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets, "probe_type": "ping",
+		"mode": "directional", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets, "probe_type": "ping",
 	})
 	if r1.Code != http.StatusAccepted || r2.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 for first 2 jobs, got %d and %d", r1.Code, r2.Code)
@@ -1396,7 +1514,7 @@ func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
 
 	// 3rd concurrent active job returns 429.
 	r3 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
+		"mode": "directional", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
 	})
 	if r3.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 for 3rd active job, got %d body=%s", r3.Code, r3.Body.String())
@@ -1419,7 +1537,7 @@ func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		r4 = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-			"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
+			"mode": "directional", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
 		})
 		if r4.Code == http.StatusAccepted {
 			break
@@ -1453,7 +1571,7 @@ func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
 
 	// After shutdown, creating new jobs returns 503.
 	postShutdown := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
+		"mode": "directional", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
 	})
 	if postShutdown.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 after shutdown, got %d body=%s", postShutdown.Code, postShutdown.Body.String())
@@ -1465,7 +1583,7 @@ func TestConnectivityBodyLimitAndFinishedJobPruning(t *testing.T) {
 	mux, _, opTok := newConnectivityTestMux(t, env)
 
 	// Oversized JSON body (> 64 KiB) returns 400 INVALID_ARGUMENT on both endpoints.
-	huge := `{"mode":"pair","source_uuids":["` + strings.Repeat("a", maxConnectivityJSONBodyBytes+1024) + `"]}`
+	huge := `{"mode":"directional","source_uuids":["` + strings.Repeat("a", maxConnectivityJSONBodyBytes+1024) + `"]}`
 	for _, path := range []string{"/api/v1/monitor/connectivity/server-probe", "/api/v1/monitor/connectivity/external-probe"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(huge))
 		req.Header.Set("Authorization", "Bearer "+opTok)
@@ -1482,7 +1600,7 @@ func TestConnectivityBodyLimitAndFinishedJobPruning(t *testing.T) {
 	var ids []string
 	for i := 0; i < maxFinishedConnectivityJobs+5; i++ {
 		*env.now = env.now.Add(time.Second)
-		j, _, _, err := mgr.createJob("server", "pair", "", "", 4, []ConnectivityJobItem{}, false)
+		j, _, _, err := mgr.createJob("server", "directional", false, "", "", 4, []ConnectivityJobItem{}, false)
 		if err != nil {
 			t.Fatalf("create finished job %d: %v", i, err)
 		}

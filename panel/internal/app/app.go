@@ -441,16 +441,31 @@ func (a *cfKVAdapter) Delete(ctx context.Context, accountID, namespaceID, apiTok
 	return a.api.DeleteKV(ctx, accountID, namespaceID, apiToken, key)
 }
 
+func mmdbBaseName(p string) string {
+	trimmed := strings.TrimRight(p, `/\`)
+	if trimmed == "" {
+		return ""
+	}
+	idx := strings.LastIndexByte(trimmed, '/')
+	if b := strings.LastIndexByte(trimmed, '\\'); b > idx {
+		idx = b
+	}
+	if idx >= 0 {
+		return trimmed[idx+1:]
+	}
+	return trimmed
+}
+
 func redactMMDBErr(err error, path string) string {
 	if err == nil {
 		return ""
 	}
-	base := filepath.Base(path)
+	base := mmdbBaseName(path)
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		peBase := base
 		if pe.Path != "" {
-			peBase = filepath.Base(pe.Path)
+			peBase = mmdbBaseName(pe.Path)
 		}
 		if pe.Err != nil && err == pe {
 			return pe.Op + " " + peBase + ": " + pe.Err.Error()

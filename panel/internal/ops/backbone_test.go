@@ -468,3 +468,44 @@ func TestDefaultPtrRejectsNonPublic(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncatedPTRCannotSpoofBackbone(t *testing.T) {
+	spoof := strings.Repeat("a", 58) + "." + strings.Repeat("b", 57) + ".gin.ntt.net.attacker.com"
+	if len(spoof) != 141 {
+		t.Fatalf("expected 141-byte spoof PTR, got %d", len(spoof))
+	}
+	if lbl, role := IdentifyBackbone("", "", spoof); lbl != "" || role != NetworkRoleUnknown {
+		t.Fatalf("IdentifyBackbone spoofed: (%q, %q), want (\"\", %q)", lbl, role, NetworkRoleUnknown)
+	}
+	cls := &ReturnRouteClassifier{
+		PTRLookup: func(ip string) string {
+			return spoof
+		},
+	}
+	res := ClassifyReturnRouteDetailedContext(context.Background(), "telecom", []wsproto.TracerouteHop{
+		{TTL: 1, IP: "198.51.100.10"},
+		{TTL: 2, IP: "198.51.100.11", PTR: spoof},
+	}, cls)
+	for i, h := range res.Hops {
+		if h.Backbone != "" || h.NetworkRole != "" {
+			t.Fatalf("hop[%d] spoofed backbone from truncated PTR: %+v", i, h)
+		}
+	}
+	// Legitimate long FQDN (<=253 bytes) still matches on untruncated value.
+	legitLong := strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + ".gin.ntt.net"
+	if lbl, role := IdentifyBackbone("", "", legitLong); lbl != "NTT" || role != NetworkRoleTier1 {
+		t.Fatalf("expected legitimate long FQDN to match NTT, got (%q, %q)", lbl, role)
+	}
+}
+
+func TestASNameNegCacheTTL(t *testing.T) {
+	if ttl, ok := asNameNegCacheTTL(context.Canceled); ok || ttl != 0 {
+		t.Fatalf("Canceled: got (%v, %v), want (0, false)", ttl, ok)
+	}
+	if ttl, ok := asNameNegCacheTTL(context.DeadlineExceeded); !ok || ttl != returnRouteCymruNegTTL {
+		t.Fatalf("DeadlineExceeded: got (%v, %v), want (%v, true)", ttl, ok, returnRouteCymruNegTTL)
+	}
+	if ttl, ok := asNameNegCacheTTL(nil); !ok || ttl != returnRouteASNameNegTTL {
+		t.Fatalf("nil: got (%v, %v), want (%v, true)", ttl, ok, returnRouteASNameNegTTL)
+	}
+}

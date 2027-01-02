@@ -20,7 +20,10 @@ const (
 	NetworkRoleUnknown    = "unknown"
 )
 
-const maxPTRRunes = 128
+const (
+	maxPTRRunes     = 128
+	maxPTRFQDNBytes = 253
+)
 
 type backboneRule struct {
 	label       string
@@ -193,19 +196,29 @@ var backboneByASN = func() map[string]backboneRule {
 	return m
 }()
 
-// cleanPTR trims surrounding whitespace and trailing dots, rejects control characters or
-// embedded whitespace, and truncates to maxPTRRunes.
-func cleanPTR(raw string) string {
+// normalizePTRForMatch trims surrounding whitespace and trailing dots, rejects control
+// characters, embedded whitespace, and names exceeding the 253-byte DNS FQDN limit.
+// It does NOT truncate to maxPTRRunes so callers cannot spoof backbone suffixes via truncation.
+func normalizePTRForMatch(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimRight(s, ".")
 	s = strings.TrimSpace(s)
-	if s == "" {
+	if s == "" || len(s) > maxPTRFQDNBytes {
 		return ""
 	}
 	for _, r := range s {
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			return ""
 		}
+	}
+	return s
+}
+
+// cleanPTR normalizes raw and truncates the display value to maxPTRRunes.
+func cleanPTR(raw string) string {
+	s := normalizePTRForMatch(raw)
+	if s == "" {
+		return ""
 	}
 	runes := []rune(s)
 	if len(runes) > maxPTRRunes {
@@ -232,8 +245,8 @@ func IdentifyBackbone(asn, org, ptr string) (label, role string) {
 		}
 	}
 
-	// 2. Strict domain-boundary PTR match.
-	host := strings.ToLower(cleanPTR(ptr))
+	// 2. Strict domain-boundary PTR match against the untruncated normalized FQDN.
+	host := strings.ToLower(normalizePTRForMatch(ptr))
 	if host != "" {
 		for _, r := range backboneRules {
 			for _, suffix := range r.ptrSuffixes {

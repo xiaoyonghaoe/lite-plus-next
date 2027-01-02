@@ -1428,6 +1428,16 @@ func parseCymruASNameTXT(txt string) string {
 	return cleanRDAPOrg(strings.Join(parts[4:], "|"))
 }
 
+func asNameNegCacheTTL(ctxErr error) (time.Duration, bool) {
+	if errors.Is(ctxErr, context.Canceled) {
+		return 0, false
+	}
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		return returnRouteCymruNegTTL, true
+	}
+	return returnRouteASNameNegTTL, true
+}
+
 func extractRDAPOrg(body []byte) string {
 	var doc struct {
 		Name     string `json:"name"`
@@ -1537,11 +1547,14 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 	needPTR := make([]string, 0)
 	seenPTR := make(map[string]struct{})
 	hopPTRKeys := make([]string, len(out))
+	hopPTRForMatch := make([]string, len(out))
 
 	for i := range out {
 		h := &out[i]
 		if h.PTR != "" {
-			h.PTR = cleanPTR(h.PTR)
+			norm := normalizePTRForMatch(h.PTR)
+			hopPTRForMatch[i] = norm
+			h.PTR = cleanPTR(norm)
 		}
 		ipStr := strings.TrimSpace(h.IP)
 		var addr netip.Addr
@@ -1718,7 +1731,7 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 					} else if extra.PTRLookup != nil {
 						rawPTR = extra.PTRLookup(ip)
 					}
-					if ptr := cleanPTR(rawPTR); ptr != "" {
+					if ptr := normalizePTRForMatch(rawPTR); ptr != "" {
 						ptrMu.Lock()
 						ptrOutcomes[ip] = ptr
 						ptrMu.Unlock()
@@ -1748,7 +1761,8 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 		}
 		if pKey := hopPTRKeys[i]; pKey != "" && h.PTR == "" {
 			if ptr, ok := ptrOutcomes[pKey]; ok {
-				h.PTR = ptr
+				hopPTRForMatch[i] = ptr
+				h.PTR = cleanPTR(ptr)
 			}
 		}
 		// Offline Org fallback (only when both ASN and Org are still empty). Never writes hop.ASN.
@@ -1760,7 +1774,7 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 				}
 			}
 		}
-		label, role := IdentifyBackbone(h.ASN, h.Org, h.PTR)
+		label, role := IdentifyBackbone(h.ASN, h.Org, hopPTRForMatch[i])
 		h.Backbone = label
 		if label != "" {
 			h.NetworkRole = role
@@ -2391,10 +2405,8 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 			}
 			if name != "" {
 				asNameCache.set(key, name, returnRouteASNamePosTTL, time.Now())
-			} else if lookupCtx.Err() == nil {
-				asNameCache.set(key, "", returnRouteASNameNegTTL, time.Now())
-			} else if errors.Is(lookupCtx.Err(), context.DeadlineExceeded) {
-				asNameCache.set(key, "", returnRouteCymruNegTTL, time.Now())
+			} else if ttl, ok := asNameNegCacheTTL(lookupCtx.Err()); ok {
+				asNameCache.set(key, "", ttl, time.Now())
 			}
 			return name
 		})

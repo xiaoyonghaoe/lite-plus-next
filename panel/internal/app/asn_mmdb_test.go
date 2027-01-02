@@ -153,4 +153,41 @@ func TestBuildServerOptionalASNMMDB(t *testing.T) {
 			t.Fatalf("log leaked absolute host dir %q: %s", dir, logs)
 		}
 	})
+
+	t.Run("directory_path_logs_redacted_warning", func(t *testing.T) {
+		dir := t.TempDir()
+		fakeDir := filepath.Join(dir, "geodata", "GeoLite2-ASN.mmdb")
+		if err := os.MkdirAll(fakeDir, 0o750); err != nil {
+			t.Fatalf("mkdir fake mmdb dir: %v", err)
+		}
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+		inst, err := BuildServer(context.Background(), Options{
+			Config: config.Config{
+				DataDir:       dir,
+				DBPath:        filepath.Join(dir, "panel.db"),
+				MasterKeyFile: filepath.Join(dir, "master.key"),
+				ListenAddr:    "127.0.0.1:0",
+			},
+			Logger: logger,
+		})
+		if err != nil {
+			t.Fatalf("BuildServer should continue on directory ASN MMDB path: %v", err)
+		}
+		defer inst.Shutdown()
+
+		if inst.Ops.HasASNMMDB() {
+			t.Fatalf("expected HasASNMMDB() == false for directory path")
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, "failed to load optional ASN MMDB") {
+			t.Fatalf("expected warning log, got: %s", logs)
+		}
+		if !strings.Contains(logs, "GeoLite2-ASN.mmdb") {
+			t.Fatalf("expected directory basename in log, got: %s", logs)
+		}
+		if strings.Contains(logs, dir) || strings.Contains(logs, filepath.ToSlash(dir)) {
+			t.Fatalf("log leaked absolute parent dir %q: %s", dir, logs)
+		}
+	})
 }

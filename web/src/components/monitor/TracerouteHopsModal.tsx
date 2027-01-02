@@ -95,6 +95,63 @@ function matchesExpectedRoute(detectedRoute: string, expectedRoute?: string): bo
   return detectedRoute.trim().toLowerCase() === expected.toLowerCase();
 }
 
+export interface RouteSummaryDisplay {
+  transitPath: string[];
+  showDetectedBadge: boolean;
+  detectedBadgeText: string;
+  badgeVariant: 'primary' | 'success' | 'warning' | 'muted';
+  reasonText: string;
+  isInternationalBackboneOnly: boolean;
+}
+
+const UNKNOWN_REASON_PLACEHOLDER = '无有效跳点或全部跳点未识别到 ASN/归属';
+const INTERNATIONAL_BACKBONE_REASON = '已识别国际骨干链路（无国内三大运营商跳点）';
+
+export function resolveRouteSummaryDisplay(
+  result: TracerouteProbeResult,
+  expectedRoute?: string,
+): RouteSummaryDisplay {
+  const detectedRoute = result.detected_route?.trim();
+  const confidence = result.confidence;
+  const reason = result.reason?.trim() ?? '';
+  const transitPath = Array.isArray(result.transit_path)
+    ? result.transit_path.filter((p) => p.trim().length > 0)
+    : [];
+
+  const isUnknownRoute = !detectedRoute || detectedRoute.toUpperCase() === 'UNKNOWN';
+  const isInternationalBackboneOnly = transitPath.length > 0 && isUnknownRoute;
+
+  if (isInternationalBackboneOnly) {
+    return {
+      transitPath,
+      showDetectedBadge: true,
+      detectedBadgeText: '识别：国际骨干路径',
+      badgeVariant: 'primary',
+      reasonText: reason.includes(UNKNOWN_REASON_PLACEHOLDER)
+        ? INTERNATIONAL_BACKBONE_REASON
+        : reason,
+      isInternationalBackboneOnly: true,
+    };
+  }
+
+  const badgeVariant = routeResultPillVariant(result, expectedRoute);
+  const showDetectedBadge = Boolean(detectedRoute || confidence === 'none');
+  const detectedLabel = detectedRoute || 'UNKNOWN';
+  const detectedBadgeText =
+    confidence === 'partial' && detectedLabel.toUpperCase() !== 'UNKNOWN'
+      ? `识别：${detectedLabel}（仅部分线索）`
+      : `识别：${detectedLabel}`;
+
+  return {
+    transitPath,
+    showDetectedBadge,
+    detectedBadgeText,
+    badgeVariant,
+    reasonText: reason,
+    isInternationalBackboneOnly: false,
+  };
+}
+
 export function routeResultPillVariant(
   result: TracerouteProbeResult,
   expectedRoute?: string,
@@ -357,22 +414,16 @@ export function TracerouteHopsModal({
       {result &&
         (() => {
           const modalHops = Array.isArray(result.hops) ? result.hops : [];
-          const detectedRoute = result.detected_route?.trim();
-          const confidence = result.confidence;
-          const reason = result.reason?.trim();
-          const badgeVariant = routeResultPillVariant(result, expectedRoute);
-          const showDetectedBadge = Boolean(detectedRoute || confidence === 'none');
-          const detectedLabel = detectedRoute || 'UNKNOWN';
-          const detectedBadgeText =
-            confidence === 'partial' && detectedLabel.toUpperCase() !== 'UNKNOWN'
-              ? `识别：${detectedLabel}（仅部分线索）`
-              : `识别：${detectedLabel}`;
+          const {
+            transitPath,
+            showDetectedBadge,
+            detectedBadgeText,
+            badgeVariant,
+            reasonText,
+          } = resolveRouteSummaryDisplay(result, expectedRoute);
           const protocolBadge = formatProtocolBadge(result.protocol_used);
           const packetSizeBadge = formatPacketSizeBadge(result);
           const envHint = detectTracerouteEnvHint(result.error);
-          const transitPath = Array.isArray(result.transit_path)
-            ? result.transit_path.filter((p) => p.trim().length > 0)
-            : [];
           const comparison =
             smallResult && largeResult ? comparePacketSizeResults(smallResult, largeResult) : null;
           const isViewingSmall = result === smallResult;
@@ -435,9 +486,9 @@ export function TracerouteHopsModal({
                   </div>
                 )}
 
-                {reason && (
+                {reasonText && (
                   <div className="text-[11px] text-muted-foreground leading-relaxed break-words">
-                    {reason}
+                    {reasonText}
                   </div>
                 )}
               </div>

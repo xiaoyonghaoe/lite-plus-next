@@ -227,6 +227,34 @@ export function formatSymmetryStatus(
   };
 }
 
+export function resolveItemStatusBadge(item: ConnectivityJobItem): {
+  label: string;
+  variant: PillVariant;
+  spin?: boolean;
+} {
+  const status = item.status as ConnectivityJobItem['status'] | 'done';
+  switch (status) {
+    case 'completed':
+    case 'done': {
+      const hasPartialError = Boolean(
+        item.error?.trim() || item.traceroute?.error?.trim() || (item.ping && !item.ping.ok),
+      );
+      if (hasPartialError) {
+        return { label: '部分失败', variant: 'warning' };
+      }
+      return { label: '完成', variant: 'success' };
+    }
+    case 'running':
+      return { label: '探测中', variant: 'primary', spin: true };
+    case 'pending':
+      return { label: '排队中', variant: 'muted' };
+    case 'error':
+      return { label: '失败', variant: 'error' };
+    case 'canceled':
+      return { label: '已取消', variant: 'warning' };
+  }
+}
+
 export function formatJobStatusBadge(status: ConnectivityJobSnapshot['status']): {
   label: string;
   variant: PillVariant;
@@ -1522,7 +1550,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                             目标 IP：{item.target_ip || '--'}
                           </div>
                         </div>
-                        <ItemStatusPill status={item.status} />
+                        <ItemStatusPill item={item} />
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 text-[11px]">
@@ -1748,7 +1776,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                           </TableCell>
                           <TableCell className="px-3 max-w-[240px]">
                             <div className="space-y-1">
-                              <ItemStatusPill status={item.status} />
+                              <ItemStatusPill item={item} />
                               {errText && (
                                 <div
                                   className="text-[11px] text-[var(--error)] line-clamp-2 break-words"
@@ -1801,7 +1829,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                             {item.target_ip || '--'}
                           </div>
                         </div>
-                        <ItemStatusPill status={item.status} />
+                        <ItemStatusPill item={item} />
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="text-muted-foreground">RTT / 丢包</span>
@@ -1853,22 +1881,12 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   );
 }
 
-function ItemStatusPill({ status }: { status: ConnectivityJobItem['status'] }) {
-  switch (status) {
-    case 'completed':
-      return <Pill variant="success">完成</Pill>;
-    case 'running':
-      return (
-        <Pill variant="primary" className="gap-1">
-          <Loader2 className="h-2.5 w-2.5 animate-spin" />
-          探测中
-        </Pill>
-      );
-    case 'pending':
-      return <Pill variant="muted">排队中</Pill>;
-    case 'error':
-      return <Pill variant="error">失败</Pill>;
-    case 'canceled':
-      return <Pill variant="warning">已取消</Pill>;
-  }
+function ItemStatusPill({ item }: { item: ConnectivityJobItem }) {
+  const badge = resolveItemStatusBadge(item);
+  return (
+    <Pill variant={badge.variant} className={badge.spin ? 'gap-1' : undefined}>
+      {badge.spin && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+      {badge.label}
+    </Pill>
+  );
 }

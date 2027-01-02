@@ -10,6 +10,7 @@ import {
   parseOptionalPort,
   POLL_RETRY_DELAYS_MS,
   resolveCapabilitiesBannerState,
+  resolveItemStatusBadge,
   resolvePollErrorAction,
   resolveStopFailureAction,
   validateExternalInput,
@@ -19,6 +20,7 @@ import {
   backboneRoleToneClass,
   CAP_NET_RAW_GUIDANCE,
   detectTracerouteEnvHint,
+  resolveRouteSummaryDisplay,
   resolveTransitHopRole,
 } from './TracerouteHopsModal';
 
@@ -52,6 +54,72 @@ describe('TracerouteHopsModal helpers', () => {
     expect(resolveTransitHopRole(hops, 'GSL')).toBe('tier1');
     expect(resolveTransitHopRole(hops, '163')).toBe('cn_backbone');
     expect(resolveTransitHopRole(hops, 'NTT')).toBe('unknown');
+  });
+
+  it('resolves international backbone summary without contradictory UNKNOWN copy', () => {
+    const intl = resolveRouteSummaryDisplay({
+      target: '1.1.1.1',
+      reached: true,
+      hops: [
+        { ttl: 1, ip: '1.1.1.2', backbone: 'GSL', network_role: 'tier1' },
+        { ttl: 2, ip: '1.1.1.1', backbone: 'NTT', network_role: 'tier1' },
+      ],
+      detected_route: 'UNKNOWN',
+      confidence: 'none',
+      reason: '无有效跳点或全部跳点未识别到 ASN/归属',
+      transit_path: ['GSL', 'NTT'],
+    });
+    expect(intl.isInternationalBackboneOnly).toBe(true);
+    expect(intl.showDetectedBadge).toBe(true);
+    expect(intl.detectedBadgeText).toBe('识别：国际骨干路径');
+    expect(intl.badgeVariant).toBe('primary');
+    expect(intl.reasonText).toBe('已识别国际骨干链路（无国内三大运营商跳点）');
+
+    // Keeps non-contradictory custom reason untouched
+    const intlCustomReason = resolveRouteSummaryDisplay({
+      target: '1.1.1.1',
+      reached: true,
+      hops: [],
+      detected_route: '',
+      transit_path: ['Arelion', 'NTT'],
+      reason: '纯海外节点互联',
+    });
+    expect(intlCustomReason.detectedBadgeText).toBe('识别：国际骨干路径');
+    expect(intlCustomReason.reasonText).toBe('纯海外节点互联');
+
+    // Truly unknown (no transit_path) keeps original UNKNOWN and reason
+    const unknown = resolveRouteSummaryDisplay({
+      target: '1.1.1.1',
+      reached: false,
+      hops: [],
+      detected_route: 'UNKNOWN',
+      confidence: 'none',
+      reason: '无有效跳点或全部跳点未识别到 ASN/归属',
+      transit_path: [],
+    });
+    expect(unknown.isInternationalBackboneOnly).toBe(false);
+    expect(unknown.showDetectedBadge).toBe(true);
+    expect(unknown.detectedBadgeText).toBe('识别：UNKNOWN');
+    expect(unknown.badgeVariant).toBe('muted');
+    expect(unknown.reasonText).toBe('无有效跳点或全部跳点未识别到 ASN/归属');
+
+    // Domestic CN2 GIA route remains unchanged
+    const cn2 = resolveRouteSummaryDisplay(
+      {
+        target: '58.32.1.1',
+        reached: true,
+        hops: [{ ttl: 3, ip: '59.43.1.1', backbone: 'CN2 GIA', network_role: 'cn_backbone' }],
+        detected_route: 'CN2 GIA',
+        confidence: 'high',
+        reason: '命中 59.43 精品网特征',
+        transit_path: ['GSL', 'CN2 GIA'],
+      },
+      'CN2 GIA',
+    );
+    expect(cn2.isInternationalBackboneOnly).toBe(false);
+    expect(cn2.detectedBadgeText).toBe('识别：CN2 GIA');
+    expect(cn2.badgeVariant).toBe('success');
+    expect(cn2.reasonText).toBe('命中 59.43 精品网特征');
   });
 });
 
@@ -268,5 +336,70 @@ describe('ConnectivityProbeTab helpers', () => {
     expect(parseOptionalPort('+80')).toBe(-1);
     expect(parseOptionalPort('-80')).toBe(-1);
     expect(parseOptionalPort('80abc')).toBe(-1);
+  });
+
+  it('resolves item status badges honestly including partial failure when trace errors', () => {
+    const okItem: ConnectivityJobItem = {
+      source_uuid: 's1',
+      target_ip: '1.1.1.1',
+      status: 'completed',
+      ping: { target: '1.1.1.1', ok: true, avg_rtt_ms: 42.3, min_rtt_ms: 40, max_rtt_ms: 45, loss_pct: 0 },
+      traceroute: { target: '1.1.1.1', reached: true, hops: [] },
+    };
+    expect(resolveItemStatusBadge(okItem)).toEqual({ label: '完成', variant: 'success' });
+
+    const partialTraceErr: ConnectivityJobItem = {
+      source_uuid: 'us-arelion',
+      target_ip: '1.1.1.1',
+      status: 'completed',
+      ping: { target: '1.1.1.1', ok: true, avg_rtt_ms: 148.2, min_rtt_ms: 147, max_rtt_ms: 150, loss_pct: 0 },
+      traceroute: {
+        target: '1.1.1.1',
+        reached: false,
+        hops: [],
+        error: 'open raw icmp socket: permission denied (CAP_NET_RAW)',
+      },
+    };
+    expect(resolveItemStatusBadge(partialTraceErr)).toEqual({
+      label: '部分失败',
+      variant: 'warning',
+    });
+
+    const partialDoneAlias = {
+      ...partialTraceErr,
+      status: 'done',
+    } as unknown as ConnectivityJobItem;
+    expect(resolveItemStatusBadge(partialDoneAlias)).toEqual({
+      label: '部分失败',
+      variant: 'warning',
+    });
+
+    const partialPingFailed: ConnectivityJobItem = {
+      source_uuid: 's2',
+      target_ip: '1.1.1.1',
+      status: 'completed',
+      ping: { target: '1.1.1.1', ok: false, avg_rtt_ms: 0, min_rtt_ms: 0, max_rtt_ms: 0, loss_pct: 100 },
+    };
+    expect(resolveItemStatusBadge(partialPingFailed)).toEqual({
+      label: '部分失败',
+      variant: 'warning',
+    });
+
+    const pureError: ConnectivityJobItem = {
+      source_uuid: 's3',
+      status: 'error',
+      error: 'agent offline',
+    };
+    expect(resolveItemStatusBadge(pureError)).toEqual({ label: '失败', variant: 'error' });
+
+    const running: ConnectivityJobItem = { source_uuid: 's4', status: 'running' };
+    expect(resolveItemStatusBadge(running)).toEqual({
+      label: '探测中',
+      variant: 'primary',
+      spin: true,
+    });
+
+    const canceled: ConnectivityJobItem = { source_uuid: 's5', status: 'canceled' };
+    expect(resolveItemStatusBadge(canceled)).toEqual({ label: '已取消', variant: 'warning' });
   });
 });

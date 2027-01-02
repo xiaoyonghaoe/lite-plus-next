@@ -65,6 +65,7 @@ type Service struct {
 	pingLossAlerts     map[string]*pingLossState
 	ewmaMachines          map[string]*EWMAStateMachine
 	returnRouteClassifier *ReturnRouteClassifier
+	probeResolver         netguard.Resolver
 	asnMMDBMu             sync.RWMutex
 	asnMMDB               *georule.ASNMMDB
 	reachability          map[string]*reachabilityGroupState
@@ -425,8 +426,9 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("PUT /api/v1/monitor/bindings/by-server/{uuid}", operateScoped(s.handleSetBindingsByServer))
 	mux.Handle("GET /api/v1/monitor/bindings/by-target", readScoped(s.handleGetBindingsByTarget))
 	mux.Handle("PUT /api/v1/monitor/bindings/by-target/{id}", operateScoped(s.handleSetBindingsByTarget))
-	mux.Handle("POST /api/v1/monitor/ping", readScoped(s.handleRunPingRPC))
-	mux.Handle("POST /api/v1/monitor/traceroute", readScoped(s.handleRunTracerouteRPC))
+	mux.Handle("POST /api/v1/monitor/ping", operateScoped(s.handleRunPingRPC))
+	mux.Handle("POST /api/v1/monitor/traceroute", operateScoped(s.handleRunTracerouteRPC))
+	mux.Handle("POST /api/v1/topology/inbound-port-check", operateScoped(s.handleTopologyInboundPortCheck))
 	mux.Handle("GET /api/v1/monitor/return-routes", readScoped(s.handleListReturnRouteStates))
 
 	mux.Handle("GET /api/v1/monitor/alerts/rules", readScoped(s.handleListAlertRules))

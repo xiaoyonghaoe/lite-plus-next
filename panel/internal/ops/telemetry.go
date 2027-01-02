@@ -99,6 +99,8 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 	if err := frame.DecodePayload(&payload); err != nil {
 		return nil, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid metrics.system payload")
 	}
+	payload.PublicIPv4 = sanitizeReportedIP(payload.PublicIPv4)
+	payload.PublicIPv6 = sanitizeReportedIP(payload.PublicIPv6)
 	now := s.now().UTC()
 	if frame.TS > 0 {
 		ts := time.Unix(frame.TS, 0).UTC()
@@ -387,18 +389,24 @@ func (s *Service) HandleEventNotify(ctx context.Context, nodeUUID string, frame 
 
 	switch ev.Kind {
 	case wsproto.EventPublicIPChanged:
-		_, _ = s.db.ExecContext(ctx, `
-			UPDATE servers SET
-				ipv4 = CASE WHEN ? != '' THEN ? ELSE ipv4 END,
-				ipv6 = CASE WHEN ? != '' THEN ? ELSE ipv6 END,
-				updated_at = ?
-			WHERE uuid = ?
-		`, ev.PublicIP4, ev.PublicIP4, ev.PublicIP6, ev.PublicIP6, nowStr, nodeUUID)
-		s.mu.RLock()
-		cb := s.onIPChanged
-		s.mu.RUnlock()
-		if cb != nil {
-			cb(ctx, nodeUUID)
+		pubIP4 := sanitizeReportedIP(ev.PublicIP4)
+		pubIP6 := sanitizeReportedIP(ev.PublicIP6)
+		ev.PublicIP4 = pubIP4
+		ev.PublicIP6 = pubIP6
+		if pubIP4 != "" || pubIP6 != "" {
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE servers SET
+					ipv4 = CASE WHEN ? != '' THEN ? ELSE ipv4 END,
+					ipv6 = CASE WHEN ? != '' THEN ? ELSE ipv6 END,
+					updated_at = ?
+				WHERE uuid = ?
+			`, pubIP4, pubIP4, pubIP6, pubIP6, nowStr, nodeUUID)
+			s.mu.RLock()
+			cb := s.onIPChanged
+			s.mu.RUnlock()
+			if cb != nil {
+				cb(ctx, nodeUUID)
+			}
 		}
 	case wsproto.EventProtectionHit:
 		if ev.Meta != nil {

@@ -3090,6 +3090,16 @@ export function useSaveTopologyLayoutMutation() {
   });
 }
 
+export function useTopologyInboundPortCheckMutation() {
+  return useMutation({
+    mutationFn: (payload: { node_uuid: string; inbound_id: string }) =>
+      apiRequest<PingProbeResult>('/api/v1/topology/inbound-port-check', {
+        method: 'POST',
+        body: payload,
+      }),
+  });
+}
+
 export function useApplyTopologyBatchMutation() {
   const qc = useQueryClient();
   return useMutation({

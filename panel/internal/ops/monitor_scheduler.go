@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"strings"
@@ -142,15 +143,29 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 		return
 	}
 	if t.Kind == "return_route" || t.Mode == "traceroute" {
+		resolved, err := validateExternalProbeTarget(ctx, t.Target, t.IPVersion, s.getProbeResolver())
+		if err != nil {
+			slog.Warn("skipping scheduled traceroute probe with invalid or restricted target",
+				"node_uuid", nodeUUID,
+				"target_id", t.ID,
+				"ip_version", t.IPVersion,
+				"err_code", apiErrCode(err),
+			)
+			return
+		}
+		port := resolved.Port
+		if port <= 0 {
+			port = 80
+		}
 		rpcCtx, cancel := context.WithTimeout(ctx, monitorTraceRPCTimeout)
 		defer cancel()
 		frame, err := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
-			Target:    t.Target,
-			IPVersion: t.IPVersion,
+			Target:    resolved.ResolvedIP,
+			IPVersion: resolved.IPVersion,
 			MaxHops:   30,
 			TimeoutMs: 900,
 			Protocol:  "auto",
-			Port:      80,
+			Port:      port,
 		})
 		if err != nil {
 			return
@@ -170,10 +185,34 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 		return
 	}
 
+	mode := strings.ToLower(strings.TrimSpace(t.Mode))
+	if mode == "" {
+		mode = "tcping"
+	}
+	var (
+		resolved resolvedProbeTarget
+		err      error
+	)
+	if mode == "httping" || mode == "http" {
+		resolved, err = validateHTTPingTarget(ctx, t.Target, t.IPVersion, s.getProbeResolver())
+	} else {
+		resolved, err = validateExternalProbeTarget(ctx, t.Target, t.IPVersion, s.getProbeResolver())
+	}
+	if err != nil {
+		slog.Warn("skipping scheduled ping probe with invalid or restricted target",
+			"node_uuid", nodeUUID,
+			"target_id", t.ID,
+			"mode", mode,
+			"ip_version", t.IPVersion,
+			"err_code", apiErrCode(err),
+		)
+		return
+	}
+
 	rpcCtx, cancel := context.WithTimeout(ctx, monitorPingRPCTimeout)
 	defer cancel()
 	frame, err := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeNetPing, wsproto.NetPingRequest{
-		Target:     t.Target,
+		Target:     formatPingTargetForAgent(mode, resolved),
 		Mode:       t.Mode,
 		TimeoutSec: 3,
 		Count:      3,

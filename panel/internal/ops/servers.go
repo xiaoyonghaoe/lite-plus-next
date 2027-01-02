@@ -479,6 +479,15 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerRequest) (*C
 		}
 	}
 
+	ipv4, err := validateServerIPField(req.IPv4, true, "ipv4")
+	if err != nil {
+		return nil, err
+	}
+	ipv6, err := validateServerIPField(req.IPv6, false, "ipv6")
+	if err != nil {
+		return nil, err
+	}
+
 	srv := Server{
 		UUID:                srvUUID,
 		Name:                name,
@@ -491,8 +500,8 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerRequest) (*C
 		PrivateRemark:       strings.TrimSpace(req.PrivateRemark),
 		Hidden:              req.Hidden,
 		BandwidthText:       bw,
-		IPv4:                strings.TrimSpace(req.IPv4),
-		IPv6:                strings.TrimSpace(req.IPv6),
+		IPv4:                ipv4,
+		IPv6:                ipv6,
 		DialStack:           dialStack,
 		SSHPort:             sshPort,
 		SSHWhitelistEnabled: false, // Hard spec red-line: ALWAYS false on newly created servers!
@@ -750,14 +759,20 @@ func (s *Service) UpdateServer(ctx context.Context, uuid string, req UpdateServe
 		cur.BandwidthText = NormalizeBandwidth(*req.BandwidthText)
 	}
 	if req.IPv4 != nil {
-		v := strings.TrimSpace(*req.IPv4)
+		v, err := validateServerIPField(*req.IPv4, true, "ipv4")
+		if err != nil {
+			return nil, err
+		}
 		if v != cur.IPv4 {
 			ipChanged = true
 			cur.IPv4 = v
 		}
 	}
 	if req.IPv6 != nil {
-		v := strings.TrimSpace(*req.IPv6)
+		v, err := validateServerIPField(*req.IPv6, false, "ipv6")
+		if err != nil {
+			return nil, err
+		}
 		if v != cur.IPv6 {
 			ipChanged = true
 			cur.IPv6 = v

@@ -99,8 +99,8 @@ func (s *Service) HandleMetricsSystem(ctx context.Context, nodeUUID string, fram
 	if err := frame.DecodePayload(&payload); err != nil {
 		return nil, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid metrics.system payload")
 	}
-	payload.PublicIPv4 = sanitizeReportedIP(payload.PublicIPv4)
-	payload.PublicIPv6 = sanitizeReportedIP(payload.PublicIPv6)
+	payload.PublicIPv4 = sanitizeReportedIP(payload.PublicIPv4, true)
+	payload.PublicIPv6 = sanitizeReportedIP(payload.PublicIPv6, false)
 	now := s.now().UTC()
 	if frame.TS > 0 {
 		ts := time.Unix(frame.TS, 0).UTC()
@@ -389,8 +389,8 @@ func (s *Service) HandleEventNotify(ctx context.Context, nodeUUID string, frame 
 
 	switch ev.Kind {
 	case wsproto.EventPublicIPChanged:
-		pubIP4 := sanitizeReportedIP(ev.PublicIP4)
-		pubIP6 := sanitizeReportedIP(ev.PublicIP6)
+		pubIP4 := sanitizeReportedIP(ev.PublicIP4, true)
+		pubIP6 := sanitizeReportedIP(ev.PublicIP6, false)
 		ev.PublicIP4 = pubIP4
 		ev.PublicIP6 = pubIP6
 		if pubIP4 != "" || pubIP6 != "" {

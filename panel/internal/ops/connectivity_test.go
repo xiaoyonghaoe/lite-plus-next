@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,11 +23,13 @@ import (
 )
 
 type stubProbeResolver struct {
+	calls   atomic.Int32
 	records map[string][]net.IPAddr
 	errs    map[string]error
 }
 
 func (r *stubProbeResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	r.calls.Add(1)
 	if err, ok := r.errs[host]; ok {
 		return nil, err
 	}
@@ -78,6 +81,8 @@ func TestValidateExternalProbeTargetSSRFVectors(t *testing.T) {
 	}
 
 	ssrfBlocked := []string{
+		"0.0.0.0",
+		"[::]",
 		"127.0.0.1",
 		"127.0.0.1:8080",
 		"http://127.0.0.1/health",
@@ -97,6 +102,7 @@ func TestValidateExternalProbeTargetSSRFVectors(t *testing.T) {
 		"fe80::1%eth0",
 		"[fe80::1%eth0]:80",
 		"fc00::1",
+		"http://%2531%2532%2537%252e0%252e0%252e1/",
 		"private.example",
 		"mixed.example",
 	}
@@ -117,6 +123,7 @@ func TestValidateExternalProbeTargetSSRFVectors(t *testing.T) {
 		"1.1.1.1\n8.8.8.8",
 		"1.1.1.1 80",
 		"http://user:pass@1.1.1.1/",
+		`http://1.1.1.1\@127.0.0.1`,
 		"user@1.1.1.1",
 		"ftp://1.1.1.1",
 		"file:///etc/passwd",
@@ -124,6 +131,9 @@ func TestValidateExternalProbeTargetSSRFVectors(t *testing.T) {
 		"1.1.1.1:65536",
 		"1.1.1.1:abc",
 		"1.1.1.1:",
+		"2130706433",
+		"0x7f000001",
+		"0177.0.0.1",
 		"fail.example",
 	}
 	for _, target := range validationRejected {
@@ -145,20 +155,31 @@ func TestValidateExternalProbeTargetSSRFVectors(t *testing.T) {
 		t.Fatalf("expected family mismatch error for IPv6-only host with ipVersion=4")
 	}
 
-	// HTTPing rejects domain resolving to public IP with explicit contract message
-	_, err := validateHTTPingTarget(ctx, "https://public.example/health", 4, res)
+	// HTTPing rejects domain resolving to public IP with explicit contract message and zero DNS calls.
+	beforeCalls := res.calls.Load()
+	_, err := validateHTTPingTarget(ctx, "http://example.com", 4, res)
 	var ae *apierr.Error
 	if !errors.As(err, &ae) || ae.Code != apierr.CodeValidationFailed || !strings.Contains(ae.Message, "httping 不支持域名目标") {
 		t.Fatalf("expected httping domain rejection, got %v", err)
 	}
+	if gotCalls := res.calls.Load() - beforeCalls; gotCalls != 0 {
+		t.Fatalf("expected zero DNS calls for httping domain rejection, got %d", gotCalls)
+	}
 
-	// HTTPing accepts literal public IP URL
+	// HTTPing accepts literal public IP URL (IPv4 and IPv6)
 	gotHTTP, err := validateHTTPingTarget(ctx, "https://1.1.1.1:8443/cdn-cgi/trace", 4, res)
 	if err != nil {
 		t.Fatalf("expected literal public IP httping target accepted, got %v", err)
 	}
 	if !gotHTTP.IsLiteralIP || gotHTTP.Port != 8443 || gotHTTP.ResolvedIP != "1.1.1.1" {
 		t.Fatalf("unexpected httping resolved target: %+v", gotHTTP)
+	}
+	gotHTTPv6, err := validateHTTPingTarget(ctx, "http://[2606:4700:4700::1111]:443/", 6, res)
+	if err != nil {
+		t.Fatalf("expected literal public IPv6 httping target accepted, got %v", err)
+	}
+	if !gotHTTPv6.IsLiteralIP || !gotHTTPv6.IsIPv6 || gotHTTPv6.IPVersion != 6 || gotHTTPv6.Port != 443 || gotHTTPv6.ResolvedIP != "2606:4700:4700::1111" {
+		t.Fatalf("unexpected httping v6 resolved target: %+v", gotHTTPv6)
 	}
 
 	// validateRegisteredNodeIP
@@ -243,6 +264,7 @@ func TestSchedulerSkipsLegacyHTTPingDomainAndPrivateTarget(t *testing.T) {
 	}{
 		{"legacy-http-domain", "latency", "https://legacy.example/ping", "httping"},
 		{"legacy-private", "latency", "127.0.0.1:22", "tcping"},
+		{"legacy-private-rr", "return_route", "10.0.0.2", "traceroute"},
 		{"valid-tcp-domain", "latency", "valid.example:443", "tcping"},
 	} {
 		if _, err := env.svc.db.ExecContext(ctx, `
@@ -262,8 +284,9 @@ func TestSchedulerSkipsLegacyHTTPingDomainAndPrivateTarget(t *testing.T) {
 	conn, cancelAgent := connectMockAgent(t, ctx, env, srv.Server.UUID, srv.AgentToken)
 	defer cancelAgent()
 	var (
-		mu       sync.Mutex
-		received []wsproto.NetPingRequest
+		mu         sync.Mutex
+		received   []wsproto.NetPingRequest
+		traceCount int
 	)
 	go func() {
 		for {
@@ -272,7 +295,16 @@ func TestSchedulerSkipsLegacyHTTPingDomainAndPrivateTarget(t *testing.T) {
 				return
 			}
 			f, err := wsproto.UnmarshalFrame(data)
-			if err != nil || f.Type != wsproto.TypeNetPing {
+			if err != nil {
+				continue
+			}
+			if f.Type == wsproto.TypeNetTraceroute {
+				mu.Lock()
+				traceCount++
+				mu.Unlock()
+				continue
+			}
+			if f.Type != wsproto.TypeNetPing {
 				continue
 			}
 			var req wsproto.NetPingRequest
@@ -290,6 +322,9 @@ func TestSchedulerSkipsLegacyHTTPingDomainAndPrivateTarget(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	if traceCount != 0 {
+		t.Fatalf("expected legacy private return_route probe to be skipped, got %d traceroute RPCs", traceCount)
+	}
 	if len(received) != 1 {
 		t.Fatalf("expected only 1 valid probe dispatched (legacy rows skipped), got %d: %+v", len(received), received)
 	}
@@ -335,31 +370,36 @@ func TestServersAndTelemetryIPValidation(t *testing.T) {
 		t.Fatalf("expected UpdateServer invalid IPv6 to fail")
 	}
 
-	// Telemetry HandleMetricsSystem ignores malformed IPs without overwriting valid DB values.
-	badMetrics, _ := wsproto.NewFrame(wsproto.TypeMetricsSystem, "", 1, wsproto.SystemMetricsPayload{
-		PublicIPv4: "http://127.0.0.1",
-		PublicIPv6: "fe80::1%eth0",
-	})
-	if _, err := env.svc.HandleMetricsSystem(ctx, srv.Server.UUID, badMetrics); err != nil {
-		t.Fatalf("HandleMetricsSystem: %v", err)
-	}
-	got, _ := env.svc.GetServer(ctx, srv.Server.UUID)
-	if got.IPv4 != "1.1.1.1" || got.IPv6 != "2606:4700:4700::1111" {
-		t.Fatalf("malformed metrics IP overwrote DB: v4=%q v6=%q", got.IPv4, got.IPv6)
+	// Telemetry HandleMetricsSystem ignores malformed, wrong-family, and IPv4-mapped IPs.
+	for _, p := range []wsproto.SystemMetricsPayload{
+		{PublicIPv4: "http://127.0.0.1", PublicIPv6: "fe80::1%eth0"},
+		{PublicIPv4: "2606:4700:4700::1111", PublicIPv6: "8.8.8.8"},
+		{PublicIPv4: "::ffff:1.1.1.1", PublicIPv6: "::ffff:1.1.1.1"},
+	} {
+		badMetrics, _ := wsproto.NewFrame(wsproto.TypeMetricsSystem, "", 1, p)
+		if _, err := env.svc.HandleMetricsSystem(ctx, srv.Server.UUID, badMetrics); err != nil {
+			t.Fatalf("HandleMetricsSystem: %v", err)
+		}
+		got, _ := env.svc.GetServer(ctx, srv.Server.UUID)
+		if got.IPv4 != "1.1.1.1" || got.IPv6 != "2606:4700:4700::1111" {
+			t.Fatalf("invalid/wrong-family metrics IP %+v overwrote DB: v4=%q v6=%q", p, got.IPv4, got.IPv6)
+		}
 	}
 
-	// EventNotify public_ip_changed ignores malformed IPs without overwriting valid DB values.
-	badEvent, _ := wsproto.NewFrame(wsproto.TypeEventNotify, "", 1, wsproto.EventNotifyPayload{
-		Kind:      wsproto.EventPublicIPChanged,
-		PublicIP4: "8.8.8.8:80",
-		PublicIP6: "not-ipv6",
-	})
-	if _, err := env.svc.HandleEventNotify(ctx, srv.Server.UUID, badEvent); err != nil {
-		t.Fatalf("HandleEventNotify: %v", err)
-	}
-	got, _ = env.svc.GetServer(ctx, srv.Server.UUID)
-	if got.IPv4 != "1.1.1.1" || got.IPv6 != "2606:4700:4700::1111" {
-		t.Fatalf("malformed event IP overwrote DB: v4=%q v6=%q", got.IPv4, got.IPv6)
+	// EventNotify public_ip_changed ignores malformed, wrong-family, and IPv4-mapped IPs.
+	for _, ev := range []wsproto.EventNotifyPayload{
+		{Kind: wsproto.EventPublicIPChanged, PublicIP4: "8.8.8.8:80", PublicIP6: "not-ipv6"},
+		{Kind: wsproto.EventPublicIPChanged, PublicIP4: "2606:4700:4700::2222", PublicIP6: "8.8.4.4"},
+		{Kind: wsproto.EventPublicIPChanged, PublicIP4: "::ffff:1.1.1.1", PublicIP6: "::ffff:1.1.1.1"},
+	} {
+		badEvent, _ := wsproto.NewFrame(wsproto.TypeEventNotify, "", 1, ev)
+		if _, err := env.svc.HandleEventNotify(ctx, srv.Server.UUID, badEvent); err != nil {
+			t.Fatalf("HandleEventNotify: %v", err)
+		}
+		got, _ := env.svc.GetServer(ctx, srv.Server.UUID)
+		if got.IPv4 != "1.1.1.1" || got.IPv6 != "2606:4700:4700::1111" {
+			t.Fatalf("invalid/wrong-family event IP %+v overwrote DB: v4=%q v6=%q", ev, got.IPv4, got.IPv6)
+		}
 	}
 
 	// Valid public_ip_changed updates DB cleanly.
@@ -370,7 +410,7 @@ func TestServersAndTelemetryIPValidation(t *testing.T) {
 	if _, err := env.svc.HandleEventNotify(ctx, srv.Server.UUID, goodEvent); err != nil {
 		t.Fatalf("HandleEventNotify good: %v", err)
 	}
-	got, _ = env.svc.GetServer(ctx, srv.Server.UUID)
+	got, _ := env.svc.GetServer(ctx, srv.Server.UUID)
 	if got.IPv4 != "8.8.8.8" || got.IPv6 != "2606:4700:4700::1111" {
 		t.Fatalf("expected valid event IP update, got v4=%q v6=%q", got.IPv4, got.IPv6)
 	}
@@ -431,6 +471,16 @@ func TestTopologyInboundPortCheckEndpoint(t *testing.T) {
 	dispatched := <-gotReq
 	if dispatched.Target != "127.0.0.1:8443" || dispatched.Mode != "tcping" || dispatched.Count != 2 || dispatched.TimeoutSec != 3 {
 		t.Fatalf("unexpected loopback ping request: %+v", dispatched)
+	}
+
+	// Invalid JSON and empty parameters return 400.
+	for _, rawBody := range []string{`{invalid`, `{}`, `{"node_uuid":"","inbound_id":"inb-managed"}`, `{"node_uuid":"` + srv1.Server.UUID + `","inbound_id":""}`} {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/topology/inbound-port-check", strings.NewReader(rawBody))
+		w := httptest.NewRecorder()
+		env.svc.handleTopologyInboundPortCheck(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for body %q, got %d body=%s", rawBody, w.Code, w.Body.String())
+		}
 	}
 
 	// Forged inbound_id, mismatched node_uuid, external inbound all return 404.

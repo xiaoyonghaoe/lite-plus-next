@@ -70,53 +70,46 @@ func hasControlOrWhitespace(s string) bool {
 	return false
 }
 
-func validateExternalProbeTarget(ctx context.Context, raw string, ipVersion int, resolver netguard.Resolver) (resolvedProbeTarget, error) {
+func parseProbeTargetSyntax(raw string, ipVersion int) (host string, port int, scheme, rawURL, cleaned string, err error) {
 	if ipVersion != 0 && ipVersion != 4 && ipVersion != 6 {
-		return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "ip_version must be 4 or 6").WithField("ip_version")
+		return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "ip_version must be 4 or 6").WithField("ip_version")
 	}
 
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target is required").WithField("target")
+		return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target is required").WithField("target")
 	}
 	if hasControlOrWhitespace(s) {
-		return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target must not contain whitespace or control characters").WithField("target")
+		return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target must not contain whitespace or control characters").WithField("target")
 	}
 
-	var (
-		host    string
-		port    int
-		scheme  string
-		rawURL  string
-		portStr string
-	)
-
+	var portStr string
 	if strings.Contains(s, "://") {
-		u, err := url.Parse(s)
-		if err != nil {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "invalid target URL").WithField("target")
+		u, parseErr := url.Parse(s)
+		if parseErr != nil {
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "invalid target URL").WithField("target")
 		}
 		if u.Opaque != "" {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "opaque URL target is not allowed").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "opaque URL target is not allowed").WithField("target")
 		}
 		scheme = strings.ToLower(u.Scheme)
 		if scheme != "http" && scheme != "https" {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "only http and https URL schemes are allowed").
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "only http and https URL schemes are allowed").
 				WithField("target").
 				WithAllowedValues("http", "https")
 		}
 		if u.User != nil || strings.Contains(u.Host, "@") {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target userinfo is not allowed").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target userinfo is not allowed").WithField("target")
 		}
 		host = u.Hostname()
 		if host == "" {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target host is required").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target host is required").WithField("target")
 		}
 		if strings.Contains(host, "@") {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target userinfo is not allowed").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target userinfo is not allowed").WithField("target")
 		}
 		if strings.Contains(host, "%") {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeSSRFBlocked, "zone-scoped target is not allowed").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeSSRFBlocked, "zone-scoped target is not allowed").WithField("target")
 		}
 		portStr = u.Port()
 		if portStr == "" {
@@ -126,9 +119,9 @@ func validateExternalProbeTarget(ctx context.Context, raw string, ipVersion int,
 				port = 80
 			}
 		} else {
-			p, err := parseStrictPort(portStr)
-			if err != nil {
-				return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "port must be 1..65535").WithField("target")
+			p, pErr := parseStrictPort(portStr)
+			if pErr != nil {
+				return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "port must be 1..65535").WithField("target")
 			}
 			port = p
 		}
@@ -139,40 +132,48 @@ func validateExternalProbeTarget(ctx context.Context, raw string, ipVersion int,
 			authority = authority[:idx]
 		}
 		if authority == "" {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target host is required").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target host is required").WithField("target")
 		}
 		if strings.Contains(authority, "@") {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target userinfo is not allowed").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target userinfo is not allowed").WithField("target")
 		}
 		if strings.Contains(authority, "%") {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeSSRFBlocked, "zone-scoped target is not allowed").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeSSRFBlocked, "zone-scoped target is not allowed").WithField("target")
 		}
-		if h, p, err := net.SplitHostPort(authority); err == nil {
+		if h, p, splitErr := net.SplitHostPort(authority); splitErr == nil {
 			host = h
 			portStr = p
 			if portStr == "" {
-				return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "port must be 1..65535").WithField("target")
+				return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "port must be 1..65535").WithField("target")
 			}
 		} else if strings.HasPrefix(authority, "[") && strings.HasSuffix(authority, "]") {
 			host = authority[1 : len(authority)-1]
 		} else if strings.ContainsAny(authority, "[]") {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "invalid bracketed host syntax").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "invalid bracketed host syntax").WithField("target")
 		} else {
 			host = authority
 		}
 		if strings.ContainsAny(host, "[]") {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "invalid host syntax").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "invalid host syntax").WithField("target")
 		}
 		if portStr != "" {
-			p, err := parseStrictPort(portStr)
-			if err != nil {
-				return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "port must be 1..65535").WithField("target")
+			p, pErr := parseStrictPort(portStr)
+			if pErr != nil {
+				return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "port must be 1..65535").WithField("target")
 			}
 			port = p
 		}
 		if host == "" {
-			return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "target host is required").WithField("target")
+			return "", 0, "", "", "", apierr.BadRequest(apierr.CodeValidationFailed, "target host is required").WithField("target")
 		}
+	}
+	return host, port, scheme, rawURL, s, nil
+}
+
+func validateExternalProbeTarget(ctx context.Context, raw string, ipVersion int, resolver netguard.Resolver) (resolvedProbeTarget, error) {
+	host, port, scheme, rawURL, s, err := parseProbeTargetSyntax(raw, ipVersion)
+	if err != nil {
+		return resolvedProbeTarget{}, err
 	}
 
 	isLiteralIP := net.ParseIP(host) != nil
@@ -253,16 +254,16 @@ func validateExternalProbeTarget(ctx context.Context, raw string, ipVersion int,
 }
 
 func validateHTTPingTarget(ctx context.Context, raw string, ipVersion int, resolver netguard.Resolver) (resolvedProbeTarget, error) {
-	res, err := validateExternalProbeTarget(ctx, raw, ipVersion, resolver)
+	host, _, _, _, _, err := parseProbeTargetSyntax(raw, ipVersion)
 	if err != nil {
 		return resolvedProbeTarget{}, err
 	}
-	if !res.IsLiteralIP {
+	if net.ParseIP(host) == nil {
 		return resolvedProbeTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "httping 不支持域名目标（防止裸 IP 破坏 Host/SNI 或 DNS rebinding）").
 			WithField("target").
 			WithSuggestion("请改用 tcping / icmp，或直接填写公网 IP URL")
 	}
-	return res, nil
+	return validateExternalProbeTarget(ctx, raw, ipVersion, resolver)
 }
 
 func validateRegisteredNodeIP(raw string) (string, error) {
@@ -299,16 +300,12 @@ func validateServerIPField(raw string, wantV4 bool, field string) (string, error
 	return addr.String(), nil
 }
 
-func sanitizeReportedIP(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+func sanitizeReportedIP(raw string, wantV4 bool) string {
+	ip, err := validateServerIPField(raw, wantV4, "ip")
+	if err != nil {
 		return ""
 	}
-	addr, err := netip.ParseAddr(s)
-	if err != nil || addr.Zone() != "" {
-		return ""
-	}
-	return addr.Unmap().String()
+	return ip
 }
 
 func formatPingTargetForAgent(mode string, res resolvedProbeTarget) string {
@@ -378,6 +375,10 @@ func (s *Service) handleTopologyInboundPortCheck(w http.ResponseWriter, r *http.
 	}
 	if err != nil {
 		apierr.WriteError(w, err)
+		return
+	}
+	if port < 1 || port > 65535 {
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "inbound port is invalid"))
 		return
 	}
 	if s.hub == nil {

@@ -213,7 +213,7 @@ func (s *Service) executeScheduledProbe(ctx context.Context, nodeUUID string, t 
 	defer cancel()
 	frame, err := s.hub.CallRPC(rpcCtx, nodeUUID, wsproto.TypeNetPing, wsproto.NetPingRequest{
 		Target:     formatPingTargetForAgent(mode, resolved),
-		Mode:       t.Mode,
+		Mode:       mode,
 		TimeoutSec: 3,
 		Count:      3,
 	})

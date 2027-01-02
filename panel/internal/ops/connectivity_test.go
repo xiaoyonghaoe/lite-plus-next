@@ -1003,6 +1003,112 @@ func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
 	if offSnap.Symmetric != nil || !strings.Contains(offSnap.SymmetryReason, "离线") {
 		t.Fatalf("expected symmetric=nil with offline reason, got %+v (reason=%q)", offSnap.Symmetric, offSnap.SymmetryReason)
 	}
+
+	// Multi-hop reverse symmetric path: ["CN2", "NTT"] (D->C) vs ["NTT", "CN2"] (C->D) -> symmetric == true.
+	var muSym sync.Mutex
+	var stepOrder []string
+	cancelA2 := startMockProbeAgent(t, ctx, env, srvA.Server.UUID, srvA.AgentToken, func(r wsproto.NetPingRequest) wsproto.NetPingResponse {
+		muSym.Lock()
+		stepOrder = append(stepOrder, "A:ping")
+		muSym.Unlock()
+		return wsproto.NetPingResponse{Target: r.Target, OK: true, AvgRTTMs: 10}
+	}, func(req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
+		muSym.Lock()
+		stepOrder = append(stepOrder, "A:trace")
+		muSym.Unlock()
+		return wsproto.NetTracerouteResponse{
+			Target:  req.Target,
+			Reached: true,
+			Hops: []wsproto.TracerouteHop{
+				{TTL: 1, IP: "59.43.10.1", RTTMs: 10, ASN: "AS4809"},
+				{TTL: 2, IP: "129.250.2.2", RTTMs: 20, ASN: "AS2914"},
+			},
+		}
+	})
+	defer cancelA2()
+	// Also test on a fresh pair so cancelB from above doesn't interfere.
+	srvC, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-C", IPv4: "9.9.9.9"})
+	if err != nil {
+		t.Fatalf("create C: %v", err)
+	}
+	cancelC := startMockProbeAgent(t, ctx, env, srvC.Server.UUID, srvC.AgentToken, nil, func(req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
+		return wsproto.NetTracerouteResponse{
+			Target:  req.Target,
+			Reached: true,
+			Hops: []wsproto.TracerouteHop{
+				{TTL: 1, IP: "129.250.2.2", RTTMs: 10, ASN: "AS2914"},
+				{TTL: 2, IP: "59.43.10.1", RTTMs: 20, ASN: "AS4809"},
+			},
+		}
+	})
+	defer cancelC()
+	// Shut down the old A mock first to avoid duplicate handler writes? Better: use a fresh node D instead of A!
+	srvD, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-D", IPv4: "4.2.2.2"})
+	if err != nil {
+		t.Fatalf("create D: %v", err)
+	}
+	cancelA2()
+	cancelD := startMockProbeAgent(t, ctx, env, srvD.Server.UUID, srvD.AgentToken, func(r wsproto.NetPingRequest) wsproto.NetPingResponse {
+		muSym.Lock()
+		stepOrder = append(stepOrder, "D:ping")
+		muSym.Unlock()
+		return wsproto.NetPingResponse{Target: r.Target, OK: true, AvgRTTMs: 10}
+	}, func(req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
+		muSym.Lock()
+		stepOrder = append(stepOrder, "D:trace")
+		muSym.Unlock()
+		return wsproto.NetTracerouteResponse{
+			Target:  req.Target,
+			Reached: true,
+			Hops: []wsproto.TracerouteHop{
+				{TTL: 1, IP: "59.43.10.1", RTTMs: 10, ASN: "AS4809"},
+				{TTL: 2, IP: "129.250.2.2", RTTMs: 20, ASN: "AS2914"},
+			},
+		}
+	})
+	defer cancelD()
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "bidirectional",
+		"source_uuids": []string{srvD.Server.UUID},
+		"target_uuids": []string{srvC.Server.UUID},
+		"probe_type":   "both",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for reverse-sym bidirectional, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	revSymSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if revSymSnap.Symmetric == nil || !*revSymSnap.Symmetric {
+		t.Fatalf("expected symmetric=true for reversed paths [CN2,NTT] vs [NTT,CN2], got %+v (reason=%q)", revSymSnap.Symmetric, revSymSnap.SymmetryReason)
+	}
+	// Verify strict serial order for probe_type: "both" (D:ping before D:trace).
+	muSym.Lock()
+	if !slices.Equal(stepOrder, []string{"D:ping", "D:trace"}) {
+		muSym.Unlock()
+		t.Fatalf("expected strict serial [D:ping D:trace] order, got %v", stepOrder)
+	}
+	muSym.Unlock()
+
+	// DELETE on already completed job returns 200 with status="completed" (does not rewrite to "canceled").
+	delDone := doJSONReq(mux, http.MethodDelete, "/api/v1/monitor/connectivity/jobs/"+accepted.JobID, opTok, nil)
+	if delDone.Code != http.StatusOK || !strings.Contains(delDone.Body.String(), `"completed"`) {
+		t.Fatalf("expected 200 completed when deleting finished job, got %d body=%s", delDone.Code, delDone.Body.String())
+	}
+	stillDone := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if stillDone.Status != connectivityJobCompleted {
+		t.Fatalf("expected completed job status unchanged, got %s", stillDone.Status)
+	}
+
+	// Missing target_uuids reports field="target_uuids".
+	missRec := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "pair",
+		"source_uuids": []string{srvD.Server.UUID},
+		"target_uuids": []string{"non-existent-target-uuid"},
+		"probe_type":   "ping",
+	})
+	if missRec.Code != http.StatusBadRequest || !strings.Contains(missRec.Body.String(), `"target_uuids"`) {
+		t.Fatalf("expected 400 with field=target_uuids, got %d body=%s", missRec.Code, missRec.Body.String())
+	}
 }
 
 func TestConnectivityMatrixLimitsPartialDegradationAndConcurrencyCap(t *testing.T) {
@@ -1296,7 +1402,7 @@ func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
 		t.Fatalf("expected 429 for 3rd active job, got %d body=%s", r3.Code, r3.Body.String())
 	}
 
-	// Cancel job 1 -> immediately releases slot so a new job can be created right away.
+	// Cancel job 1 -> waits briefly for worker exit to physically release in-flight slot, then accepts replacement.
 	delRec := doJSONReq(mux, http.MethodDelete, "/api/v1/monitor/connectivity/jobs/"+a1.JobID, opTok, nil)
 	if delRec.Code != http.StatusOK || !strings.Contains(delRec.Body.String(), `"canceled"`) {
 		t.Fatalf("expected 200 canceled on DELETE, got %d body=%s", delRec.Code, delRec.Body.String())
@@ -1308,12 +1414,20 @@ func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
 		}
 	}
 
-	// Can immediately create a replacement job.
-	r4 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
-		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
-	})
-	if r4.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 after canceling job 1, got %d body=%s", r4.Code, r4.Body.String())
+	// Poll briefly for physical worker exit to decrement inFlightJobs and open the slot.
+	var r4 *httptest.ResponseRecorder
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r4 = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+			"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
+		})
+		if r4.Code == http.StatusAccepted {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if r4 == nil || r4.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 after canceling job 1, got %v", r4)
 	}
 	var a4 ConnectivityJobAcceptedResponse
 	_ = json.Unmarshal(r4.Body.Bytes(), &a4)
@@ -1335,5 +1449,53 @@ func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
 	s4 := waitForConnectivityJob(t, mux, opTok, a4.JobID, connectivityJobCanceled)
 	if s2.Status != connectivityJobCanceled || s4.Status != connectivityJobCanceled {
 		t.Fatalf("expected active jobs canceled after shutdown, got %s and %s", s2.Status, s4.Status)
+	}
+
+	// After shutdown, creating new jobs returns 503.
+	postShutdown := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
+	})
+	if postShutdown.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 after shutdown, got %d body=%s", postShutdown.Code, postShutdown.Body.String())
+	}
+}
+
+func TestConnectivityBodyLimitAndFinishedJobPruning(t *testing.T) {
+	env := setupOpsTest(t)
+	mux, _, opTok := newConnectivityTestMux(t, env)
+
+	// Oversized JSON body (> 64 KiB) returns 400 INVALID_ARGUMENT on both endpoints.
+	huge := `{"mode":"pair","source_uuids":["` + strings.Repeat("a", maxConnectivityJSONBodyBytes+1024) + `"]}`
+	for _, path := range []string{"/api/v1/monitor/connectivity/server-probe", "/api/v1/monitor/connectivity/external-probe"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(huge))
+		req.Header.Set("Authorization", "Bearer "+opTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), apierr.CodeInvalidArgument) {
+			t.Fatalf("expected 400 INVALID_ARGUMENT for oversized body on %s, got %d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// pruneLocked evicts oldest finished jobs beyond maxFinishedConnectivityJobs (20).
+	mgr := env.svc.getConnectivityJobManager()
+	var ids []string
+	for i := 0; i < maxFinishedConnectivityJobs+5; i++ {
+		*env.now = env.now.Add(time.Second)
+		j, _, _, err := mgr.createJob("server", "pair", "", "", 4, []ConnectivityJobItem{}, false)
+		if err != nil {
+			t.Fatalf("create finished job %d: %v", i, err)
+		}
+		ids = append(ids, j.id)
+	}
+	for i := 0; i < 5; i++ {
+		if _, ok := mgr.getJob(ids[i]); ok {
+			t.Fatalf("expected oldest finished job %d (%s) to be pruned", i, ids[i])
+		}
+	}
+	for i := 5; i < len(ids); i++ {
+		if _, ok := mgr.getJob(ids[i]); !ok {
+			t.Fatalf("expected recent finished job %d (%s) to be retained", i, ids[i])
+		}
 	}
 }

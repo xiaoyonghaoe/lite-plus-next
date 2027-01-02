@@ -959,6 +959,10 @@ paths:
           $ref: "#/components/responses/ApiErrorResponse"
         "429":
           $ref: "#/components/responses/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiErrorResponse"
 
   /api/v1/monitor/connectivity/external-probe:
     post:
@@ -985,6 +989,10 @@ paths:
         "403":
           $ref: "#/components/responses/ApiErrorResponse"
         "429":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "503":
           $ref: "#/components/responses/ApiErrorResponse"
 
   /api/v1/monitor/connectivity/jobs/{job_id}:
@@ -1014,7 +1022,7 @@ paths:
     delete:
       tags: [Monitor]
       operationId: deleteConnectivityJob
-      summary: Cancel a running connectivity probe job and release its active slot (operateScoped)
+      summary: Cancel a running connectivity probe job and release its active slot (returns completed if already finished; operateScoped)
       parameters:
         - name: job_id
           in: path
@@ -1023,7 +1031,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Job canceled
+          description: Job canceled or already completed
           content:
             application/json:
               schema:
@@ -1034,7 +1042,7 @@ paths:
                     type: boolean
                   status:
                     type: string
-                    enum: [canceled]
+                    enum: [canceled, completed]
         "401":
           $ref: "#/components/responses/ApiErrorResponse"
         "403":
@@ -1676,6 +1684,7 @@ components:
           maximum: 65535
         packet_size:
           type: integer
+          description: "0 or 48..1472"
 
     TopologyInboundPortCheckRequest:
       type: object
@@ -1724,6 +1733,8 @@ components:
         ptr:
           type: string
         backbone:
+          type: string
+        network_role:
           type: string
 
     NetTracerouteResponse:
@@ -1787,8 +1798,9 @@ components:
             type: string
         ip_version:
           type: integer
-          enum: [4, 6]
+          enum: [0, 4, 6]
           default: 4
+          description: "0 defaults to 4"
         probe_type:
           type: string
           enum: [ping, traceroute, both]
@@ -1807,6 +1819,7 @@ components:
           maximum: 65535
         packet_size:
           type: integer
+          description: "0 or 48..1472"
 
     ExternalConnectivityProbeRequest:
       type: object
@@ -1840,6 +1853,7 @@ components:
           maximum: 65535
         packet_size:
           type: integer
+          description: "0 or 48..1472"
 
     ConnectivityJobAcceptedResponse:
       type: object

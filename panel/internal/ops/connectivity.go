@@ -38,6 +38,7 @@ const (
 	connectivityTraceTimeout         = 35 * time.Second
 	connectivityClassifyTimeout      = 10 * time.Second
 	connectivityShutdownWaitTimeout  = 5 * time.Second
+	maxConnectivityJSONBodyBytes     = 64 << 10
 
 	connectivityJobRunning   = "running"
 	connectivityJobCompleted = "completed"
@@ -535,13 +536,15 @@ type connectivityJob struct {
 }
 
 type connectivityJobManager struct {
-	mu         sync.Mutex
-	now        func() time.Time
-	rootCtx    context.Context
-	rootCancel context.CancelFunc
-	wg         sync.WaitGroup
-	jobs       map[string]*connectivityJob
-	nodeSems   map[string]*nodeSemaphore
+	mu           sync.Mutex
+	now          func() time.Time
+	rootCtx      context.Context
+	rootCancel   context.CancelFunc
+	shuttingDown bool
+	inFlightJobs int
+	wg           sync.WaitGroup
+	jobs         map[string]*connectivityJob
+	nodeSems     map[string]*nodeSemaphore
 }
 
 func newConnectivityJobManager(now func() time.Time) *connectivityJobManager {
@@ -698,7 +701,10 @@ func evaluateBidirectionalSymmetry(items []ConnectivityJobItem) (*bool, string) 
 		len(items[0].Traceroute.TransitPath) == 0 || len(items[1].Traceroute.TransitPath) == 0 {
 		return nil, "线索不足，无法判定对称性"
 	}
-	if slices.Equal(items[0].Traceroute.TransitPath, items[1].Traceroute.TransitPath) {
+	p0 := items[0].Traceroute.TransitPath
+	revP1 := slices.Clone(items[1].Traceroute.TransitPath)
+	slices.Reverse(revP1)
+	if slices.Equal(p0, revP1) {
 		v := true
 		return &v, "去回程骨干链路一致"
 	}
@@ -758,8 +764,11 @@ func (m *connectivityJobManager) createJob(kind, mode, target, resolvedIP string
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.shuttingDown || (m.rootCtx != nil && m.rootCtx.Err() != nil) {
+		return nil, nil, nil, apierr.New(http.StatusServiceUnavailable, apierr.CodeAgentOffline, "服务正在关闭，暂不接受新探测任务")
+	}
 	m.pruneLocked(now)
-	if hasRunnable && m.activeCountLocked() >= maxActiveConnectivityJobs {
+	if hasRunnable && (m.activeCountLocked() >= maxActiveConnectivityJobs || m.inFlightJobs >= maxActiveConnectivityJobs) {
 		return nil, nil, nil, apierr.TooManyRequests(apierr.CodeConflict, "当前活跃互联探测任务已达上限（2 个），请稍后或取消现有任务")
 	}
 
@@ -794,6 +803,8 @@ func (m *connectivityJobManager) createJob(kind, mode, target, resolvedIP string
 		}
 		jobCtx, jobCancel = context.WithTimeout(m.rootCtx, connectivityJobMaxDuration)
 		j.cancel = jobCancel
+		m.inFlightJobs++
+		m.wg.Add(1)
 	} else {
 		j.status = connectivityJobCompleted
 		j.finishedAt = now
@@ -816,40 +827,54 @@ func (m *connectivityJobManager) getJob(id string) (ConnectivityJobSnapshot, boo
 	return j.snapshotLocked(), true
 }
 
-func (m *connectivityJobManager) cancelJob(id string) bool {
+func (m *connectivityJobManager) releaseInFlightJob() {
+	m.mu.Lock()
+	if m.inFlightJobs > 0 {
+		m.inFlightJobs--
+	}
+	m.mu.Unlock()
+}
+
+func (m *connectivityJobManager) cancelJob(id string) (bool, string) {
 	now := m.nowUTC()
 	m.mu.Lock()
 	m.pruneLocked(now)
 	j, ok := m.jobs[id]
 	if !ok {
 		m.mu.Unlock()
-		return false
+		return false, ""
+	}
+	if j.status == connectivityJobCompleted {
+		m.mu.Unlock()
+		return true, connectivityJobCompleted
+	}
+	if j.status == connectivityJobCanceled {
+		m.mu.Unlock()
+		return true, connectivityJobCanceled
 	}
 	cancelFn := j.cancel
 	j.cancel = nil
-	if j.status == connectivityJobRunning {
-		j.status = connectivityJobCanceled
-		j.finishedAt = now
-		nowStr := now.Format(time.RFC3339)
-		for i := range j.items {
-			if !isConnectivityItemFinished(j.items[i].Status) {
-				j.items[i].Status = connectivityItemCanceled
-				j.items[i].ErrorCode = ""
-				if j.items[i].Error == "" {
-					j.items[i].Error = "canceled"
-				}
-				j.items[i].FinishedAt = nowStr
+	j.status = connectivityJobCanceled
+	j.finishedAt = now
+	nowStr := now.Format(time.RFC3339)
+	for i := range j.items {
+		if !isConnectivityItemFinished(j.items[i].Status) {
+			j.items[i].Status = connectivityItemCanceled
+			j.items[i].ErrorCode = ""
+			if j.items[i].Error == "" {
+				j.items[i].Error = "canceled"
 			}
+			j.items[i].FinishedAt = nowStr
 		}
-		j.completed = j.total
 	}
+	j.completed = j.total
 	m.pruneLocked(now)
 	m.mu.Unlock()
 
 	if cancelFn != nil {
 		cancelFn()
 	}
-	return true
+	return true, connectivityJobCanceled
 }
 
 func (m *connectivityJobManager) markItemRunning(j *connectivityJob, idx int) bool {
@@ -911,6 +936,7 @@ func (m *connectivityJobManager) shutdown() {
 	now := m.nowUTC()
 	nowStr := now.Format(time.RFC3339)
 	m.mu.Lock()
+	m.shuttingDown = true
 	rootCancel := m.rootCancel
 	var cancels []context.CancelFunc
 	for _, j := range m.jobs {
@@ -989,7 +1015,21 @@ func dedupUUIDs(raw []string) []string {
 	return out
 }
 
-func (s *Service) lookupServersByUUID(ctx context.Context, uuids []string, field string) (map[string]connectivityNodeInfo, error) {
+func decodeConnectivityJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxConnectivityJSONBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "request body exceeds 64 KiB limit"))
+			return false
+		}
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+		return false
+	}
+	return true
+}
+
+func (s *Service) lookupServersByUUID(ctx context.Context, uuids []string, fieldFor func(uuid string) string) (map[string]connectivityNodeInfo, error) {
 	if len(uuids) == 0 {
 		return map[string]connectivityNodeInfo{}, nil
 	}
@@ -1019,6 +1059,12 @@ func (s *Service) lookupServersByUUID(ctx context.Context, uuids []string, field
 	}
 	for _, id := range uuids {
 		if _, ok := res[id]; !ok {
+			field := "source_uuids"
+			if fieldFor != nil {
+				if f := fieldFor(id); f != "" {
+					field = f
+				}
+			}
 			return nil, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("server not found: %s", id)).WithField(field)
 		}
 	}
@@ -1107,21 +1153,28 @@ func (s *Service) executeConnectivityTask(jobCtx context.Context, mgr *connectiv
 	// Strictly serial when probe_type == "both": ping first, then traceroute.
 	var pingFailed bool
 	if wantPing {
-		release, err := mgr.acquireNodeSem(jobCtx, task.sourceUUID)
-		if err != nil {
+		runPing := func() (wsproto.Frame, error, bool) {
+			release, err := mgr.acquireNodeSem(jobCtx, task.sourceUUID)
+			if err != nil {
+				return wsproto.Frame{}, err, false
+			}
+			defer release()
+			pingCtx, cancel := context.WithTimeout(jobCtx, connectivityPingTimeout)
+			defer cancel()
+			frame, rpcErr := s.hub.CallRPC(pingCtx, task.sourceUUID, wsproto.TypeNetPing, wsproto.NetPingRequest{
+				Target:     formatPingTargetForAgent(task.pingMode, task.resolved),
+				Mode:       task.pingMode,
+				TimeoutSec: int(connectivityPingTimeout / time.Second),
+				Count:      4,
+			})
+			return frame, rpcErr, true
+		}
+		frame, rpcErr, acquired := runPing()
+		if !acquired {
 			out.Status = connectivityItemCanceled
 			out.Error = "canceled"
 			return out
 		}
-		pingCtx, cancel := context.WithTimeout(jobCtx, connectivityPingTimeout)
-		frame, rpcErr := s.hub.CallRPC(pingCtx, task.sourceUUID, wsproto.TypeNetPing, wsproto.NetPingRequest{
-			Target:     formatPingTargetForAgent(task.pingMode, task.resolved),
-			Mode:       task.pingMode,
-			TimeoutSec: int(connectivityPingTimeout / time.Second),
-			Count:      4,
-		})
-		cancel()
-		release()
 
 		if rpcErr != nil {
 			if jobCtx.Err() != nil {
@@ -1159,24 +1212,31 @@ func (s *Service) executeConnectivityTask(jobCtx context.Context, mgr *connectiv
 			out.Error = "canceled"
 			return out
 		}
-		release, err := mgr.acquireNodeSem(jobCtx, task.sourceUUID)
-		if err != nil {
+		runTrace := func() (wsproto.Frame, error, bool) {
+			release, err := mgr.acquireNodeSem(jobCtx, task.sourceUUID)
+			if err != nil {
+				return wsproto.Frame{}, err, false
+			}
+			defer release()
+			traceCtx, cancel := context.WithTimeout(jobCtx, connectivityTraceTimeout)
+			defer cancel()
+			frame, rpcErr := s.hub.CallRPC(traceCtx, task.sourceUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
+				Target:     task.resolved.ResolvedIP,
+				IPVersion:  task.resolved.IPVersion,
+				MaxHops:    30,
+				TimeoutMs:  900,
+				Protocol:   task.traceProtocol,
+				Port:       task.tracePort,
+				PacketSize: task.packetSize,
+			})
+			return frame, rpcErr, true
+		}
+		frame, rpcErr, acquired := runTrace()
+		if !acquired {
 			out.Status = connectivityItemCanceled
 			out.Error = "canceled"
 			return out
 		}
-		traceCtx, cancel := context.WithTimeout(jobCtx, connectivityTraceTimeout)
-		frame, rpcErr := s.hub.CallRPC(traceCtx, task.sourceUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
-			Target:     task.resolved.ResolvedIP,
-			IPVersion:  task.resolved.IPVersion,
-			MaxHops:    30,
-			TimeoutMs:  900,
-			Protocol:   task.traceProtocol,
-			Port:       task.tracePort,
-			PacketSize: task.packetSize,
-		})
-		cancel()
-		release()
 
 		if rpcErr != nil {
 			if jobCtx.Err() != nil {
@@ -1229,10 +1289,12 @@ func (s *Service) startConnectivityJobWorkers(mgr *connectivityJobManager, job *
 	}
 	close(taskCh)
 
-	mgr.wg.Add(1)
 	go func() {
-		defer mgr.wg.Done()
-		defer jobCancel()
+		defer func() {
+			jobCancel()
+			mgr.releaseInFlightJob()
+			mgr.wg.Done()
+		}()
 
 		var jobWG sync.WaitGroup
 		for i := 0; i < workers; i++ {
@@ -1282,8 +1344,7 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 		Port          int      `json:"port"`
 		PacketSize    int      `json:"packet_size"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+	if !decodeConnectivityJSON(w, r, &req) {
 		return
 	}
 
@@ -1385,7 +1446,18 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 		allUUIDs = sources
 	}
 
-	nodes, err := s.lookupServersByUUID(r.Context(), allUUIDs, "source_uuids")
+	fieldByUUID := make(map[string]string, len(allUUIDs))
+	if mode != "matrix" {
+		for _, id := range targets {
+			fieldByUUID[id] = "target_uuids"
+		}
+	}
+	for _, id := range sources {
+		fieldByUUID[id] = "source_uuids"
+	}
+	nodes, err := s.lookupServersByUUID(r.Context(), allUUIDs, func(id string) string {
+		return fieldByUUID[id]
+	})
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
@@ -1421,6 +1493,15 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 			item.Status = connectivityItemError
 			item.ErrorCode = apierr.CodeValidationFailed
 			item.Error = fmt.Sprintf("target node %s has no IPv%d address", tgtNode.Name, ipVersion)
+			item.FinishedAt = nowStr
+			items[idx] = item
+			continue
+		}
+
+		if _, famErr := validateServerIPField(rawIP, ipVersion == 4, "target_ip"); famErr != nil {
+			item.Status = connectivityItemError
+			item.ErrorCode = apiErrCode(famErr)
+			item.Error = famErr.Error()
 			item.FinishedAt = nowStr
 			items[idx] = item
 			continue
@@ -1511,8 +1592,7 @@ func (s *Service) handleCreateExternalConnectivityJob(w http.ResponseWriter, r *
 		Port          int      `json:"port"`
 		PacketSize    int      `json:"packet_size"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
+	if !decodeConnectivityJSON(w, r, &req) {
 		return
 	}
 
@@ -1547,7 +1627,9 @@ func (s *Service) handleCreateExternalConnectivityJob(w http.ResponseWriter, r *
 	}
 	resolved = applyPortOverride(resolved, req.Port)
 
-	nodes, err := s.lookupServersByUUID(r.Context(), sources, "source_uuids")
+	nodes, err := s.lookupServersByUUID(r.Context(), sources, func(string) string {
+		return "source_uuids"
+	})
 	if err != nil {
 		apierr.WriteError(w, err)
 		return
@@ -1623,12 +1705,13 @@ func (s *Service) handleCancelConnectivityJob(w http.ResponseWriter, r *http.Req
 		apierr.WriteError(w, apierr.NotFound(apierr.CodeNotFound, "connectivity probe job not found"))
 		return
 	}
-	if !s.getConnectivityJobManager().cancelJob(jobID) {
+	found, status := s.getConnectivityJobManager().cancelJob(jobID)
+	if !found {
 		apierr.WriteError(w, apierr.NotFound(apierr.CodeNotFound, "connectivity probe job not found"))
 		return
 	}
 	apierr.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
-		"status": connectivityJobCanceled,
+		"status": status,
 	})
 }

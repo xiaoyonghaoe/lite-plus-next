@@ -7,6 +7,7 @@ import {
   buildModalTracerouteFallback,
   canRetryConnectivityItem,
   compactNodeLabel,
+  type ConnectivityModalState,
   connectivityItemKey,
   evaluatePairSymmetry,
   formatConnectivityApiError,
@@ -22,6 +23,7 @@ import {
   resolveCapabilitiesBannerState,
   resolveItemStatusBadge,
   resolveMatrixLimits,
+  resolveModalRetryUpdate,
   resolvePollErrorAction,
   resolveStopFailureAction,
   validateExternalInput,
@@ -855,5 +857,185 @@ describe('ConnectivityProbeTab helpers', () => {
       hops: [],
       error: '探测已取消',
     });
+  });
+
+  it('resolves modal retry updates accurately across all traceroute-present and traceroute-absent branches', () => {
+    const fallbackPrev: ConnectivityModalState = {
+      itemKey: 'a::b',
+      item: {
+        source_uuid: 'a',
+        target_uuid: 'b',
+        target_ip: '2.2.2.2',
+        status: 'completed',
+        ping: {
+          target: '2.2.2.2',
+          ok: false,
+          avg_rtt_ms: 0,
+          min_rtt_ms: 0,
+          max_rtt_ms: 0,
+          loss_pct: 100,
+          error: 'initial ping timeout',
+        },
+      },
+      serverName: 'Tokyo',
+      targetName: 'LA',
+      targetAddr: '2.2.2.2',
+      result: {
+        target: '2.2.2.2',
+        reached: false,
+        hops: [],
+        error: 'initial ping timeout',
+      },
+    };
+
+    const realTraceResult = {
+      target: '2.2.2.2',
+      reached: true,
+      hops: [{ ttl: 1, ip: '2.2.2.1', backbone: 'GSL', network_role: 'tier1' as const }],
+      transit_path: ['GSL'],
+    };
+    const realTracePrev: ConnectivityModalState = {
+      ...fallbackPrev,
+      item: {
+        ...fallbackPrev.item,
+        traceroute: realTraceResult,
+      },
+      result: realTraceResult,
+    };
+
+    // (a) completed + !traceroute + still partial failure (ping.ok === false) on fallback modal
+    const stillPartial: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'b',
+      target_ip: '2.2.2.2',
+      status: 'completed',
+      ping: {
+        target: '2.2.2.2',
+        ok: false,
+        avg_rtt_ms: 0,
+        min_rtt_ms: 0,
+        max_rtt_ms: 0,
+        loss_pct: 100,
+        error: 'retry ping timeout',
+      },
+    };
+    const partialOnFallback = resolveModalRetryUpdate(fallbackPrev, stillPartial, 'Tokyo', 'LA');
+    expect(partialOnFallback.closeModal).toBe(false);
+    expect(partialOnFallback.nextModalState?.result.error).toBe('retry ping timeout');
+    expect(partialOnFallback.retryError).toContain('retry ping timeout');
+    expect(partialOnFallback.retryError).toContain('最新失败信息');
+    expect(partialOnFallback.recoveryMessage).toBeNull();
+
+    // (b) completed + !traceroute + recovered (ping.ok === true) on fallback modal -> close & notify
+    const recoveredPingOnly: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'b',
+      target_ip: '2.2.2.2',
+      status: 'completed',
+      ping: {
+        target: '2.2.2.2',
+        ok: true,
+        avg_rtt_ms: 42.3,
+        min_rtt_ms: 40,
+        max_rtt_ms: 45,
+        loss_pct: 0,
+      },
+    };
+    const recoveredOnFallback = resolveModalRetryUpdate(
+      fallbackPrev,
+      recoveredPingOnly,
+      'Tokyo',
+      'LA',
+    );
+    expect(recoveredOnFallback.closeModal).toBe(true);
+    expect(recoveredOnFallback.nextModalState).toBeNull();
+    expect(recoveredOnFallback.retryError).toBeNull();
+    expect(recoveredOnFallback.recoveryMessage).toContain('Tokyo → LA');
+    expect(recoveredOnFallback.recoveryMessage).toContain('42.3 ms');
+
+    // (c) completed + !traceroute on real traceroute modal (both partial & recovered) -> keep prev.result & warn
+    const partialOnReal = resolveModalRetryUpdate(realTracePrev, stillPartial, 'Tokyo', 'LA');
+    expect(partialOnReal.closeModal).toBe(false);
+    expect(partialOnReal.nextModalState?.result).toBe(realTraceResult);
+    expect(partialOnReal.retryError).toContain('未返回新的路由追踪结果');
+    expect(partialOnReal.retryError).toContain('显示为上次结果');
+
+    const recoveredOnReal = resolveModalRetryUpdate(
+      realTracePrev,
+      recoveredPingOnly,
+      'Tokyo',
+      'LA',
+    );
+    expect(recoveredOnReal.closeModal).toBe(false);
+    expect(recoveredOnReal.nextModalState?.result).toBe(realTraceResult);
+    expect(recoveredOnReal.retryError).toBe('本次重试未返回新的路由追踪结果，当前显示为上次结果');
+    expect(recoveredOnReal.recoveryMessage).toBeNull();
+
+    // (d) error / canceled + !traceroute on both fallback and real traceroute modals
+    const errItem: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'b',
+      target_ip: '2.2.2.2',
+      status: 'error',
+      error: 'AGENT_OFFLINE',
+    };
+    const errOnFallback = resolveModalRetryUpdate(fallbackPrev, errItem, 'Tokyo', 'LA');
+    expect(errOnFallback.nextModalState?.result.error).toBe('AGENT_OFFLINE');
+    expect(errOnFallback.retryError).toContain('AGENT_OFFLINE');
+    expect(errOnFallback.retryError).toContain('最新失败信息');
+
+    const errOnReal = resolveModalRetryUpdate(realTracePrev, errItem, 'Tokyo', 'LA');
+    expect(errOnReal.nextModalState?.result).toBe(realTraceResult);
+    expect(errOnReal.retryError).toContain('AGENT_OFFLINE');
+    expect(errOnReal.retryError).toContain('显示为上次结果');
+
+    const canceledItem: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'b',
+      target_ip: '2.2.2.2',
+      status: 'canceled',
+    };
+    const cancelOnFallback = resolveModalRetryUpdate(fallbackPrev, canceledItem, 'Tokyo', 'LA');
+    expect(cancelOnFallback.nextModalState?.result.error).toBe('探测已取消');
+    expect(cancelOnFallback.retryError).toContain('已取消');
+    expect(cancelOnFallback.retryError).toContain('最新状态');
+
+    const cancelOnReal = resolveModalRetryUpdate(realTracePrev, canceledItem, 'Tokyo', 'LA');
+    expect(cancelOnReal.nextModalState?.result).toBe(realTraceResult);
+    expect(cancelOnReal.retryError).toContain('已取消');
+    expect(cancelOnReal.retryError).toContain('显示为上次结果');
+
+    // (e) completed + new traceroute (clean clears retryError; top-level error preserves hint)
+    const freshTrace = {
+      target: '2.2.2.2',
+      reached: true,
+      hops: [{ ttl: 1, ip: '2.2.2.9', backbone: 'Zayo', network_role: 'tier1' as const }],
+      transit_path: ['Zayo'],
+    };
+    const cleanWithTrace: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'b',
+      target_ip: '2.2.2.2',
+      status: 'completed',
+      traceroute: freshTrace,
+    };
+    const cleanRes = resolveModalRetryUpdate(fallbackPrev, cleanWithTrace, 'Tokyo', 'LA');
+    expect(cleanRes.closeModal).toBe(false);
+    expect(cleanRes.nextModalState?.result).toBe(freshTrace);
+    expect(cleanRes.retryError).toBeNull();
+
+    const partialTopErrWithTrace: ConnectivityJobItem = {
+      ...cleanWithTrace,
+      error: 'ping rpc warning',
+    };
+    const partialRes = resolveModalRetryUpdate(
+      fallbackPrev,
+      partialTopErrWithTrace,
+      'Tokyo',
+      'LA',
+    );
+    expect(partialRes.closeModal).toBe(false);
+    expect(partialRes.nextModalState?.result).toBe(freshTrace);
+    expect(partialRes.retryError).toBe('本次重试部分失败（ping rpc warning）');
   });
 });

@@ -14,6 +14,7 @@ import {
   Server,
   ShieldAlert,
   Square,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -325,6 +326,164 @@ export function buildModalTracerouteFallback(
     reached: false,
     hops: [],
     error: errText,
+  };
+}
+
+export interface ConnectivityModalState {
+  itemKey: string;
+  item: ConnectivityJobItem;
+  serverName: string;
+  targetName: string;
+  targetAddr?: string;
+  result: TracerouteProbeResult;
+}
+
+export interface ModalRetryUpdateResult {
+  nextModalState: ConnectivityModalState | null;
+  retryError: string | null;
+  closeModal: boolean;
+  recoveryMessage: string | null;
+}
+
+export function resolveModalRetryUpdate(
+  prev: ConnectivityModalState,
+  updatedItem: ConnectivityJobItem,
+  nextSrcName: string,
+  nextTgtName: string,
+  fallbackTarget?: string,
+): ModalRetryUpdateResult {
+  const baseMeta = {
+    itemKey: prev.itemKey,
+    item: updatedItem,
+    serverName: nextSrcName,
+    targetName: nextTgtName,
+    targetAddr: updatedItem.target_ip || prev.targetAddr,
+  };
+
+  if (updatedItem.traceroute) {
+    const topErr = updatedItem.error?.trim();
+    const traceErr = updatedItem.traceroute.error?.trim();
+    return {
+      nextModalState: {
+        ...baseMeta,
+        result: updatedItem.traceroute,
+      },
+      retryError: topErr && !traceErr ? `本次重试部分失败（${topErr}）` : null,
+      closeModal: false,
+      recoveryMessage: null,
+    };
+  }
+
+  const hadRealTraceroute = Boolean(prev.item.traceroute);
+  const status = updatedItem.status as ConnectivityJobItem['status'] | 'done';
+
+  if (status === 'error') {
+    const reason = updatedItem.error?.trim() || updatedItem.ping?.error?.trim() || '未知错误';
+    if (!hadRealTraceroute) {
+      return {
+        nextModalState: {
+          ...baseMeta,
+          result: buildModalTracerouteFallback(updatedItem, fallbackTarget),
+        },
+        retryError: `本次重试失败（${reason}），当前已更新为最新失败信息`,
+        closeModal: false,
+        recoveryMessage: null,
+      };
+    }
+    return {
+      nextModalState: {
+        ...baseMeta,
+        result: prev.result,
+      },
+      retryError: `本次重试失败（${reason}），当前显示为上次结果`,
+      closeModal: false,
+      recoveryMessage: null,
+    };
+  }
+
+  if (status === 'canceled') {
+    if (!hadRealTraceroute) {
+      return {
+        nextModalState: {
+          ...baseMeta,
+          result: buildModalTracerouteFallback(updatedItem, fallbackTarget),
+        },
+        retryError: '本次重试已取消，当前已更新为最新状态',
+        closeModal: false,
+        recoveryMessage: null,
+      };
+    }
+    return {
+      nextModalState: {
+        ...baseMeta,
+        result: prev.result,
+      },
+      retryError: '本次重试已取消，当前显示为上次结果',
+      closeModal: false,
+      recoveryMessage: null,
+    };
+  }
+
+  if (status === 'completed' || status === 'done') {
+    if (hasPartialConnectivityFailure(updatedItem)) {
+      const reason =
+        updatedItem.error?.trim() ||
+        updatedItem.ping?.error?.trim() ||
+        (updatedItem.ping && !updatedItem.ping.ok
+          ? `Ping 失败（丢包 ${updatedItem.ping.loss_pct.toFixed(0)}%）`
+          : '部分探测失败');
+      if (!hadRealTraceroute) {
+        return {
+          nextModalState: {
+            ...baseMeta,
+            result: buildModalTracerouteFallback(updatedItem, fallbackTarget),
+          },
+          retryError: `本次重试部分失败（${reason}），当前已更新为最新失败信息`,
+          closeModal: false,
+          recoveryMessage: null,
+        };
+      }
+      return {
+        nextModalState: {
+          ...baseMeta,
+          result: prev.result,
+        },
+        retryError: `本次重试未返回新的路由追踪结果（${reason}），当前显示为上次结果`,
+        closeModal: false,
+        recoveryMessage: null,
+      };
+    }
+
+    if (!hadRealTraceroute) {
+      return {
+        nextModalState: null,
+        retryError: null,
+        closeModal: true,
+        recoveryMessage: `单条重试成功：${nextSrcName} → ${nextTgtName} 已恢复（${
+          updatedItem.ping ? summarizePingText(updatedItem) : '探测完成'
+        }）`,
+      };
+    }
+
+    return {
+      nextModalState: {
+        ...baseMeta,
+        result: prev.result,
+      },
+      retryError: '本次重试未返回新的路由追踪结果，当前显示为上次结果',
+      closeModal: false,
+      recoveryMessage: null,
+    };
+  }
+
+  return {
+    nextModalState: {
+      ...baseMeta,
+      result: prev.result,
+    },
+    retryError: '本次重试未返回新的路由追踪结果，当前显示为上次结果',
+    closeModal: false,
+    recoveryMessage: null,
   };
 }
 
@@ -866,20 +1025,15 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const [lastJobParams, setLastJobParams] = useState<LastJobParams | null>(null);
   const [retryingKey, setRetryingKey] = useState<string | null>(null);
   const [modalRetryError, setModalRetryError] = useState<string | null>(null);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
   const [isCanceling, setIsCanceling] = useState(false);
   const [pollPaused, setPollPaused] = useState(false);
   const [jobExpired, setJobExpired] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Detail modal state (with focus preservation)
-  const [modalState, setModalState] = useState<{
-    itemKey: string;
-    item: ConnectivityJobItem;
-    serverName: string;
-    targetName: string;
-    targetAddr?: string;
-    result: TracerouteProbeResult;
-  } | null>(null);
+  const [modalState, setModalState] = useState<ConnectivityModalState | null>(null);
+  const modalStateRef = useRef<ConnectivityModalState | null>(null);
   const modalItemKeyRef = useRef<string | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
 
@@ -892,6 +1046,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const activeRetryJobIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    modalStateRef.current = modalState;
     modalItemKeyRef.current = modalState?.itemKey ?? null;
   }, [modalState]);
 
@@ -1053,6 +1208,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     stopRetry();
     setRetryingKey(null);
     setModalRetryError(null);
+    setRetryNotice(null);
     setIsCanceling(false);
     setPollPaused(false);
     setJobExpired(false);
@@ -1187,6 +1343,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     stopRetry();
     setRetryingKey(itemKey);
     setErrorMsg(null);
+    setRetryNotice(null);
     if (modalItemKeyRef.current === itemKey) {
       setModalRetryError(null);
     }
@@ -1254,34 +1411,40 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
         const updatedItem = nextSnap.items[0];
         if (updatedItem) {
           setSnapshot((prev) => (prev ? mergeRetriedConnectivityItem(prev, updatedItem) : prev));
-          setModalState((prev) => {
-            if (!prev || prev.itemKey !== itemKey) return prev;
+          const currentModal = modalStateRef.current;
+          if (currentModal && currentModal.itemKey === itemKey) {
             const nextSrcName =
               updatedItem.source_name ||
               nodeNameMap.get(updatedItem.source_uuid) ||
-              prev.serverName;
+              currentModal.serverName;
             const nextTgtName =
               updatedItem.target_name ||
               (updatedItem.target_uuid ? nodeNameMap.get(updatedItem.target_uuid) : undefined) ||
-              prev.targetName;
-            return {
-              ...prev,
-              item: updatedItem,
-              serverName: nextSrcName,
-              targetName: nextTgtName,
-              targetAddr: updatedItem.target_ip || prev.targetAddr,
-              result: updatedItem.traceroute ?? prev.result,
-            };
-          });
-          if (modalItemKeyRef.current === itemKey) {
-            if (updatedItem.status === 'error' && !updatedItem.traceroute) {
-              const reason =
-                updatedItem.error?.trim() || updatedItem.ping?.error?.trim() || '未知错误';
-              setModalRetryError(`本次重试失败（${reason}），当前显示为上次结果`);
-            } else if (updatedItem.status === 'canceled' && !updatedItem.traceroute) {
-              setModalRetryError('本次重试已取消，当前显示为上次结果');
-            } else {
+              currentModal.targetName;
+            const update = resolveModalRetryUpdate(
+              currentModal,
+              updatedItem,
+              nextSrcName,
+              nextTgtName,
+              snapshot?.target,
+            );
+            if (update.closeModal) {
+              modalItemKeyRef.current = null;
+              modalStateRef.current = null;
+              setModalState(null);
               setModalRetryError(null);
+              if (update.recoveryMessage) {
+                setRetryNotice(update.recoveryMessage);
+              }
+              const el = lastTriggerRef.current;
+              if (el && el.isConnected) {
+                window.requestAnimationFrame(() => el.focus({ preventScroll: true }));
+              }
+            } else {
+              modalStateRef.current = update.nextModalState;
+              modalItemKeyRef.current = update.nextModalState?.itemKey ?? null;
+              setModalState(update.nextModalState);
+              setModalRetryError(update.retryError);
             }
           }
         } else {
@@ -1331,17 +1494,22 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
       item.target_ip ||
       '目标';
     const result = item.traceroute ?? buildModalTracerouteFallback(item, snapshot?.target);
-    setModalState({
+    const nextModal: ConnectivityModalState = {
       itemKey: connectivityItemKey(item),
       item,
       serverName: srcName,
       targetName: tgtName,
       targetAddr: item.target_ip || snapshot?.resolved_ip || result.target,
       result,
-    });
+    };
+    modalStateRef.current = nextModal;
+    modalItemKeyRef.current = nextModal.itemKey;
+    setModalState(nextModal);
   };
 
   const closeDetailModal = () => {
+    modalStateRef.current = null;
+    modalItemKeyRef.current = null;
     setModalState(null);
     setModalRetryError(null);
     const el = lastTriggerRef.current;
@@ -1938,6 +2106,24 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
             <div className="min-w-0 flex-1 break-words leading-relaxed">{errorMsg}</div>
           </div>
         )}
+
+        {retryNotice && (
+          <div
+            role="status"
+            className="rounded-lg border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_9%,var(--card))] px-3 py-2 flex items-start gap-2 text-xs text-[var(--success)]"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1 break-words leading-relaxed">{retryNotice}</div>
+            <button
+              type="button"
+              onClick={() => setRetryNotice(null)}
+              aria-label="关闭提示"
+              className="shrink-0 rounded p-0.5 text-[var(--success)]/80 hover:text-[var(--success)] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </Card>
 
       {/* Results Area */}
@@ -2462,7 +2648,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                                     <button
                                       type="button"
                                       onClick={(e) => openDetailModal(item!, e.currentTarget)}
-                                      title={`${compactTitle}（点击查看详情）`}
+                                      title={`${compactTitle}（点击查看详情或重试）`}
                                       className={`${cellClass} transition-opacity hover:opacity-85 outline-none focus-visible:ring-2 focus-visible:ring-ring`}
                                     >
                                       {val}
@@ -2504,7 +2690,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                                   <button
                                     type="button"
                                     onClick={(e) => openDetailModal(item!, e.currentTarget)}
-                                    title={`${compactTitle}（点击查看详情）`}
+                                    title={`${compactTitle}（点击查看详情或重试）`}
                                     className={`${cellClass} transition-opacity hover:opacity-85 outline-none focus-visible:ring-2 focus-visible:ring-ring`}
                                   >
                                     <span className="font-mono text-[10px] font-semibold tabular-nums truncate max-w-full">

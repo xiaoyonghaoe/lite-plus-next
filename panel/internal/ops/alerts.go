@@ -2391,8 +2391,10 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 			}
 			if name != "" {
 				asNameCache.set(key, name, returnRouteASNamePosTTL, time.Now())
-			} else if lookupCtx.Err() != context.Canceled {
+			} else if lookupCtx.Err() == nil {
 				asNameCache.set(key, "", returnRouteASNameNegTTL, time.Now())
+			} else if errors.Is(lookupCtx.Err(), context.DeadlineExceeded) {
+				asNameCache.set(key, "", returnRouteCymruNegTTL, time.Now())
 			}
 			return name
 		})

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,7 +170,7 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 			if !errors.Is(err, os.ErrNotExist) {
 				logger.Warn("failed to load optional ASN MMDB; continuing without offline ASN lookup",
 					"file", filepath.Base(asnMMDBPath),
-					"err", redactMMDBErr(asnMMDBPath, err))
+					"err", redactMMDBErr(err, asnMMDBPath))
 			}
 		} else {
 			opsSvc.SetASNMMDB(asnDB)
@@ -439,24 +441,89 @@ func (a *cfKVAdapter) Delete(ctx context.Context, accountID, namespaceID, apiTok
 	return a.api.DeleteKV(ctx, accountID, namespaceID, apiToken, key)
 }
 
-func redactMMDBErr(path string, err error) string {
+func redactMMDBErr(err error, path string) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
 	base := filepath.Base(path)
-	cleaned := filepath.Clean(path)
-	for _, candidate := range []string{
-		strconv.Quote(path),
-		strconv.Quote(cleaned),
-		path,
-		cleaned,
-	} {
-		if candidate != "" && candidate != base {
-			msg = strings.ReplaceAll(msg, candidate, base)
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		peBase := base
+		if pe.Path != "" {
+			peBase = filepath.Base(pe.Path)
+		}
+		if pe.Err != nil && err == pe {
+			return pe.Op + " " + peBase + ": " + pe.Err.Error()
 		}
 	}
+
+	msg := err.Error()
+	rawPaths := []string{path, filepath.Clean(path)}
+	if abs, absErr := filepath.Abs(path); absErr == nil && abs != "" {
+		rawPaths = append(rawPaths, abs)
+	}
+	if pe != nil && pe.Path != "" {
+		rawPaths = append(rawPaths, pe.Path, filepath.Clean(pe.Path))
+	}
+
+	seen := make(map[string]struct{}, len(rawPaths)*4)
+	candidates := make([]string, 0, len(rawPaths)*4)
+	add := func(c string) {
+		if c == "" || c == base || c == "." || c == string(filepath.Separator) || c == "/" {
+			return
+		}
+		if _, ok := seen[c]; !ok {
+			seen[c] = struct{}{}
+			candidates = append(candidates, c)
+		}
+	}
+	for _, rp := range rawPaths {
+		slashed := filepath.ToSlash(rp)
+		add(strconv.Quote(rp))
+		add(strconv.Quote(slashed))
+		add(rp)
+		add(slashed)
+		add(strings.ReplaceAll(slashed, "/", `\`))
+		add(strconv.Quote(strings.ReplaceAll(slashed, "/", `\`)))
+	}
+	slices.SortFunc(candidates, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	for _, c := range candidates {
+		msg = replaceAllFold(msg, c, base)
+	}
 	return msg
+}
+
+func replaceAllFold(s, old, repl string) string {
+	if old == "" {
+		return s
+	}
+	lowerS := strings.ToLower(s)
+	lowerOld := strings.ToLower(old)
+	if len(lowerS) != len(s) || len(lowerOld) != len(old) {
+		return strings.ReplaceAll(s, old, repl)
+	}
+	if !strings.Contains(lowerS, lowerOld) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for {
+		idx := strings.Index(lowerS[i:], lowerOld)
+		if idx < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		b.WriteString(s[i : i+idx])
+		b.WriteString(repl)
+		i += idx + len(old)
+	}
+	return b.String()
 }
 
 // botActionAdapter bridges Telegram Bot menu commands to nodemgt (panel access) and ops (node SSH).

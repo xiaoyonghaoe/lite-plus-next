@@ -89,6 +89,8 @@ func TestIdentifyBackboneAndDomainBoundaries(t *testing.T) {
 			{"edge.datapacket.com", "CDN77", NetworkRoleCDN},
 			{"pop.cdn77.com", "CDN77", NetworkRoleCDN},
 			{"peering.ix.equinix.net", "Equinix-IX", NetworkRoleIX},
+			{"peer.ix.equinix.net", "Equinix-IX", NetworkRoleIX},
+			{"r1.ix.equinix.com", "Equinix-IX", NetworkRoleIX},
 			{"ix.equinix.com", "Equinix-IX", NetworkRoleIX},
 		}
 		for _, tc := range cases {
@@ -109,6 +111,10 @@ func TestIdentifyBackboneAndDomainBoundaries(t *testing.T) {
 			"gin.ntt.net.attacker.com",
 			"colocation.myequinix.com",
 			"customer.equinix-colo.example.com",
+			"dc1.equinix.com",
+			"portal.equinix.com",
+			"ix.equinix.attacker.com",
+			"a.ix.equinix.evil.net",
 		}
 		for _, ptr := range negatives {
 			lbl, role := IdentifyBackbone("", "", ptr)
@@ -140,8 +146,16 @@ func TestIdentifyBackboneAndDomainBoundaries(t *testing.T) {
 			}
 		}
 
-		// Plain Equinix colocation & English word "HE" must not match.
-		for _, org := range []string{"EQUINIX HONG KONG", "THE NETWORK LTD", "MYGSL HOSTING"} {
+		// Plain Equinix colocation, English word "HE", and overly broad substrings must not match.
+		for _, org := range []string{
+			"EQUINIX HONG KONG",
+			"THE NETWORK LTD",
+			"MYGSL HOSTING",
+			"SPARKLE HOSTING",
+			"DATACAMP, INC.",
+			"NOTCLOUDFLARE RESELLER",
+			"LEVEL300",
+		} {
 			lbl, role := IdentifyBackbone("", org, "")
 			if lbl != "" || role != NetworkRoleUnknown {
 				t.Errorf("IdentifyBackbone(org=%q) = (%q, %q), want (\"\", %q)", org, lbl, role, NetworkRoleUnknown)
@@ -192,6 +206,11 @@ func TestExtractTransitPathAndCleanPTR(t *testing.T) {
 	}
 	if strings.HasSuffix(cleaned, ".") || strings.HasPrefix(cleaned, " ") {
 		t.Fatalf("cleanPTR did not trim properly: %q", cleaned)
+	}
+	for _, bad := range []string{"\x00", "\x1b[31mgin.ntt.net", "a\r\nb.com", "a\tb.com", "a b.com"} {
+		if got := cleanPTR(bad); got != "" {
+			t.Fatalf("cleanPTR(%q) = %q, want \"\"", bad, got)
+		}
 	}
 }
 
@@ -437,5 +456,15 @@ func TestServiceASNMMDBConcurrencyAndShallowCopy(t *testing.T) {
 	}
 	if base.ASNMMDBLookup != nil {
 		t.Fatalf("shared base classifier must not be mutated")
+	}
+}
+
+func TestDefaultPtrRejectsNonPublic(t *testing.T) {
+	cls := DefaultReturnRouteClassifier()
+	ctx := context.Background()
+	for _, ip := range []string{"10.0.0.1", "127.0.0.1", "192.168.1.1", "100.64.0.1", "198.51.100.1"} {
+		if got := cls.ptrLookupCtx(ctx, ip); got != "" {
+			t.Fatalf("expected empty PTR for non-public IP %s, got %q", ip, got)
+		}
 	}
 }

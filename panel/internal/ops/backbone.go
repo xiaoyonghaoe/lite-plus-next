@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
@@ -64,15 +65,16 @@ var backboneRules = []backboneRule{
 		role:        NetworkRoleTier1,
 		asns:        []string{"AS1299"},
 		ptrSuffixes: []string{"arelion.com", "telia.net"},
-		orgPhrases:  []string{"ARELION", "TELIA CARRIER", "TELIANET", "TWELVE99"},
+		orgPhrases:  []string{"TELIA CARRIER", "TELIANET", "TWELVE99"},
+		orgTokens:   []string{"ARELION"},
 	},
 	{
 		label:       "Lumen",
 		role:        NetworkRoleTier1,
 		asns:        []string{"AS3356"},
 		ptrSuffixes: []string{"level3.net", "lumen.com"},
-		orgPhrases:  []string{"LEVEL 3", "LEVEL3", "CENTURYLINK"},
-		orgTokens:   []string{"LUMEN"},
+		orgPhrases:  []string{"LEVEL 3", "CENTURYLINK"},
+		orgTokens:   []string{"LUMEN", "LEVEL3"},
 	},
 	{
 		label:       "Cogent",
@@ -117,7 +119,7 @@ var backboneRules = []backboneRule{
 		role:        NetworkRoleTier1,
 		asns:        []string{"AS6461"},
 		ptrSuffixes: []string{"zayo.com"},
-		orgPhrases:  []string{"ZAYO", "ABOVENET"},
+		orgTokens:   []string{"ZAYO", "ABOVENET"},
 	},
 	{
 		label:       "RETN",
@@ -132,14 +134,15 @@ var backboneRules = []backboneRule{
 		role:        NetworkRoleTier1,
 		asns:        []string{"AS6762"},
 		ptrSuffixes: []string{"seabone.net"},
-		orgPhrases:  []string{"TELECOM ITALIA SPARKLE", "SEABONE", "SPARKLE"},
+		orgPhrases:  []string{"TELECOM ITALIA SPARKLE", "SEABONE", "SPARKLE S.P.A"},
 	},
 	{
 		label:       "SoftBank",
 		role:        NetworkRoleTransit,
 		asns:        []string{"AS17676"},
 		ptrSuffixes: []string{"bbtec.net"},
-		orgPhrases:  []string{"SOFTBANK CORP", "SOFTBANK BB", "BBTEC"},
+		orgPhrases:  []string{"SOFTBANK CORP", "SOFTBANK BB"},
+		orgTokens:   []string{"BBTEC"},
 	},
 	{
 		label:       "IIJ",
@@ -162,19 +165,20 @@ var backboneRules = []backboneRule{
 		role:        NetworkRoleCDN,
 		asns:        []string{"AS13335"},
 		ptrSuffixes: []string{"cloudflare.com"},
-		orgPhrases:  []string{"CLOUDFLARENET", "CLOUDFLARE"},
+		orgPhrases:  []string{"CLOUDFLARENET"},
+		orgTokens:   []string{"CLOUDFLARE"},
 	},
 	{
 		label:       "CDN77",
 		role:        NetworkRoleCDN,
 		asns:        []string{"AS60068"},
 		ptrSuffixes: []string{"datapacket.com", "cdn77.com"},
-		orgPhrases:  []string{"CDN77", "DATAPACKET", "DATACAMP"},
+		orgPhrases:  []string{"CDN77", "DATAPACKET", "DATACAMP LIMITED", "DATACAMP LTD"},
 	},
 	{
 		label:       "Equinix-IX",
 		role:        NetworkRoleIX,
-		ptrSuffixes: []string{"equinix.com"},
+		ptrSuffixes: []string{"ix.equinix.com", "ix.equinix.net"},
 		orgPhrases:  []string{"EQUINIX-IX", "EQUINIX IX", "EQUINIX INTERNET EXCHANGE"},
 	},
 }
@@ -189,13 +193,19 @@ var backboneByASN = func() map[string]backboneRule {
 	return m
 }()
 
-// cleanPTR trims surrounding whitespace and trailing dots and truncates to maxPTRRunes.
+// cleanPTR trims surrounding whitespace and trailing dots, rejects control characters or
+// embedded whitespace, and truncates to maxPTRRunes.
 func cleanPTR(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimRight(s, ".")
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return ""
+		}
 	}
 	runes := []rune(s)
 	if len(runes) > maxPTRRunes {
@@ -211,13 +221,6 @@ func hasDomainSuffix(host, suffix string) bool {
 	return host == suffix || strings.HasSuffix(host, "."+suffix)
 }
 
-func isEquinixIXPTR(host string) bool {
-	if host == "" {
-		return false
-	}
-	return strings.HasPrefix(host, "ix.equinix.") || strings.Contains(host, ".ix.equinix.")
-}
-
 // IdentifyBackbone resolves a normalized backbone label and network role for a traceroute hop.
 // Priority: explicit ASN > strict domain-boundary PTR > Org keyword phrases/tokens.
 // Returns ("", "unknown") when nothing matches.
@@ -231,15 +234,12 @@ func IdentifyBackbone(asn, org, ptr string) (label, role string) {
 
 	// 2. Strict domain-boundary PTR match.
 	host := strings.ToLower(cleanPTR(ptr))
-	if host != "" && !strings.ContainsAny(host, " \t\r\n") {
+	if host != "" {
 		for _, r := range backboneRules {
 			for _, suffix := range r.ptrSuffixes {
 				if hasDomainSuffix(host, suffix) {
 					return r.label, r.role
 				}
-			}
-			if r.label == "Equinix-IX" && isEquinixIXPTR(host) {
-				return r.label, r.role
 			}
 		}
 	}

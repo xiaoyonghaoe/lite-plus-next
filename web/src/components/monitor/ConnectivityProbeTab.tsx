@@ -260,6 +260,12 @@ export function formatSymmetryStatus(
   };
 }
 
+export function hasPartialConnectivityFailure(item: ConnectivityJobItem): boolean {
+  return Boolean(
+    item.error?.trim() || item.traceroute?.error?.trim() || (item.ping && !item.ping.ok),
+  );
+}
+
 export function resolveItemStatusBadge(item: ConnectivityJobItem): {
   label: string;
   variant: PillVariant;
@@ -269,10 +275,7 @@ export function resolveItemStatusBadge(item: ConnectivityJobItem): {
   switch (status) {
     case 'completed':
     case 'done': {
-      const hasPartialError = Boolean(
-        item.error?.trim() || item.traceroute?.error?.trim() || (item.ping && !item.ping.ok),
-      );
-      if (hasPartialError) {
+      if (hasPartialConnectivityFailure(item)) {
         return { label: '部分失败', variant: 'warning' };
       }
       return { label: '完成', variant: 'success' };
@@ -295,11 +298,34 @@ export function connectivityItemKey(
 }
 
 export function canRetryConnectivityItem(item: ConnectivityJobItem): boolean {
-  return (
-    item.status === 'error' ||
-    item.status === 'canceled' ||
-    resolveItemStatusBadge(item).label === '部分失败'
-  );
+  const status = item.status as ConnectivityJobItem['status'] | 'done';
+  if (status === 'error' || status === 'canceled') return true;
+  return (status === 'completed' || status === 'done') && hasPartialConnectivityFailure(item);
+}
+
+export function getRetryableMatrixItems(items: ConnectivityJobItem[]): ConnectivityJobItem[] {
+  return items.filter((item) => canRetryConnectivityItem(item));
+}
+
+export function buildModalTracerouteFallback(
+  item: ConnectivityJobItem,
+  fallbackTarget?: string,
+): TracerouteProbeResult {
+  const errText =
+    item.error?.trim() ||
+    item.traceroute?.error?.trim() ||
+    item.ping?.error?.trim() ||
+    (item.status === 'canceled'
+      ? '探测已取消'
+      : item.ping && !item.ping.ok
+        ? `Ping 失败（丢包 ${item.ping.loss_pct.toFixed(0)}%）`
+        : '探测失败');
+  return {
+    target: item.target_ip || item.ping?.target || fallbackTarget || '',
+    reached: false,
+    hops: [],
+    error: errText,
+  };
 }
 
 export function mergeRetriedConnectivityItem(
@@ -839,6 +865,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const [lastProbeType, setLastProbeType] = useState<ConnectivityProbeType>('both');
   const [lastJobParams, setLastJobParams] = useState<LastJobParams | null>(null);
   const [retryingKey, setRetryingKey] = useState<string | null>(null);
+  const [modalRetryError, setModalRetryError] = useState<string | null>(null);
   const [isCanceling, setIsCanceling] = useState(false);
   const [pollPaused, setPollPaused] = useState(false);
   const [jobExpired, setJobExpired] = useState(false);
@@ -853,6 +880,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     targetAddr?: string;
     result: TracerouteProbeResult;
   } | null>(null);
+  const modalItemKeyRef = useRef<string | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
@@ -861,6 +889,11 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const retryTimerRef = useRef<number | null>(null);
   const retryAbortRef = useRef<AbortController | null>(null);
   const retryEpochRef = useRef(0);
+  const activeRetryJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    modalItemKeyRef.current = modalState?.itemKey ?? null;
+  }, [modalState]);
 
   const nodeNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -889,6 +922,11 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     if (retryAbortRef.current) {
       retryAbortRef.current.abort();
       retryAbortRef.current = null;
+    }
+    const pendingRetryJobId = activeRetryJobIdRef.current;
+    if (pendingRetryJobId) {
+      activeRetryJobIdRef.current = null;
+      void cancelConnectivityJob(pendingRetryJobId).catch(() => {});
     }
   };
 
@@ -1014,6 +1052,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     stopPolling();
     stopRetry();
     setRetryingKey(null);
+    setModalRetryError(null);
     setIsCanceling(false);
     setPollPaused(false);
     setJobExpired(false);
@@ -1148,6 +1187,9 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     stopRetry();
     setRetryingKey(itemKey);
     setErrorMsg(null);
+    if (modalItemKeyRef.current === itemKey) {
+      setModalRetryError(null);
+    }
 
     let created;
     try {
@@ -1178,12 +1220,20 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
       }
     } catch (err) {
       if (retryEpochRef.current !== retryEpoch) return;
-      setErrorMsg(`单条重试失败：${formatConnectivityApiError(err)}`);
+      const errText = formatConnectivityApiError(err);
+      setErrorMsg(`单条重试失败：${errText}`);
+      if (modalItemKeyRef.current === itemKey) {
+        setModalRetryError(`本次重试失败（${errText}），当前显示为上次结果`);
+      }
       setRetryingKey(null);
       return;
     }
 
-    if (retryEpochRef.current !== retryEpoch) return;
+    if (retryEpochRef.current !== retryEpoch) {
+      void cancelConnectivityJob(created.job_id).catch(() => {});
+      return;
+    }
+    activeRetryJobIdRef.current = created.job_id;
 
     const pollRetryTick = async (attempt: number) => {
       if (retryEpochRef.current !== retryEpoch) return;
@@ -1200,6 +1250,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
           );
           return;
         }
+        activeRetryJobIdRef.current = null;
         const updatedItem = nextSnap.items[0];
         if (updatedItem) {
           setSnapshot((prev) => (prev ? mergeRetriedConnectivityItem(prev, updatedItem) : prev));
@@ -1222,8 +1273,22 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
               result: updatedItem.traceroute ?? prev.result,
             };
           });
+          if (modalItemKeyRef.current === itemKey) {
+            if (updatedItem.status === 'error' && !updatedItem.traceroute) {
+              const reason =
+                updatedItem.error?.trim() || updatedItem.ping?.error?.trim() || '未知错误';
+              setModalRetryError(`本次重试失败（${reason}），当前显示为上次结果`);
+            } else if (updatedItem.status === 'canceled' && !updatedItem.traceroute) {
+              setModalRetryError('本次重试已取消，当前显示为上次结果');
+            } else {
+              setModalRetryError(null);
+            }
+          }
         } else {
           setErrorMsg('单条重试未返回探测结果，请稍后重试。');
+          if (modalItemKeyRef.current === itemKey) {
+            setModalRetryError('本次重试未返回探测结果，当前显示为上次结果');
+          }
         }
         retryTimerRef.current = null;
         retryAbortRef.current = null;
@@ -1239,7 +1304,11 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
           );
           return;
         }
+        activeRetryJobIdRef.current = null;
         setErrorMsg(`单条重试失败：${action.message}`);
+        if (modalItemKeyRef.current === itemKey) {
+          setModalRetryError(`本次重试失败（${action.message}），当前显示为上次结果`);
+        }
         retryTimerRef.current = null;
         retryAbortRef.current = null;
         setRetryingKey(null);
@@ -1250,8 +1319,10 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   };
 
   const openDetailModal = (item: ConnectivityJobItem, triggerEl?: HTMLElement | null) => {
-    if (!item.traceroute) return;
+    const canOpen = Boolean(item.traceroute || canRetryConnectivityItem(item));
+    if (!canOpen) return;
     lastTriggerRef.current = triggerEl ?? null;
+    setModalRetryError(null);
     const srcName = item.source_name || nodeNameMap.get(item.source_uuid) || item.source_uuid.slice(0, 8);
     const tgtName =
       item.target_name ||
@@ -1259,18 +1330,20 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
       snapshot?.target ||
       item.target_ip ||
       '目标';
+    const result = item.traceroute ?? buildModalTracerouteFallback(item, snapshot?.target);
     setModalState({
       itemKey: connectivityItemKey(item),
       item,
       serverName: srcName,
       targetName: tgtName,
-      targetAddr: item.target_ip || snapshot?.resolved_ip || item.traceroute.target,
-      result: item.traceroute,
+      targetAddr: item.target_ip || snapshot?.resolved_ip || result.target,
+      result,
     });
   };
 
   const closeDetailModal = () => {
     setModalState(null);
+    setModalRetryError(null);
     const el = lastTriggerRef.current;
     if (el && el.isConnected) {
       window.requestAnimationFrame(() => el.focus({ preventScroll: true }));
@@ -1334,6 +1407,11 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     return buildDirectionalPairRows(snapshot.items, nodeNameMap, snapshot.status !== 'running');
   }, [snapshot, isSingleRoundTrip, nodeNameMap]);
 
+  const retryableMatrixItems = useMemo(() => {
+    if (!snapshot || snapshot.mode !== 'matrix' || isRunning) return [];
+    return getRetryableMatrixItems(snapshot.items);
+  }, [snapshot, isRunning]);
+
   const renderRetryButton = (
     item: ConnectivityJobItem,
     size: 'xs' | 'sm' = 'xs',
@@ -1343,8 +1421,9 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     const key = connectivityItemKey(item);
     const isRetryingThis = retryingKey === key;
     if (!canRetryConnectivityItem(item) && !isRetryingThis) return null;
+    if (lastJobParams?.kind === 'server' && !item.target_uuid) return null;
     const otherRetrying = retryingKey !== null && !isRetryingThis;
-    const disabled = isRunning || isRetryingThis || otherRetrying || !lastJobParams;
+    const disabled = isRunning || otherRetrying || !lastJobParams;
     const title = isRunning
       ? '主探测任务仍在运行，请等待完成或停止后再重试'
       : isRetryingThis
@@ -1369,13 +1448,25 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
 
   const modalItem = modalState?.item;
   const isRetryingModalItem = Boolean(modalState && retryingKey === modalState.itemKey);
+  const otherModalRetrying = retryingKey !== null && !isRetryingModalItem;
+  const modalItemMissingTarget = Boolean(
+    lastJobParams?.kind === 'server' && modalItem && !modalItem.target_uuid,
+  );
   const canShowModalRetry = Boolean(
     modalItem &&
-      !isRunning &&
-      lastJobParams &&
-      (canRetryConnectivityItem(modalItem) || isRetryingModalItem) &&
-      (retryingKey === null || isRetryingModalItem),
+      !modalItemMissingTarget &&
+      (canRetryConnectivityItem(modalItem) || isRetryingModalItem),
   );
+  const modalRetryDisabled = isRunning || otherModalRetrying || !lastJobParams;
+  const modalRetryDisabledReason = isRunning
+    ? '主探测任务仍在运行，请等待完成或停止后再重试'
+    : isRetryingModalItem
+      ? '正在重试该条探测...'
+      : otherModalRetrying
+        ? '已有另一条正在重试，请稍候'
+        : !lastJobParams
+          ? '缺少原始探测参数，请重新发起探测'
+          : '使用原探测参数单独重测该条并原地刷新结果';
 
   const showHttpDomainHint =
     category === 'external' &&
@@ -2263,7 +2354,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                 <span>
                   行 = 源节点，列 = 目标节点
                   {isMatrixCompact ? '（已启用紧凑热力模式，悬停表头查看全名）' : ''}
-                  ；点击任意有效单元格查看逐跳详情
+                  ；点击任意有效或异常单元格查看详情/重试
                 </span>
                 <div className="flex items-center gap-2">
                   <span className="inline-flex items-center gap-1">
@@ -2341,7 +2432,9 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                           }
                           const item = matrixModel.cellMap.get(`${row.uuid}->${col.uuid}`);
                           const tone = formatMatrixCellTone(item);
-                          const clickable = Boolean(item?.traceroute);
+                          const clickable = Boolean(
+                            item && (item.traceroute || canRetryConnectivityItem(item)),
+                          );
 
                           if (isMatrixCompact) {
                             const compactTitle = `${row.name} → ${col.name}${
@@ -2478,7 +2571,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                                 <button
                                   type="button"
                                   onClick={(e) => openDetailModal(item!, e.currentTarget)}
-                                  title={`${row.name} → ${col.name}：点击查看逐跳详情`}
+                                  title={`${row.name} → ${col.name}：点击查看详情或重试`}
                                   className={`w-full rounded-lg border px-2 py-2 transition-opacity hover:opacity-85 outline-none focus-visible:ring-2 focus-visible:ring-ring ${tone}`}
                                 >
                                   {inner}
@@ -2498,6 +2591,74 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            </Card>
+          )}
+
+          {snapshot.mode === 'matrix' && retryableMatrixItems.length > 0 && !isRunning && (
+            <Card className="p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <AlertTriangle className="h-3.5 w-3.5 text-[var(--warning)] shrink-0" />
+                  <span>异常项列表</span>
+                  <Pill variant="warning" className="tabular-nums">
+                    {retryableMatrixItems.length} 条可重试
+                  </Pill>
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  点击「重试」原地刷新矩阵单元格，也可点击矩阵异常单元格打开详情重试
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {retryableMatrixItems.map((item) => {
+                  const src =
+                    item.source_name ||
+                    nodeNameMap.get(item.source_uuid) ||
+                    item.source_uuid.slice(0, 8);
+                  const tgt =
+                    item.target_name ||
+                    (item.target_uuid ? nodeNameMap.get(item.target_uuid) : undefined) ||
+                    item.target_ip ||
+                    '--';
+                  const errText =
+                    item.error?.trim() ||
+                    item.traceroute?.error?.trim() ||
+                    item.ping?.error?.trim() ||
+                    (item.status === 'canceled'
+                      ? '探测已取消'
+                      : item.ping && !item.ping.ok
+                        ? `Ping 失败（丢包 ${item.ping.loss_pct.toFixed(0)}%）`
+                        : '探测异常');
+                  return (
+                    <div
+                      key={`mx-retry-${connectivityItemKey(item)}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                        <span className="font-medium text-foreground whitespace-nowrap">
+                          {src} → {tgt}
+                        </span>
+                        <ItemStatusPill item={item} />
+                        <span
+                          className="text-[var(--error)] truncate max-w-[420px]"
+                          title={errText}
+                        >
+                          {errText}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={(e) => openDetailModal(item, e.currentTarget)}
+                        >
+                          详情
+                        </Button>
+                        {renderRetryButton(item, 'xs', '重试', `重试 ${src} 到 ${tgt}`)}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </Card>
           )}
@@ -2672,6 +2833,12 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
           canShowModalRetry && modalItem ? () => void handleRetryItem(modalItem) : undefined
         }
         retryingItem={isRetryingModalItem}
+        retryError={modalRetryError}
+        retryDisabled={modalRetryDisabled}
+        retryDisabledReason={modalRetryDisabledReason}
+        retryAriaLabel={
+          modalState ? `重试 ${modalState.serverName} 到 ${modalState.targetName}` : undefined
+        }
         onClose={closeDetailModal}
       />
     </div>
@@ -2699,11 +2866,22 @@ function RetryItemButton({
     <Button
       variant="outline"
       size={size}
-      disabled={disabled}
+      disabled={disabled && !retrying}
+      aria-disabled={retrying || undefined}
       aria-busy={retrying}
-      aria-label={ariaLabel}
+      aria-label={
+        retrying
+          ? ariaLabel
+            ? `正在${ariaLabel}`
+            : '正在重试'
+          : ariaLabel
+      }
       title={title}
-      onClick={onClick}
+      className={retrying ? 'opacity-65 cursor-wait' : undefined}
+      onClick={() => {
+        if (retrying || disabled) return;
+        onClick();
+      }}
     >
       <RotateCw className={`${size === 'sm' ? 'h-3.5 w-3.5' : 'h-3 w-3'} ${retrying ? 'animate-spin' : ''}`} />
       <span>{retrying ? '重试中...' : label}</span>

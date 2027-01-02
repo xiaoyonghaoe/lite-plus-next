@@ -346,6 +346,10 @@ export interface TracerouteHopsModalProps {
   onSelectResult?: (result: TracerouteProbeResult) => void;
   onRetryItem?: () => void;
   retryingItem?: boolean;
+  retryError?: string | null;
+  retryDisabled?: boolean;
+  retryDisabledReason?: string;
+  retryAriaLabel?: string;
   onClose: () => void;
 }
 
@@ -363,6 +367,10 @@ export function TracerouteHopsModal({
   onSelectResult,
   onRetryItem,
   retryingItem,
+  retryError,
+  retryDisabled,
+  retryDisabledReason,
+  retryAriaLabel,
   onClose,
 }: TracerouteHopsModalProps) {
   return (
@@ -414,9 +422,22 @@ export function TracerouteHopsModal({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!result || Boolean(retryingItem)}
+                disabled={!result || (Boolean(retryDisabled) && !retryingItem)}
+                aria-disabled={Boolean(retryingItem) || undefined}
                 aria-busy={Boolean(retryingItem)}
-                onClick={onRetryItem}
+                aria-label={
+                  retryingItem
+                    ? retryAriaLabel
+                      ? `正在${retryAriaLabel}`
+                      : '正在重试该条'
+                    : retryAriaLabel
+                }
+                title={retryDisabledReason}
+                className={retryingItem ? 'opacity-65 cursor-wait' : undefined}
+                onClick={() => {
+                  if (!result || retryingItem || retryDisabled) return;
+                  onRetryItem();
+                }}
               >
                 <RotateCw className={`h-3.5 w-3.5 ${retryingItem ? 'animate-spin' : ''}`} />
                 <span>{retryingItem ? '重试中...' : '重试该条'}</span>
@@ -479,6 +500,16 @@ export function TracerouteHopsModal({
                       骨干链路
                     </span>
                     <TransitPathChips transitPath={transitPath} hops={modalHops} />
+                  </div>
+                )}
+
+                {retryError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-[color-mix(in_srgb,var(--error)_35%,transparent)] bg-[color-mix(in_srgb,var(--error)_9%,var(--card))] px-3 py-2 flex items-start gap-2 text-[11px] leading-relaxed text-[var(--error)]"
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 break-words">{retryError}</div>
                   </div>
                 )}
 

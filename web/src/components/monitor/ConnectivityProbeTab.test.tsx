@@ -4,6 +4,7 @@ import type { ConnectivityJobItem, ConnectivityJobSnapshot } from '../../api/typ
 import {
   buildDirectionalPairRows,
   buildMatrixModel,
+  buildModalTracerouteFallback,
   canRetryConnectivityItem,
   compactNodeLabel,
   connectivityItemKey,
@@ -11,6 +12,8 @@ import {
   formatConnectivityApiError,
   formatMatrixCellTone,
   formatSymmetryStatus,
+  getRetryableMatrixItems,
+  hasPartialConnectivityFailure,
   isCompactMatrixMode,
   isHttpUrlDomainWarning,
   mergeRetriedConnectivityItem,
@@ -735,5 +738,122 @@ describe('ConnectivityProbeTab helpers', () => {
     expect(mergedExt.completed).toBe(2);
     expect(mergedExt.symmetric).toBeNull();
     expect(mergedExt.symmetry_reason).toBe('ext-untouched');
+  });
+
+  it('detects partial connectivity failure independently of display labels', () => {
+    expect(
+      hasPartialConnectivityFailure({
+        source_uuid: 'a',
+        status: 'completed',
+        error: 'partial warning',
+      }),
+    ).toBe(true);
+    expect(
+      hasPartialConnectivityFailure({
+        source_uuid: 'a',
+        status: 'completed',
+        traceroute: { target: '1.1.1.1', reached: false, hops: [], error: 'CAP_NET_RAW' },
+      }),
+    ).toBe(true);
+    expect(
+      hasPartialConnectivityFailure({
+        source_uuid: 'a',
+        status: 'completed',
+        ping: {
+          target: '1.1.1.1',
+          ok: false,
+          avg_rtt_ms: 0,
+          min_rtt_ms: 0,
+          max_rtt_ms: 0,
+          loss_pct: 100,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      hasPartialConnectivityFailure({
+        source_uuid: 'a',
+        status: 'completed',
+        ping: {
+          target: '1.1.1.1',
+          ok: true,
+          avg_rtt_ms: 25,
+          min_rtt_ms: 24,
+          max_rtt_ms: 26,
+          loss_pct: 0,
+        },
+        traceroute: { target: '1.1.1.1', reached: true, hops: [] },
+      }),
+    ).toBe(false);
+    expect(hasPartialConnectivityFailure({ source_uuid: 'a', status: 'completed' })).toBe(false);
+  });
+
+  it('filters retryable matrix items and builds modal fallback traceroute results', () => {
+    const okItem: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'b',
+      status: 'completed',
+      ping: {
+        target: '2.2.2.2',
+        ok: true,
+        avg_rtt_ms: 30,
+        min_rtt_ms: 28,
+        max_rtt_ms: 32,
+        loss_pct: 0,
+      },
+    };
+    const errItem: ConnectivityJobItem = {
+      source_uuid: 'b',
+      target_uuid: 'a',
+      target_ip: '1.1.1.1',
+      status: 'error',
+      error: 'AGENT_RPC_TIMEOUT',
+    };
+    const pingErrItem: ConnectivityJobItem = {
+      source_uuid: 'a',
+      target_uuid: 'c',
+      status: 'completed',
+      ping: {
+        target: '3.3.3.3',
+        ok: false,
+        avg_rtt_ms: 0,
+        min_rtt_ms: 0,
+        max_rtt_ms: 0,
+        loss_pct: 100,
+        error: 'tcp dial timeout',
+      },
+    };
+    const canceledItem: ConnectivityJobItem = {
+      source_uuid: 'c',
+      target_uuid: 'a',
+      status: 'canceled',
+    };
+    const runningItem: ConnectivityJobItem = {
+      source_uuid: 'c',
+      target_uuid: 'b',
+      status: 'running',
+    };
+
+    expect(
+      getRetryableMatrixItems([okItem, errItem, pingErrItem, canceledItem, runningItem]),
+    ).toEqual([errItem, pingErrItem, canceledItem]);
+
+    expect(buildModalTracerouteFallback(errItem)).toEqual({
+      target: '1.1.1.1',
+      reached: false,
+      hops: [],
+      error: 'AGENT_RPC_TIMEOUT',
+    });
+    expect(buildModalTracerouteFallback(pingErrItem)).toEqual({
+      target: '3.3.3.3',
+      reached: false,
+      hops: [],
+      error: 'tcp dial timeout',
+    });
+    expect(buildModalTracerouteFallback(canceledItem, '4.4.4.4')).toEqual({
+      target: '4.4.4.4',
+      reached: false,
+      hops: [],
+      error: '探测已取消',
+    });
   });
 });

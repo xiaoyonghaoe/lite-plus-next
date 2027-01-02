@@ -18,6 +18,7 @@ const (
 	MaxMMDBFileSize       = 256 << 20
 	maxMMDBCollectionSize = 4096
 	maxMMDBDecodeBudget   = 8192
+	maxMMDBDecodeBytes    = 512 << 10
 	maxMMDBRecursionDepth = 24
 )
 
@@ -32,6 +33,7 @@ type mmdbReader struct {
 	ipVersion        uint16
 	treeSize         uint64
 	dataSectionStart uint64
+	dataSectionEnd   uint64
 }
 
 // CountryMMDB is a zero-dependency pure-Go reader for MaxMind DB v2 Country.mmdb files.
@@ -128,9 +130,11 @@ func parseMMDB(raw []byte) (*mmdbReader, error) {
 	db := &mmdbReader{
 		data:             raw,
 		dataSectionStart: metaStart, // temporary base for metadata pointer resolution
+		dataSectionEnd:   uint64(len(raw)),
 	}
 	budget := maxMMDBDecodeBudget
-	val, _, err := db.decodeValue(metaStart, 0, &budget)
+	byteBudget := maxMMDBDecodeBytes
+	val, _, err := db.decodeValue(metaStart, 0, &budget, &byteBudget)
 	if err != nil {
 		return nil, fmt.Errorf("mmdb: decode metadata: %w", err)
 	}
@@ -167,6 +171,7 @@ func parseMMDB(raw []byte) (*mmdbReader, error) {
 	db.ipVersion = uint16(ipVer)
 	db.treeSize = treeSize
 	db.dataSectionStart = treeSize + 16
+	db.dataSectionEnd = uint64(idx)
 	return db, nil
 }
 
@@ -244,11 +249,12 @@ func (db *mmdbReader) lookupValue(ipBytes []byte) (any, bool) {
 	}
 	// Resolved offset = dataSectionStart + (node - nodeCount - 16) = treeSize + (node - nodeCount).
 	offset := db.treeSize + uint64(node-db.nodeCount)
-	if offset >= uint64(len(db.data)) {
+	if offset >= db.dataSectionEnd {
 		return nil, false
 	}
 	budget := maxMMDBDecodeBudget
-	val, _, err := db.decodeValue(offset, 0, &budget)
+	byteBudget := maxMMDBDecodeBytes
+	val, _, err := db.decodeValue(offset, 0, &budget, &byteBudget)
 	if err != nil {
 		return nil, false
 	}
@@ -279,8 +285,12 @@ func (db *mmdbReader) readNode(node uint32, right bool) uint32 {
 	}
 }
 
-func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int) (any, uint64, error) {
-	if depth > maxMMDBRecursionDepth || offset >= uint64(len(db.data)) {
+func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int, byteBudget *int) (any, uint64, error) {
+	end := db.dataSectionEnd
+	if end > uint64(len(db.data)) {
+		end = uint64(len(db.data))
+	}
+	if depth > maxMMDBRecursionDepth || offset >= end {
 		return nil, offset, errors.New("mmdb: out of bounds or recursion limit")
 	}
 	if budget != nil {
@@ -292,11 +302,11 @@ func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int) (any, u
 	ctrl := db.data[offset]
 	offset++
 
-	dataType := ctrl >> 5
+	dataType := uint16(ctrl >> 5)
 	// Pointer (type 1)
 	if dataType == 1 {
 		ptrSize := ((ctrl >> 3) & 0x03) + 1
-		if uint64(ptrSize) > uint64(len(db.data))-offset {
+		if uint64(ptrSize) > end-offset {
 			return nil, offset, errors.New("mmdb: truncated pointer")
 		}
 		var ptr uint64
@@ -311,19 +321,23 @@ func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int) (any, u
 			ptr = uint64(binary.BigEndian.Uint32(db.data[offset : offset+4]))
 		}
 		offset += uint64(ptrSize)
-		if db.dataSectionStart > uint64(len(db.data)) || ptr > uint64(len(db.data))-db.dataSectionStart {
+		if db.dataSectionStart > end || ptr > end-db.dataSectionStart {
 			return nil, offset, errors.New("mmdb: pointer out of bounds")
 		}
-		val, _, err := db.decodeValue(db.dataSectionStart+ptr, depth+1, budget)
+		val, _, err := db.decodeValue(db.dataSectionStart+ptr, depth+1, budget, byteBudget)
 		return val, offset, err
 	}
 
 	// Extended type (type 0 -> next byte + 7)
 	if dataType == 0 {
-		if offset >= uint64(len(db.data)) {
+		if offset >= end {
 			return nil, offset, errors.New("mmdb: truncated extended type")
 		}
-		dataType = db.data[offset] + 7
+		ext := uint16(db.data[offset])
+		if ext > 248 {
+			return nil, offset, errors.New("mmdb: invalid extended type")
+		}
+		dataType = ext + 7
 		offset++
 	}
 
@@ -331,19 +345,19 @@ func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int) (any, u
 	if dataType != 14 { // Boolean stores value in size bits directly
 		switch size {
 		case 29:
-			if offset >= uint64(len(db.data)) {
+			if offset >= end {
 				return nil, offset, errors.New("mmdb: truncated size29")
 			}
 			size = 29 + uint64(db.data[offset])
 			offset++
 		case 30:
-			if 2 > uint64(len(db.data))-offset {
+			if 2 > end-offset {
 				return nil, offset, errors.New("mmdb: truncated size30")
 			}
 			size = 285 + uint64(binary.BigEndian.Uint16(db.data[offset:offset+2]))
 			offset += 2
 		case 31:
-			if 3 > uint64(len(db.data))-offset {
+			if 3 > end-offset {
 				return nil, offset, errors.New("mmdb: truncated size31")
 			}
 			size = 65821 + (uint64(db.data[offset])<<16 | uint64(db.data[offset+1])<<8 | uint64(db.data[offset+2]))
@@ -351,11 +365,20 @@ func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int) (any, u
 		}
 	}
 
-	remaining := uint64(len(db.data)) - offset
+	remaining := end - offset
 	switch dataType {
 	case 2: // UTF-8 string
 		if size > remaining {
 			return nil, offset, errors.New("mmdb: truncated string")
+		}
+		if size > maxMMDBDecodeBytes {
+			return nil, offset, errors.New("mmdb: string size exceeds limit")
+		}
+		if byteBudget != nil {
+			if *byteBudget < 0 || size > uint64(*byteBudget) {
+				return nil, offset, errors.New("mmdb: decode byte budget exceeded")
+			}
+			*byteBudget -= int(size)
 		}
 		s := string(db.data[offset : offset+size])
 		return s, offset + size, nil
@@ -385,12 +408,12 @@ func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int) (any, u
 		for i := uint64(0); i < size; i++ {
 			var k any
 			var err error
-			k, offset, err = db.decodeValue(offset, depth+1, budget)
+			k, offset, err = db.decodeValue(offset, depth+1, budget, byteBudget)
 			if err != nil {
 				return nil, offset, err
 			}
 			var v any
-			v, offset, err = db.decodeValue(offset, depth+1, budget)
+			v, offset, err = db.decodeValue(offset, depth+1, budget, byteBudget)
 			if err != nil {
 				return nil, offset, err
 			}
@@ -411,7 +434,7 @@ func (db *mmdbReader) decodeValue(offset uint64, depth int, budget *int) (any, u
 		for i := uint64(0); i < size; i++ {
 			var v any
 			var err error
-			v, offset, err = db.decodeValue(offset, depth+1, budget)
+			v, offset, err = db.decodeValue(offset, depth+1, budget, byteBudget)
 			if err != nil {
 				return nil, offset, err
 			}
@@ -445,7 +468,7 @@ func parseASNNumber(v any) (uint32, bool) {
 		if len(s) >= 2 && (s[0] == 'A' || s[0] == 'a') && (s[1] == 'S' || s[1] == 's') {
 			s = strings.TrimSpace(s[2:])
 		}
-		if s == "" {
+		if s == "" || (len(s) > 1 && s[0] == '0') {
 			return 0, false
 		}
 		n, err := strconv.ParseUint(s, 10, 32)

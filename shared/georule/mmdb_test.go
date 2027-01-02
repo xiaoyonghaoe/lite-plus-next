@@ -529,7 +529,8 @@ func TestMMDBMalformedAndHardening(t *testing.T) {
 			t.Fatalf("expected false on huge map, got (%+v, %v)", got, ok)
 		}
 		budget := maxMMDBDecodeBudget
-		if _, _, err := dbMap.reader.decodeValue(dbMap.reader.dataSectionStart, 0, &budget); err == nil {
+		byteBudget := maxMMDBDecodeBytes
+		if _, _, err := dbMap.reader.decodeValue(dbMap.reader.dataSectionStart, 0, &budget, &byteBudget); err == nil {
 			t.Fatal("expected decodeValue error on oversized map")
 		}
 
@@ -541,7 +542,8 @@ func TestMMDBMalformedAndHardening(t *testing.T) {
 			t.Fatalf("ParseASNMMDB(hugeArr) failed: %v", err)
 		}
 		budget = maxMMDBDecodeBudget
-		if _, _, err := dbArr.reader.decodeValue(dbArr.reader.dataSectionStart, 0, &budget); err == nil {
+		byteBudget = maxMMDBDecodeBytes
+		if _, _, err := dbArr.reader.decodeValue(dbArr.reader.dataSectionStart, 0, &budget, &byteBudget); err == nil {
 			t.Fatal("expected decodeValue error on oversized array")
 		}
 	})
@@ -567,9 +569,57 @@ func TestMMDBMalformedAndHardening(t *testing.T) {
 			t.Fatalf("ParseASNMMDB(dag) failed: %v", err)
 		}
 		budget := maxMMDBDecodeBudget
-		_, _, err = db.reader.decodeValue(db.reader.dataSectionStart+uint64(prevOff), 0, &budget)
+		byteBudget := maxMMDBDecodeBytes
+		_, _, err = db.reader.decodeValue(db.reader.dataSectionStart+uint64(prevOff), 0, &budget, &byteBudget)
 		if err == nil || !strings.Contains(err.Error(), "budget") {
 			t.Fatalf("expected budget error on pointer DAG, got %v", err)
+		}
+	})
+
+	t.Run("pointer self-loop hits recursion limit", func(t *testing.T) {
+		dataSec := mmdbEncPtr16(0)
+		nodes := [][2]uint32{{1 + 16, 1}}
+		raw := buildMMDBRaw(nodes, dataSec, mmdbEncMeta(1, 32, 4))
+		db, err := ParseASNMMDB(raw)
+		if err != nil {
+			t.Fatalf("ParseASNMMDB failed: %v", err)
+		}
+		budget := maxMMDBDecodeBudget
+		byteBudget := maxMMDBDecodeBytes
+		_, _, err = db.reader.decodeValue(db.reader.dataSectionStart, 0, &budget, &byteBudget)
+		if err == nil || !strings.Contains(err.Error(), "recursion limit") {
+			t.Fatalf("expected recursion limit error, got %v", err)
+		}
+	})
+
+	t.Run("extended type overflow rejected", func(t *testing.T) {
+		// Extended type byte 249 would wrap uint8(249 + 7) == 0 if unguarded.
+		dataSec := []byte{0x00, 249}
+		nodes := [][2]uint32{{1 + 16, 1}}
+		raw := buildMMDBRaw(nodes, dataSec, mmdbEncMeta(1, 32, 4))
+		db, err := ParseASNMMDB(raw)
+		if err != nil {
+			t.Fatalf("ParseASNMMDB failed: %v", err)
+		}
+		budget := maxMMDBDecodeBudget
+		byteBudget := maxMMDBDecodeBytes
+		_, _, err = db.reader.decodeValue(db.reader.dataSectionStart, 0, &budget, &byteBudget)
+		if err == nil || !strings.Contains(err.Error(), "extended type") {
+			t.Fatalf("expected invalid extended type error, got %v", err)
+		}
+	})
+
+	t.Run("data section end blocks reading into metadata", func(t *testing.T) {
+		// nodeCount=1, dataSec empty -> dataSectionEnd == treeSize + 16 == 24.
+		// Target = nodeCount + 16 points right at metadata marker (offset 24).
+		nodes := [][2]uint32{{1 + 16, 1}}
+		raw := buildMMDBRaw(nodes, nil, mmdbEncMeta(1, 32, 4))
+		db, err := ParseASNMMDB(raw)
+		if err != nil {
+			t.Fatalf("ParseASNMMDB failed: %v", err)
+		}
+		if got, ok := db.LookupASN("1.2.3.4"); ok || got != (ASNRecord{}) {
+			t.Fatalf("expected metadata-boundary target rejected, got (%+v, %v)", got, ok)
 		}
 	})
 
@@ -593,6 +643,125 @@ func TestMMDBMalformedAndHardening(t *testing.T) {
 			t.Fatalf("expected openMMDBWithLimit(100) to succeed, got len=%d err=%v", len(got), err)
 		}
 	})
+}
+
+func TestMMDBPointerFanoutStringByteBudget(t *testing.T) {
+	// 256 KiB string at offset 0 followed by an array of 1000 pointers to offset 0 (~258 KiB total).
+	// Without byte budget, decoding would copy 256 MiB of string data from a ~258 KiB input.
+	var dataSec bytes.Buffer
+	bigStr := strings.Repeat("A", 256<<10)
+	dataSec.Write(mmdbEncStr(bigStr))
+	arrOff := uint32(dataSec.Len())
+	mmdbWriteHeader(&dataSec, 11, 1000)
+	for i := 0; i < 1000; i++ {
+		dataSec.Write(mmdbEncPtr16(0))
+	}
+	nodes := [][2]uint32{{1 + 16 + arrOff, 1}}
+	raw := buildMMDBRaw(nodes, dataSec.Bytes(), mmdbEncMeta(1, 32, 4))
+
+	asnDB, err := ParseASNMMDB(raw)
+	if err != nil {
+		t.Fatalf("ParseASNMMDB failed: %v", err)
+	}
+	if got, ok := asnDB.LookupASN("1.2.3.4"); ok || got != (ASNRecord{}) {
+		t.Fatalf("expected false on pointer fanout string bomb, got (%+v, %v)", got, ok)
+	}
+	budget := maxMMDBDecodeBudget
+	byteBudget := maxMMDBDecodeBytes
+	_, _, err = asnDB.reader.decodeValue(asnDB.reader.dataSectionStart+uint64(arrOff), 0, &budget, &byteBudget)
+	if err == nil || !strings.Contains(err.Error(), "byte budget") {
+		t.Fatalf("expected byte budget error, got %v", err)
+	}
+
+	countryDB, err := ParseCountryMMDB(raw)
+	if err != nil {
+		t.Fatalf("ParseCountryMMDB failed: %v", err)
+	}
+	if got := countryDB.LookupISO("1.2.3.4"); got != "" {
+		t.Fatalf("expected empty ISO on pointer fanout string bomb, got %q", got)
+	}
+}
+
+func TestParseASNNumberEdgeCases(t *testing.T) {
+	tests := []struct {
+		in   any
+		want uint32
+		ok   bool
+	}{
+		{"-123", 0, false},
+		{"+123", 0, false},
+		{"0123", 0, false},
+		{"AS0123", 0, false},
+		{"0", 0, false},
+		{"AS0", 0, false},
+		{"12a", 0, false},
+		{"ASxyz", 0, false},
+		{"", 0, false},
+		{"AS", 0, false},
+		{"4294967296", 0, false},
+		{"13335", 13335, true},
+		{"AS13335", 13335, true},
+		{"as13335", 13335, true},
+		{uint64(13335), 13335, true},
+		{uint64(0), 0, false},
+		{uint64(math.MaxUint32) + 1, 0, false},
+	}
+	for _, tc := range tests {
+		got, ok := parseASNNumber(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("parseASNNumber(%#v) = (%d, %v), want (%d, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestMMDBRecordSize28Lookup(t *testing.T) {
+	// Record size 28 bits => 7 bytes per node:
+	// left  = ((b[3] & 0xf0) << 20) | b[0]<<16 | b[1]<<8 | b[2]
+	// right = ((b[3] & 0x0f) << 24) | b[4]<<16 | b[5]<<8 | b[6]
+	var dataSec bytes.Buffer
+	recLeft := mmdbEncMap(
+		mmdbKV{"autonomous_system_number", mmdbEncUint32(13335)},
+		mmdbKV{"autonomous_system_organization", mmdbEncStr("Left28")},
+	)
+	recRight := mmdbEncMap(
+		mmdbKV{"autonomous_system_number", mmdbEncUint32(15169)},
+		mmdbKV{"autonomous_system_organization", mmdbEncStr("Right28")},
+	)
+	offLeft := uint32(dataSec.Len())
+	dataSec.Write(recLeft)
+	offRight := uint32(dataSec.Len())
+	dataSec.Write(recRight)
+
+	const nodeCount = uint32(1)
+	const dataBase = nodeCount + 16
+	leftTarget := dataBase + offLeft
+	rightTarget := dataBase + offRight
+	var node [7]byte
+	node[0] = byte(leftTarget >> 16)
+	node[1] = byte(leftTarget >> 8)
+	node[2] = byte(leftTarget)
+	node[3] = byte(((leftTarget >> 24) & 0x0f) << 4) | byte((rightTarget>>24)&0x0f)
+	node[4] = byte(rightTarget >> 16)
+	node[5] = byte(rightTarget >> 8)
+	node[6] = byte(rightTarget)
+
+	var raw bytes.Buffer
+	raw.Write(node[:])
+	raw.Write(make([]byte, 16))
+	raw.Write(dataSec.Bytes())
+	raw.Write(mmdbMetadataMarker)
+	raw.Write(mmdbEncMeta(uint64(nodeCount), 28, 4))
+
+	db, err := ParseASNMMDB(raw.Bytes())
+	if err != nil {
+		t.Fatalf("ParseASNMMDB(28-bit) failed: %v", err)
+	}
+	if got, ok := db.LookupASN("1.2.3.4"); !ok || got != (ASNRecord{Number: 13335, Org: "Left28"}) {
+		t.Fatalf("28-bit left got (%+v, %v), want AS13335 Left28", got, ok)
+	}
+	if got, ok := db.LookupASN("200.1.2.3"); !ok || got != (ASNRecord{Number: 15169, Org: "Right28"}) {
+		t.Fatalf("28-bit right got (%+v, %v), want AS15169 Right28", got, ok)
+	}
 }
 
 func TestASNMMDBLive(t *testing.T) {

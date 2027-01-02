@@ -308,11 +308,8 @@ export function getRetryableMatrixItems(items: ConnectivityJobItem[]): Connectiv
   return items.filter((item) => canRetryConnectivityItem(item));
 }
 
-export function buildModalTracerouteFallback(
-  item: ConnectivityJobItem,
-  fallbackTarget?: string,
-): TracerouteProbeResult {
-  const errText =
+function resolveItemFailureReason(item: ConnectivityJobItem, fallback: string): string {
+  return (
     item.error?.trim() ||
     item.traceroute?.error?.trim() ||
     item.ping?.error?.trim() ||
@@ -320,7 +317,15 @@ export function buildModalTracerouteFallback(
       ? '探测已取消'
       : item.ping && !item.ping.ok
         ? `Ping 失败（丢包 ${item.ping.loss_pct.toFixed(0)}%）`
-        : '探测失败');
+        : fallback)
+  );
+}
+
+export function buildModalTracerouteFallback(
+  item: ConnectivityJobItem,
+  fallbackTarget?: string,
+): TracerouteProbeResult {
+  const errText = resolveItemFailureReason(item, '探测失败');
   return {
     target: item.target_ip || item.ping?.target || fallbackTarget || '',
     reached: false,
@@ -336,6 +341,7 @@ export interface ConnectivityModalState {
   targetName: string;
   targetAddr?: string;
   result: TracerouteProbeResult;
+  hasRealTraceroute: boolean;
 }
 
 export interface ModalRetryUpdateResult {
@@ -363,27 +369,37 @@ export function resolveModalRetryUpdate(
   if (updatedItem.traceroute) {
     const topErr = updatedItem.error?.trim();
     const traceErr = updatedItem.traceroute.error?.trim();
+    const retryError =
+      topErr && !traceErr
+        ? `本次重试部分失败（${topErr}）`
+        : !topErr && !traceErr && updatedItem.ping && !updatedItem.ping.ok
+          ? `本次重试 Ping 失败（${
+              updatedItem.ping.error?.trim() || `丢包 ${updatedItem.ping.loss_pct.toFixed(0)}%`
+            }），路由追踪结果已更新`
+          : null;
     return {
       nextModalState: {
         ...baseMeta,
         result: updatedItem.traceroute,
+        hasRealTraceroute: true,
       },
-      retryError: topErr && !traceErr ? `本次重试部分失败（${topErr}）` : null,
+      retryError,
       closeModal: false,
       recoveryMessage: null,
     };
   }
 
-  const hadRealTraceroute = Boolean(prev.item.traceroute);
+  const hadRealTraceroute = prev.hasRealTraceroute;
   const status = updatedItem.status as ConnectivityJobItem['status'] | 'done';
 
   if (status === 'error') {
-    const reason = updatedItem.error?.trim() || updatedItem.ping?.error?.trim() || '未知错误';
+    const reason = resolveItemFailureReason(updatedItem, '未知错误');
     if (!hadRealTraceroute) {
       return {
         nextModalState: {
           ...baseMeta,
           result: buildModalTracerouteFallback(updatedItem, fallbackTarget),
+          hasRealTraceroute: false,
         },
         retryError: `本次重试失败（${reason}），当前已更新为最新失败信息`,
         closeModal: false,
@@ -394,6 +410,7 @@ export function resolveModalRetryUpdate(
       nextModalState: {
         ...baseMeta,
         result: prev.result,
+        hasRealTraceroute: prev.hasRealTraceroute,
       },
       retryError: `本次重试失败（${reason}），当前显示为上次结果`,
       closeModal: false,
@@ -407,6 +424,7 @@ export function resolveModalRetryUpdate(
         nextModalState: {
           ...baseMeta,
           result: buildModalTracerouteFallback(updatedItem, fallbackTarget),
+          hasRealTraceroute: false,
         },
         retryError: '本次重试已取消，当前已更新为最新状态',
         closeModal: false,
@@ -417,6 +435,7 @@ export function resolveModalRetryUpdate(
       nextModalState: {
         ...baseMeta,
         result: prev.result,
+        hasRealTraceroute: prev.hasRealTraceroute,
       },
       retryError: '本次重试已取消，当前显示为上次结果',
       closeModal: false,
@@ -426,17 +445,13 @@ export function resolveModalRetryUpdate(
 
   if (status === 'completed' || status === 'done') {
     if (hasPartialConnectivityFailure(updatedItem)) {
-      const reason =
-        updatedItem.error?.trim() ||
-        updatedItem.ping?.error?.trim() ||
-        (updatedItem.ping && !updatedItem.ping.ok
-          ? `Ping 失败（丢包 ${updatedItem.ping.loss_pct.toFixed(0)}%）`
-          : '部分探测失败');
+      const reason = resolveItemFailureReason(updatedItem, '部分探测失败');
       if (!hadRealTraceroute) {
         return {
           nextModalState: {
             ...baseMeta,
             result: buildModalTracerouteFallback(updatedItem, fallbackTarget),
+            hasRealTraceroute: false,
           },
           retryError: `本次重试部分失败（${reason}），当前已更新为最新失败信息`,
           closeModal: false,
@@ -447,6 +462,7 @@ export function resolveModalRetryUpdate(
         nextModalState: {
           ...baseMeta,
           result: prev.result,
+          hasRealTraceroute: prev.hasRealTraceroute,
         },
         retryError: `本次重试未返回新的路由追踪结果（${reason}），当前显示为上次结果`,
         closeModal: false,
@@ -469,6 +485,7 @@ export function resolveModalRetryUpdate(
       nextModalState: {
         ...baseMeta,
         result: prev.result,
+        hasRealTraceroute: prev.hasRealTraceroute,
       },
       retryError: '本次重试未返回新的路由追踪结果，当前显示为上次结果',
       closeModal: false,
@@ -480,6 +497,7 @@ export function resolveModalRetryUpdate(
     nextModalState: {
       ...baseMeta,
       result: prev.result,
+      hasRealTraceroute: prev.hasRealTraceroute,
     },
     retryError: '本次重试未返回新的路由追踪结果，当前显示为上次结果',
     closeModal: false,
@@ -1501,6 +1519,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
       targetName: tgtName,
       targetAddr: item.target_ip || snapshot?.resolved_ip || result.target,
       result,
+      hasRealTraceroute: Boolean(item.traceroute),
     };
     modalStateRef.current = nextModal;
     modalItemKeyRef.current = nextModal.itemKey;

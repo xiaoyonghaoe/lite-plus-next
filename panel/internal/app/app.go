@@ -2,9 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +27,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/sub"
 	"github.com/lite-plus/lite-plus-next/panel/internal/ws"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -152,6 +158,23 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	}
 	opsOpts = append(opsOpts, opts.OpsOptions...)
 	opsSvc := ops.NewService(store.DB, keyRing, hub, auditSvc, notifySvc, billingSvc, opsOpts...)
+
+	asnMMDBPath := strings.TrimSpace(cfg.ASNMMDBPath)
+	if asnMMDBPath == "" && strings.TrimSpace(cfg.DataDir) != "" {
+		asnMMDBPath = filepath.Join(cfg.DataDir, "geodata", "GeoLite2-ASN.mmdb")
+	}
+	if asnMMDBPath != "" {
+		if asnDB, err := georule.OpenASNMMDB(asnMMDBPath); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				logger.Warn("failed to load optional ASN MMDB; continuing without offline ASN lookup",
+					"file", filepath.Base(asnMMDBPath),
+					"err", redactMMDBErr(asnMMDBPath, err))
+			}
+		} else {
+			opsSvc.SetASNMMDB(asnDB)
+			logger.Info("loaded optional ASN MMDB", "file", filepath.Base(asnMMDBPath))
+		}
+	}
 
 	nodemgtSvc := nodemgt.NewService(store.DB, keyRing, hub, cfSvc)
 	if cfg.DataDir != "" {
@@ -414,6 +437,26 @@ func (a *cfKVAdapter) Put(ctx context.Context, accountID, namespaceID, apiToken,
 
 func (a *cfKVAdapter) Delete(ctx context.Context, accountID, namespaceID, apiToken, key string) error {
 	return a.api.DeleteKV(ctx, accountID, namespaceID, apiToken, key)
+}
+
+func redactMMDBErr(path string, err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	base := filepath.Base(path)
+	cleaned := filepath.Clean(path)
+	for _, candidate := range []string{
+		strconv.Quote(path),
+		strconv.Quote(cleaned),
+		path,
+		cleaned,
+	} {
+		if candidate != "" && candidate != base {
+			msg = strings.ReplaceAll(msg, candidate, base)
+		}
+	}
+	return msg
 }
 
 // botActionAdapter bridges Telegram Bot menu commands to nodemgt (panel access) and ops (node SSH).

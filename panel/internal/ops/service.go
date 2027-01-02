@@ -21,6 +21,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/ws"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/netguard"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
@@ -64,6 +65,8 @@ type Service struct {
 	pingLossAlerts     map[string]*pingLossState
 	ewmaMachines          map[string]*EWMAStateMachine
 	returnRouteClassifier *ReturnRouteClassifier
+	asnMMDBMu             sync.RWMutex
+	asnMMDB               *georule.ASNMMDB
 	reachability          map[string]*reachabilityGroupState
 	lastProbeAt        map[string]time.Time
 	lastPruneAt        map[string]time.Time
@@ -287,11 +290,47 @@ func (s *Service) SetReturnRouteClassifier(c *ReturnRouteClassifier) {
 	s.mu.Unlock()
 }
 
+// SetASNMMDB attaches or clears an optional offline ASN MMDB reader.
+func (s *Service) SetASNMMDB(db *georule.ASNMMDB) {
+	s.asnMMDBMu.Lock()
+	s.asnMMDB = db
+	s.asnMMDBMu.Unlock()
+}
+
+// HasASNMMDB reports whether an optional offline ASN MMDB reader is loaded.
+func (s *Service) HasASNMMDB() bool {
+	s.asnMMDBMu.RLock()
+	has := s.asnMMDB != nil
+	s.asnMMDBMu.RUnlock()
+	return has
+}
+
+func (s *Service) lookupASNMMDB(ip string) (georule.ASNRecord, bool) {
+	s.asnMMDBMu.RLock()
+	db := s.asnMMDB
+	s.asnMMDBMu.RUnlock()
+	if db == nil {
+		return georule.ASNRecord{}, false
+	}
+	return db.LookupASN(ip)
+}
+
 func (s *Service) getReturnRouteClassifier() *ReturnRouteClassifier {
 	s.mu.RLock()
 	c := s.returnRouteClassifier
 	s.mu.RUnlock()
-	return c
+	if !s.HasASNMMDB() {
+		return c
+	}
+	if c == nil {
+		return &ReturnRouteClassifier{ASNMMDBLookup: s.lookupASNMMDB}
+	}
+	if c.ASNMMDBLookup != nil {
+		return c
+	}
+	cloned := *c
+	cloned.ASNMMDBLookup = s.lookupASNMMDB
+	return &cloned
 }
 
 // SetPanelShuttingDown suppresses offline alerts during graceful panel shutdown.

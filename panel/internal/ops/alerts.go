@@ -25,6 +25,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/notify"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -1198,31 +1199,44 @@ type unannouncedOrgRule struct {
 // ReturnRouteClassifier implements the 4-tier ASN/RDAP & China 3-carrier classifier.
 type ReturnRouteClassifier struct {
 	BGPPrefixes     []BGPPrefixRule
+	ASNMMDBLookup   func(ip string) (georule.ASNRecord, bool)
 	Tier3Lookup     ASNLookupFunc
+	ASNameLookup    func(asn string) string
+	PTRLookup       func(ip string) string
 	Tier4RDAPLookup func(ip string) string
 	tier3LookupCtx  func(ctx context.Context, ip string) string
+	asNameLookupCtx func(ctx context.Context, asn string) string
+	ptrLookupCtx    func(ctx context.Context, ip string) string
 	tier4LookupCtx  func(ctx context.Context, ip string) string
 }
 
-// ReturnRouteResult carries the classified route, honesty confidence, reason, and enriched hops copy.
+// ReturnRouteResult carries the classified route, honesty confidence, reason, enriched hops copy, and transit path.
 type ReturnRouteResult struct {
-	Route      string
-	Confidence string // "high" | "partial" | "none"
-	Reason     string
-	Hops       []wsproto.TracerouteHop
+	Route       string
+	Confidence  string // "high" | "partial" | "none"
+	Reason      string
+	Hops        []wsproto.TracerouteHop
+	TransitPath []string
 }
 
 const (
-	returnRouteCacheMaxEntries = 2048
+	returnRouteCacheMaxEntries  = 2048
 	returnRouteMaxLookupWorkers = 8
-	returnRouteCymruTimeout    = 1800 * time.Millisecond
-	returnRouteCymruPosTTL     = 30 * time.Minute
-	returnRouteCymruNegTTL     = 45 * time.Second
-	returnRouteRDAPTimeout     = 2500 * time.Millisecond
-	returnRouteRDAPPosTTL      = 7 * 24 * time.Hour
-	returnRouteRDAPNegTTL      = 60 * time.Second
-	returnRouteRDAPMaxBytes    = 256 * 1024
-	returnRouteMaxOrgRunes     = 80
+	returnRouteCymruTimeout     = 1500 * time.Millisecond
+	returnRouteCymruPosTTL      = 30 * time.Minute
+	returnRouteCymruNegTTL      = 45 * time.Second
+	returnRouteASNameTimeout    = 1200 * time.Millisecond
+	returnRouteASNamePosTTL     = 7 * 24 * time.Hour
+	returnRouteASNameNegTTL     = 1 * time.Hour
+	returnRoutePTRTimeout       = 800 * time.Millisecond
+	returnRoutePTRPosTTL        = 6 * time.Hour
+	returnRoutePTRNegTTL        = 5 * time.Minute
+	returnRouteRDAPTimeout      = 2000 * time.Millisecond
+	returnRouteRDAPPosTTL       = 7 * 24 * time.Hour
+	returnRouteRDAPNegTTL       = 60 * time.Second
+	returnRouteRDAPMinBudget    = 1 * time.Second
+	returnRouteRDAPMaxBytes     = 256 * 1024
+	returnRouteMaxOrgRunes      = 80
 )
 
 type ttlCacheEntry[V any] struct {
@@ -1406,6 +1420,14 @@ func cleanRDAPOrg(raw string) string {
 	return s
 }
 
+func parseCymruASNameTXT(txt string) string {
+	parts := strings.Split(txt, "|")
+	if len(parts) < 5 {
+		return ""
+	}
+	return cleanRDAPOrg(strings.Join(parts[4:], "|"))
+}
+
 func extractRDAPOrg(body []byte) string {
 	var doc struct {
 		Name     string `json:"name"`
@@ -1491,8 +1513,9 @@ func ClassifyReturnRouteDetailed(isp string, hops []wsproto.TracerouteHop, extra
 	return ClassifyReturnRouteDetailedContext(context.Background(), isp, hops, extra)
 }
 
-// ClassifyReturnRouteDetailedContext enriches a copy of hops using the 4-tier ASN/RDAP pipeline
-// and computes honest route, confidence ("high" | "partial" | "none"), and reason.
+// ClassifyReturnRouteDetailedContext enriches a copy of hops using the ASN/MMDB/Cymru/RDAP pipeline
+// plus parallel rDNS/PTR lookups across all public routable hops, and computes honest route,
+// confidence ("high" | "partial" | "none"), reason, backbone labels, and transit path.
 func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []wsproto.TracerouteHop, extra *ReturnRouteClassifier) ReturnRouteResult {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1500,26 +1523,51 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 	out := make([]wsproto.TracerouteHop, len(hops))
 	copy(out, hops)
 
+	hasASNMMDB := extra != nil && extra.ASNMMDBLookup != nil
 	hasTier3 := extra != nil && (extra.tier3LookupCtx != nil || extra.Tier3Lookup != nil)
+	hasASName := extra != nil && (extra.asNameLookupCtx != nil || extra.ASNameLookup != nil)
+	hasPTR := extra != nil && (extra.ptrLookupCtx != nil || extra.PTRLookup != nil)
 	hasTier4 := extra != nil && (extra.tier4LookupCtx != nil || extra.Tier4RDAPLookup != nil)
 
 	needLookup := make([]string, 0)
 	seenLookup := make(map[string]struct{})
+	needASName := make(map[string]bool)
 	hopKeys := make([]string, len(out))
+
+	needPTR := make([]string, 0)
+	seenPTR := make(map[string]struct{})
+	hopPTRKeys := make([]string, len(out))
 
 	for i := range out {
 		h := &out[i]
+		if h.PTR != "" {
+			h.PTR = cleanPTR(h.PTR)
+		}
+		ipStr := strings.TrimSpace(h.IP)
+		var addr netip.Addr
+		var addrValid bool
+		var key string
+		if ipStr != "" && ipStr != "*" {
+			if parsed, err := netip.ParseAddr(ipStr); err == nil {
+				addr = parsed
+				addrValid = true
+				key = parsed.Unmap().String()
+				if hasPTR && h.PTR == "" {
+					hopPTRKeys[i] = key
+					if _, ok := seenPTR[key]; !ok {
+						seenPTR[key] = struct{}{}
+						needPTR = append(needPTR, key)
+					}
+				}
+			}
+		}
+
 		if asn := normalizeASN(h.ASN); asn != "" {
 			h.ASN = asn
 			h.ASNSource = "hop"
 			continue
 		}
-		ipStr := strings.TrimSpace(h.IP)
-		if ipStr == "" || ipStr == "*" {
-			continue
-		}
-		addr, err := netip.ParseAddr(ipStr)
-		if err != nil {
+		if !addrValid {
 			continue
 		}
 		if asn := lookupPrefixASN(builtinASNPrefixes, addr); asn != "" {
@@ -1534,9 +1582,30 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 				continue
 			}
 		}
+		if hasASNMMDB {
+			if rec, ok := extra.ASNMMDBLookup(key); ok {
+				if rec.Number > 0 {
+					h.ASN = "AS" + strconv.FormatUint(uint64(rec.Number), 10)
+					h.ASNSource = "asn_mmdb"
+				}
+				if strings.TrimSpace(h.Org) == "" {
+					if org := cleanRDAPOrg(rec.Org); org != "" {
+						h.Org = org
+						if h.ASNSource == "" {
+							h.ASNSource = "asn_mmdb"
+						}
+					}
+				}
+				if h.ASN != "" {
+					continue
+				}
+			}
+		}
 		if hasTier3 || hasTier4 {
-			key := addr.Unmap().String()
 			hopKeys[i] = key
+			if strings.TrimSpace(h.Org) == "" {
+				needASName[key] = true
+			}
 			if _, ok := seenLookup[key]; !ok {
 				seenLookup[key] = struct{}{}
 				needLookup = append(needLookup, key)
@@ -1550,7 +1619,9 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 		source string
 	}
 	outcomes := make(map[string]lookupOutcome, len(needLookup))
+	ptrOutcomes := make(map[string]string, len(needPTR))
 
+	var wg sync.WaitGroup
 	if len(needLookup) > 0 && ctx.Err() == nil {
 		workers := len(needLookup)
 		if workers > returnRouteMaxLookupWorkers {
@@ -1563,7 +1634,6 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 		close(jobs)
 
 		var outMu sync.Mutex
-		var wg sync.WaitGroup
 		wg.Add(workers)
 		for w := 0; w < workers; w++ {
 			go func() {
@@ -1582,17 +1652,34 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 						}
 						if asn := normalizeASN(rawASN); asn != "" {
 							res = lookupOutcome{asn: asn, source: "tier3"}
+							if hasASName && needASName[ip] && ctx.Err() == nil {
+								var rawName string
+								if extra.asNameLookupCtx != nil {
+									rawName = extra.asNameLookupCtx(ctx, asn)
+								} else if extra.ASNameLookup != nil {
+									rawName = extra.ASNameLookup(asn)
+								}
+								if name := cleanRDAPOrg(rawName); name != "" {
+									res.org = name
+								}
+							}
 						}
 					}
 					if res.asn == "" && hasTier4 && ctx.Err() == nil {
-						var rawOrg string
-						if extra.tier4LookupCtx != nil {
-							rawOrg = extra.tier4LookupCtx(ctx, ip)
-						} else if extra.Tier4RDAPLookup != nil {
-							rawOrg = extra.Tier4RDAPLookup(ip)
+						canRunRDAP := true
+						if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= returnRouteRDAPMinBudget {
+							canRunRDAP = false
 						}
-						if org := cleanRDAPOrg(rawOrg); org != "" {
-							res = lookupOutcome{org: org, source: "rdap"}
+						if canRunRDAP {
+							var rawOrg string
+							if extra.tier4LookupCtx != nil {
+								rawOrg = extra.tier4LookupCtx(ctx, ip)
+							} else if extra.Tier4RDAPLookup != nil {
+								rawOrg = extra.Tier4RDAPLookup(ip)
+							}
+							if org := cleanRDAPOrg(rawOrg); org != "" {
+								res = lookupOutcome{org: org, source: "rdap"}
+							}
 						}
 					}
 					if res.asn != "" || res.org != "" {
@@ -1603,8 +1690,45 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 				}
 			}()
 		}
-		wg.Wait()
 	}
+
+	if len(needPTR) > 0 && ctx.Err() == nil {
+		workers := len(needPTR)
+		if workers > returnRouteMaxLookupWorkers {
+			workers = returnRouteMaxLookupWorkers
+		}
+		ptrJobs := make(chan string, len(needPTR))
+		for _, ip := range needPTR {
+			ptrJobs <- ip
+		}
+		close(ptrJobs)
+
+		var ptrMu sync.Mutex
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for ip := range ptrJobs {
+					if ctx.Err() != nil {
+						return
+					}
+					var rawPTR string
+					if extra.ptrLookupCtx != nil {
+						rawPTR = extra.ptrLookupCtx(ctx, ip)
+					} else if extra.PTRLookup != nil {
+						rawPTR = extra.PTRLookup(ip)
+					}
+					if ptr := cleanPTR(rawPTR); ptr != "" {
+						ptrMu.Lock()
+						ptrOutcomes[ip] = ptr
+						ptrMu.Unlock()
+					}
+				}
+			}()
+		}
+	}
+
+	wg.Wait()
 
 	for i := range out {
 		h := &out[i]
@@ -1613,10 +1737,18 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 				if res.asn != "" {
 					h.ASN = res.asn
 					h.ASNSource = res.source
-				} else if res.org != "" {
+					if res.org != "" && strings.TrimSpace(h.Org) == "" {
+						h.Org = res.org
+					}
+				} else if res.org != "" && strings.TrimSpace(h.Org) == "" {
 					h.Org = res.org
 					h.ASNSource = res.source
 				}
+			}
+		}
+		if pKey := hopPTRKeys[i]; pKey != "" && h.PTR == "" {
+			if ptr, ok := ptrOutcomes[pKey]; ok {
+				h.PTR = ptr
 			}
 		}
 		// Offline Org fallback (only when both ASN and Org are still empty). Never writes hop.ASN.
@@ -1628,10 +1760,18 @@ func ClassifyReturnRouteDetailedContext(ctx context.Context, isp string, hops []
 				}
 			}
 		}
+		label, role := IdentifyBackbone(h.ASN, h.Org, h.PTR)
+		h.Backbone = label
+		if label != "" {
+			h.NetworkRole = role
+		} else {
+			h.NetworkRole = ""
+		}
 	}
 
 	result := classifyRouteFromHops(isp, out)
 	result.Hops = out
+	result.TransitPath = ExtractTransitPath(out)
 	return result
 }
 
@@ -2176,8 +2316,12 @@ func rdapCheckRedirect(req *http.Request, via []*http.Request) error {
 // Tier-4 cached RDAP org lookup (HTTPS only, max 3 redirects, 256KiB cap).
 func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 	asnCache := newBoundedTTLCache[string](returnRouteCacheMaxEntries)
+	asNameCache := newBoundedTTLCache[string](returnRouteCacheMaxEntries)
+	ptrCache := newBoundedTTLCache[string](returnRouteCacheMaxEntries)
 	rdapCache := newBoundedTTLCache[string](returnRouteCacheMaxEntries)
 	asnFlight := newIPFlightGroup()
+	asNameFlight := newIPFlightGroup()
+	ptrFlight := newIPFlightGroup()
 	rdapFlight := newIPFlightGroup()
 
 	rdapClient := &http.Client{
@@ -2222,6 +2366,70 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 				asnCache.set(key, "", returnRouteCymruNegTTL, time.Now())
 			}
 			return asn
+		})
+	}
+
+	asNameCtx := func(ctx context.Context, rawASN string) string {
+		key := normalizeASN(rawASN)
+		if key == "" {
+			return ""
+		}
+		if v, ok := asNameCache.get(key, time.Now()); ok {
+			return v
+		}
+		query := key + ".asn.cymru.com"
+		return asNameFlight.do(ctx, key, func() string {
+			if v, ok := asNameCache.get(key, time.Now()); ok {
+				return v
+			}
+			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), returnRouteASNameTimeout)
+			defer cancel()
+			txts, err := net.DefaultResolver.LookupTXT(lookupCtx, query)
+			name := ""
+			if err == nil && len(txts) > 0 {
+				name = parseCymruASNameTXT(txts[0])
+			}
+			if name != "" {
+				asNameCache.set(key, name, returnRouteASNamePosTTL, time.Now())
+			} else if lookupCtx.Err() != context.Canceled {
+				asNameCache.set(key, "", returnRouteASNameNegTTL, time.Now())
+			}
+			return name
+		})
+	}
+
+	ptrCtx := func(ctx context.Context, ipStr string) string {
+		addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+		if err != nil || !isPublicRoutableIP(addr) {
+			return ""
+		}
+		addr = addr.Unmap()
+		key := addr.String()
+		if v, ok := ptrCache.get(key, time.Now()); ok {
+			return v
+		}
+		return ptrFlight.do(ctx, key, func() string {
+			if v, ok := ptrCache.get(key, time.Now()); ok {
+				return v
+			}
+			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), returnRoutePTRTimeout)
+			defer cancel()
+			names, err := net.DefaultResolver.LookupAddr(lookupCtx, key)
+			ptr := ""
+			if err == nil {
+				for _, n := range names {
+					if cleaned := cleanPTR(n); cleaned != "" {
+						ptr = cleaned
+						break
+					}
+				}
+			}
+			if ptr != "" {
+				ptrCache.set(key, ptr, returnRoutePTRPosTTL, time.Now())
+			} else if lookupCtx.Err() != context.Canceled {
+				ptrCache.set(key, "", returnRoutePTRNegTTL, time.Now())
+			}
+			return ptr
 		})
 	}
 
@@ -2275,11 +2483,19 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 		Tier3Lookup: func(ip string) string {
 			return tier3Ctx(context.Background(), ip)
 		},
+		ASNameLookup: func(asn string) string {
+			return asNameCtx(context.Background(), asn)
+		},
+		PTRLookup: func(ip string) string {
+			return ptrCtx(context.Background(), ip)
+		},
 		Tier4RDAPLookup: func(ip string) string {
 			return tier4Ctx(context.Background(), ip)
 		},
-		tier3LookupCtx: tier3Ctx,
-		tier4LookupCtx: tier4Ctx,
+		tier3LookupCtx:  tier3Ctx,
+		asNameLookupCtx: asNameCtx,
+		ptrLookupCtx:    ptrCtx,
+		tier4LookupCtx:  tier4Ctx,
 	}
 }
 

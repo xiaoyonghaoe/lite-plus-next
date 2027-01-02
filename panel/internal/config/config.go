@@ -35,6 +35,7 @@ type Config struct {
 	CORSAllowedOrigins []string
 	TrustedProxies     []string
 	StaticWebDir       string
+	ASNMMDBPath        string
 
 	// Built-in HTTPS / TLS settings (zero plain HTTP in production).
 	TLSEnabled       bool
@@ -108,6 +109,7 @@ func LoadFromEnv() Config {
 		CORSAllowedOrigins: corsOrigins,
 		TrustedProxies:     trustedProxies,
 		StaticWebDir:       strings.TrimSpace(os.Getenv("LITE_STATIC_WEB_DIR")),
+		ASNMMDBPath:        envOr("LITE_ASN_MMDB_PATH", ""),
 		TLSEnabled:         tlsEnabled,
 		TLSDomain:          tlsDomain,
 		TLSPublicIP:        tlsPublicIP,

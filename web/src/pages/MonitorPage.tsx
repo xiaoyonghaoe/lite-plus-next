@@ -12,15 +12,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { confirmAction } from '@/components/ui/confirm-dialog';
 import { Input, Label } from '@/components/ui/input';
@@ -35,7 +27,13 @@ import {
   useUpdateMonitorBindingsMutation,
   useUpsertMonitorTargetMutation,
 } from '../api/endpoints';
-import type { MonitorTargetItem, TracerouteHopItem, TracerouteProbeResult } from '../api/types';
+import type { MonitorTargetItem, TracerouteProbeResult } from '../api/types';
+import { ConnectivityProbeTab } from '../components/monitor/ConnectivityProbeTab';
+import {
+  comparePacketSizeResults,
+  formatConfidenceLabel,
+  TracerouteHopsModal,
+} from '../components/monitor/TracerouteHopsModal';
 import { EmptyState, FeedbackBanner, LoadingBar, PageTabs } from '../components/ui/Feedback';
 import { Modal } from '../components/ui/Modal';
 import { NumberInput } from '../components/ui/NumberInput';
@@ -44,7 +42,10 @@ import { Switch } from '../components/ui/Switch';
 import { searchZstaticTargets } from '../lib/zstaticcdn';
 
 type MonitorKind = 'latency' | 'return_route';
+type MonitorTab = MonitorKind | 'connectivity';
 type ViewMode = 'server' | 'target';
+
+export { comparePacketSizeResults };
 
 const NUMBER_INPUT_CLASS =
   'flex h-8 w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors placeholder:text-muted-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted/60 disabled:text-muted-foreground disabled:opacity-70';
@@ -189,168 +190,6 @@ function formatMetricPill(
   };
 }
 
-function formatHopAttribution(hop: TracerouteHopItem): string {
-  const asn = hop.asn?.trim();
-  const org = hop.org?.trim();
-  if (asn && org) return `${asn} · ${org}`;
-  if (asn) return asn;
-  if (org) {
-    const src =
-      hop.asn_source === 'builtin_org'
-        ? '离线归属'
-        : (hop.asn_source?.trim() || 'RDAP').toUpperCase();
-    return `${src} · ${org}`;
-  }
-  return '--';
-}
-
-function formatConfidenceLabel(confidence?: TracerouteProbeResult['confidence']): string {
-  if (confidence === 'high') return '高置信';
-  if (confidence === 'partial') return '部分线索';
-  if (confidence === 'none') return '无有效线索';
-  return '';
-}
-
-function routeResultPillVariant(
-  result: TracerouteProbeResult,
-  expectedRoute?: string,
-): 'success' | 'warning' | 'muted' {
-  const route = result.detected_route?.trim();
-  if (!route || route.toUpperCase() === 'UNKNOWN' || result.confidence === 'none') {
-    return 'muted';
-  }
-  if (result.confidence === 'partial') {
-    return 'warning';
-  }
-  if (result.confidence === 'high') {
-    return matchesExpectedRoute(route, expectedRoute) ? 'success' : 'warning';
-  }
-  return 'muted';
-}
-
-function formatProtocolBadge(protocolUsed?: string): string | null {
-  const p = protocolUsed?.trim().toLowerCase();
-  if (p === 'icmp+tcp') return 'ICMP+TCP';
-  if (p === 'tcp') return 'TCP';
-  if (p === 'icmp') return 'ICMP';
-  return null;
-}
-
-function formatPacketSizeBadge(result: TracerouteProbeResult): string | null {
-  if (result.protocol_used?.trim().toLowerCase() === 'tcp') return null;
-  const size = result.packet_size_used;
-  if (!size || size <= 0) return null;
-  return size >= 1000 ? `大包 ${size}B` : `小包 ${size}B`;
-}
-
-function extractTraceStats(result: TracerouteProbeResult): {
-  route: string;
-  validHops: number;
-  lastRttMs: number | null;
-  maxRttMs: number | null;
-} {
-  const hops = Array.isArray(result.hops) ? result.hops : [];
-  const valid = hops.filter((h) => Boolean(h.ip));
-  let lastRttMs: number | null = null;
-  let maxRttMs: number | null = null;
-  for (const h of valid) {
-    if (h.rtt_ms !== undefined && h.rtt_ms > 0) {
-      lastRttMs = h.rtt_ms;
-      if (maxRttMs === null || h.rtt_ms > maxRttMs) {
-        maxRttMs = h.rtt_ms;
-      }
-    }
-  }
-  return {
-    route: result.detected_route?.trim() || 'UNKNOWN',
-    validHops: valid.length,
-    lastRttMs,
-    maxRttMs,
-  };
-}
-
-export function comparePacketSizeResults(
-  small: TracerouteProbeResult,
-  large: TracerouteProbeResult,
-): {
-  kind: 'route_changed' | 'large_loss' | 'match' | 'neutral';
-  message: string;
-  smallStats: ReturnType<typeof extractTraceStats>;
-  largeStats: ReturnType<typeof extractTraceStats>;
-} {
-  const smallStats = extractTraceStats(small);
-  const largeStats = extractTraceStats(large);
-
-  const smallFailed =
-    Boolean(small.error?.trim()) && (!small.reached || smallStats.validHops === 0);
-  const largeFailed =
-    Boolean(large.error?.trim()) && (!large.reached || largeStats.validHops === 0);
-  if (smallFailed || largeFailed) {
-    return {
-      kind: 'neutral',
-      message: '其中一次探测失败，无法判定大小包差异',
-      smallStats,
-      largeStats,
-    };
-  }
-
-  const sRoute = smallStats.route;
-  const lRoute = largeStats.route;
-  const sExplicit = sRoute !== '' && sRoute.toUpperCase() !== 'UNKNOWN';
-  const lExplicit = lRoute !== '' && lRoute.toUpperCase() !== 'UNKNOWN';
-
-  if (sExplicit && lExplicit && sRoute.toLowerCase() !== lRoute.toLowerCase()) {
-    return {
-      kind: 'route_changed',
-      message: `疑似小包优化/大包绕路（小包 ${sRoute} vs 大包 ${lRoute}）`,
-      smallStats,
-      largeStats,
-    };
-  }
-
-  const smallProto = small.protocol_used?.trim().toLowerCase() ?? '';
-  const largeProto = large.protocol_used?.trim().toLowerCase() ?? '';
-  const protocolMismatch = smallProto.includes('tcp') && largeProto === 'icmp';
-  const hopDrop = smallStats.validHops - largeStats.validHops;
-
-  if ((small.reached && !large.reached) || hopDrop >= 3) {
-    if (protocolMismatch && hopDrop < 3) {
-      return {
-        kind: 'neutral',
-        message: '小包与大包探测协议不同（目标可能禁 ICMP Echo），仅凭可达性无法判定大包丢包',
-        smallStats,
-        largeStats,
-      };
-    }
-    return {
-      kind: 'large_loss',
-      message: `疑似大包 QoS/限速丢包（小包 ${smallStats.validHops} 跳${small.reached ? '可达' : '未达'} vs 大包 ${largeStats.validHops} 跳${large.reached ? '可达' : '未达'}）`,
-      smallStats,
-      largeStats,
-    };
-  }
-  if (
-    small.confidence === 'high' &&
-    large.confidence === 'high' &&
-    sExplicit &&
-    lExplicit &&
-    sRoute.toLowerCase() === lRoute.toLowerCase()
-  ) {
-    return {
-      kind: 'match',
-      message: `大小包线路一致（${sRoute}）`,
-      smallStats,
-      largeStats,
-    };
-  }
-  return {
-    kind: 'neutral',
-    message: '大小包结果已采集，请结合下方跳点核对',
-    smallStats,
-    largeStats,
-  };
-}
-
 interface TargetDraft {
   id?: string;
   kind: MonitorKind;
@@ -366,7 +205,8 @@ interface TargetDraft {
 }
 
 export function MonitorPage() {
-  const [kind, setKind] = useState<MonitorKind>('latency');
+  const [activeTab, setActiveTab] = useState<MonitorTab>('latency');
+  const kind: MonitorKind = activeTab === 'connectivity' ? 'latency' : activeTab;
   const [viewMode, setViewMode] = useState<ViewMode>('server');
   const [modalOpen, setModalOpen] = useState(false);
   const [zQuery, setZQuery] = useState('');
@@ -702,30 +542,33 @@ export function MonitorPage() {
         tabs={[
           { key: 'latency', label: '延迟监控' },
           { key: 'return_route', label: '回程线路监控' },
+          { key: 'connectivity', label: '互联探测' },
         ]}
-        active={kind}
-        onChange={setKind}
+        active={activeTab}
+        onChange={setActiveTab}
         right={
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-            <SegmentedTabs
-              value={viewMode}
-              onValueChange={setViewMode}
-              listClassName="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
-              tabs={[
-                { key: 'server', label: '服务器视图', icon: <Server className="h-3.5 w-3.5" /> },
-                { key: 'target', label: '监控节点视图', icon: <Globe className="h-3.5 w-3.5" /> },
-              ]}
-            />
-            <Button onClick={openNew} className="w-full sm:w-auto justify-center">
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增监控目标</span>
-            </Button>
-          </div>
+          activeTab === 'connectivity' ? undefined : (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+              <SegmentedTabs
+                value={viewMode}
+                onValueChange={setViewMode}
+                listClassName="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
+                tabs={[
+                  { key: 'server', label: '服务器视图', icon: <Server className="h-3.5 w-3.5" /> },
+                  { key: 'target', label: '监控节点视图', icon: <Globe className="h-3.5 w-3.5" /> },
+                ]}
+              />
+              <Button onClick={openNew} className="w-full sm:w-auto justify-center">
+                <Plus className="h-3.5 w-3.5" />
+                <span>新增监控目标</span>
+              </Button>
+            </div>
+          )
         }
       />
 
       <FeedbackBanner
-        error={errorState || targetsQuery.error}
+        error={errorState || (activeTab === 'connectivity' ? null : targetsQuery.error)}
         success={notice}
         onDismiss={() => {
           setErrorState(null);
@@ -733,7 +576,11 @@ export function MonitorPage() {
         }}
       />
 
-      {/* Compact Meta Header */}
+      {activeTab === 'connectivity' ? (
+        <ConnectivityProbeTab servers={servers} />
+      ) : (
+        <>
+          {/* Compact Meta Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <Activity className="h-3.5 w-3.5 shrink-0 text-primary" />
@@ -1263,312 +1110,23 @@ export function MonitorPage() {
         </div>
       </Modal>
 
-      {/* Traceroute Result Modal: Desktop Table + Native Mobile Hop Cards */}
-      <Modal
+      {/* Traceroute Result Modal: shared component */}
+      <TracerouteHopsModal
         open={Boolean(traceModal)}
-        size="lg"
-        title={
-          traceModal ? `路由追踪结果 · ${traceModal.serverName} → ${traceModal.targetName}` : ''
-        }
-        subtitle={traceModal?.targetAddr}
+        serverName={traceModal?.serverName ?? ''}
+        targetName={traceModal?.targetName ?? ''}
+        targetAddr={traceModal?.targetAddr}
+        expectedRoute={traceModal?.expectedRoute}
+        result={traceModal?.result ?? null}
+        smallResult={traceModal?.smallResult}
+        largeResult={traceModal?.largeResult}
+        reprobingMode={traceModal?.reprobingMode}
+        onReprobe={(mode) => void handleModalReprobe(mode)}
+        onSelectResult={(next) => setTraceModal((prev) => (prev ? { ...prev, result: next } : prev))}
         onClose={() => setTraceModal(null)}
-        footer={
-          <div className="w-full flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!traceModal || Boolean(traceModal.reprobingMode)}
-                onClick={() => void handleModalReprobe('small')}
-              >
-                {traceModal?.reprobingMode === 'small' && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                <span>小包重测</span>
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!traceModal || Boolean(traceModal.reprobingMode)}
-                onClick={() => void handleModalReprobe('large')}
-              >
-                {traceModal?.reprobingMode === 'large' && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                <span>大包 1400B 对比</span>
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!traceModal || Boolean(traceModal.reprobingMode)}
-                onClick={() => void handleModalReprobe('tcp')}
-              >
-                {traceModal?.reprobingMode === 'tcp' && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                <span>纯 TCP 80</span>
-              </Button>
-            </div>
-            <Button variant="outline" onClick={() => setTraceModal(null)}>
-              关闭
-            </Button>
-          </div>
-        }
-      >
-        {traceModal &&
-          (() => {
-            const modalHops = Array.isArray(traceModal.result.hops) ? traceModal.result.hops : [];
-            const detectedRoute = traceModal.result.detected_route?.trim();
-            const confidence = traceModal.result.confidence;
-            const reason = traceModal.result.reason?.trim();
-            const badgeVariant = routeResultPillVariant(
-              traceModal.result,
-              traceModal.expectedRoute,
-            );
-            const showDetectedBadge = Boolean(detectedRoute || confidence === 'none');
-            const detectedLabel = detectedRoute || 'UNKNOWN';
-            const detectedBadgeText =
-              confidence === 'partial' && detectedLabel.toUpperCase() !== 'UNKNOWN'
-                ? `识别：${detectedLabel}（仅部分线索）`
-                : `识别：${detectedLabel}`;
-            const protocolBadge = formatProtocolBadge(traceModal.result.protocol_used);
-            const packetSizeBadge = formatPacketSizeBadge(traceModal.result);
-            const comparison =
-              traceModal.smallResult && traceModal.largeResult
-                ? comparePacketSizeResults(traceModal.smallResult, traceModal.largeResult)
-                : null;
-            const isViewingSmall = traceModal.result === traceModal.smallResult;
-            const isViewingLarge = traceModal.result === traceModal.largeResult;
-
-            return (
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <Pill variant={traceModal.result.reached ? 'success' : 'warning'}>
-                      {traceModal.result.reached ? '已到达目标' : '未到达目标'}
-                    </Pill>
-                    {protocolBadge && <Pill variant="primary">{protocolBadge}</Pill>}
-                    {packetSizeBadge && (
-                      <Pill
-                        variant={
-                          (traceModal.result.packet_size_used ?? 0) >= 1000 ? 'warning' : 'muted'
-                        }
-                        className="tabular-nums"
-                      >
-                        {packetSizeBadge}
-                      </Pill>
-                    )}
-                    <Pill variant="muted" className="tabular-nums">
-                      共 {modalHops.length} 跳
-                    </Pill>
-                    {showDetectedBadge && <Pill variant={badgeVariant}>{detectedBadgeText}</Pill>}
-                    {traceModal.expectedRoute && (
-                      <Pill variant="primary">期望线路：{traceModal.expectedRoute}</Pill>
-                    )}
-                    {traceModal.result.error && (
-                      <span className="text-[var(--error)] break-words">
-                        {traceModal.result.error}
-                      </span>
-                    )}
-                  </div>
-                  {reason && (
-                    <div className="text-[11px] text-muted-foreground leading-relaxed break-words">
-                      {reason}
-                    </div>
-                  )}
-                </div>
-
-                {comparison && traceModal.smallResult && traceModal.largeResult && (
-                  <div className="rounded-xl border border-border bg-muted/25 p-3 space-y-2.5">
-                    <div
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
-                        comparison.kind === 'route_changed'
-                          ? 'border-destructive/30 bg-destructive/10 text-[var(--error)]'
-                          : comparison.kind === 'large_loss'
-                            ? 'border-amber-500/30 bg-amber-500/10 text-[var(--warning)]'
-                            : comparison.kind === 'match'
-                              ? 'border-emerald-500/30 bg-emerald-500/10 text-[var(--success)]'
-                              : 'border-border bg-card text-muted-foreground'
-                      }`}
-                    >
-                      {comparison.message}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div
-                        className={`rounded-lg border p-2.5 space-y-1.5 transition-colors ${
-                          isViewingSmall ? 'border-primary/50 bg-card' : 'border-border bg-card/60'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-foreground">
-                            小包结果
-                            {traceModal.smallResult.packet_size_used
-                              ? ` (${traceModal.smallResult.packet_size_used}B)`
-                              : ''}
-                          </span>
-                          <Button
-                            variant={isViewingSmall ? 'default' : 'outline'}
-                            size="xs"
-                            onClick={() =>
-                              setTraceModal((prev) =>
-                                prev?.smallResult ? { ...prev, result: prev.smallResult } : prev,
-                              )
-                            }
-                          >
-                            查看小包
-                          </Button>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground font-mono tabular-nums">
-                          <span>线路：{comparison.smallStats.route}</span>
-                          <span>
-                            置信度：
-                            {formatConfidenceLabel(traceModal.smallResult.confidence) || '--'}
-                          </span>
-                          <span>{traceModal.smallResult.reached ? '可达' : '未达'}</span>
-                          <span>有效 {comparison.smallStats.validHops} 跳</span>
-                          <span>
-                            末跳/最大：
-                            {comparison.smallStats.lastRttMs !== null
-                              ? `${comparison.smallStats.lastRttMs.toFixed(1)}ms`
-                              : '--'}
-                            /
-                            {comparison.smallStats.maxRttMs !== null
-                              ? `${comparison.smallStats.maxRttMs.toFixed(1)}ms`
-                              : '--'}
-                          </span>
-                        </div>
-                      </div>
-                      <div
-                        className={`rounded-lg border p-2.5 space-y-1.5 transition-colors ${
-                          isViewingLarge ? 'border-primary/50 bg-card' : 'border-border bg-card/60'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-foreground">
-                            大包结果
-                            {traceModal.largeResult.packet_size_used &&
-                            traceModal.largeResult.packet_size_used > 0
-                              ? ` (${traceModal.largeResult.packet_size_used}B)`
-                              : ''}
-                          </span>
-                          <Button
-                            variant={isViewingLarge ? 'default' : 'outline'}
-                            size="xs"
-                            onClick={() =>
-                              setTraceModal((prev) =>
-                                prev?.largeResult ? { ...prev, result: prev.largeResult } : prev,
-                              )
-                            }
-                          >
-                            查看大包
-                          </Button>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground font-mono tabular-nums">
-                          <span>线路：{comparison.largeStats.route}</span>
-                          <span>
-                            置信度：
-                            {formatConfidenceLabel(traceModal.largeResult.confidence) || '--'}
-                          </span>
-                          <span>{traceModal.largeResult.reached ? '可达' : '未达'}</span>
-                          <span>有效 {comparison.largeStats.validHops} 跳</span>
-                          <span>
-                            末跳/最大：
-                            {comparison.largeStats.lastRttMs !== null
-                              ? `${comparison.largeStats.lastRttMs.toFixed(1)}ms`
-                              : '--'}
-                            /
-                            {comparison.largeStats.maxRttMs !== null
-                              ? `${comparison.largeStats.maxRttMs.toFixed(1)}ms`
-                              : '--'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {modalHops.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-border bg-muted/25 px-4 py-8 text-center text-xs text-muted-foreground">
-                    {traceModal.result.error
-                      ? '本次探测未返回任何有效跳点，请查看上方错误说明与识别结论。'
-                      : '本次探测未收到任何有效跳点响应（可能全超时或目标主机禁 ICMP）。'}
-                  </div>
-                ) : (
-                  <>
-                    <div className="hidden md:block overflow-hidden rounded-xl border border-border">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="px-3 w-16">跳数</TableHead>
-                            <TableHead className="px-3">IP 地址</TableHead>
-                            <TableHead className="px-3 w-28">时延</TableHead>
-                            <TableHead className="px-3">ASN / 归属</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {modalHops.map((hop) => (
-                            <TableRow key={hop.ttl}>
-                              <TableCell className="px-3 font-mono tabular-nums text-muted-foreground">
-                                #{hop.ttl}
-                              </TableCell>
-                              <TableCell className="px-3 font-mono text-foreground">
-                                {hop.ip || '* (超时)'}
-                              </TableCell>
-                              <TableCell className="px-3 font-mono tabular-nums">
-                                {hop.rtt_ms !== undefined && hop.rtt_ms > 0
-                                  ? `${hop.rtt_ms.toFixed(1)} ms`
-                                  : '--'}
-                              </TableCell>
-                              <TableCell className="px-3 text-muted-foreground">
-                                {formatHopAttribution(hop)}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-
-                    <div className="md:hidden space-y-2">
-                      {modalHops.map((hop) => {
-                        const attribution = formatHopAttribution(hop);
-                        return (
-                          <div
-                            key={hop.ttl}
-                            className="p-2.5 rounded-xl border border-border bg-muted/35 space-y-1"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <Pill
-                                  variant="muted"
-                                  className="font-mono text-[10px] px-1.5 py-0 shrink-0"
-                                >
-                                  #{hop.ttl}
-                                </Pill>
-                                <span className="font-mono font-medium text-foreground break-all">
-                                  {hop.ip || '* (超时)'}
-                                </span>
-                              </div>
-                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground shrink-0">
-                                {hop.rtt_ms !== undefined && hop.rtt_ms > 0
-                                  ? `${hop.rtt_ms.toFixed(1)} ms`
-                                  : '--'}
-                              </span>
-                            </div>
-                            {attribution !== '--' && (
-                              <div className="text-[11px] text-muted-foreground break-words pl-1">
-                                {attribution}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })()}
-      </Modal>
+      />
+        </>
+      )}
     </section>
   );
 }

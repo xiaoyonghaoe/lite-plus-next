@@ -640,6 +640,15 @@ export interface PingProbeResult {
   error?: string;
 }
 
+export type TracerouteNetworkRole =
+  | 'tier1'
+  | 'transit'
+  | 'ix'
+  | 'cdn'
+  | 'cn_backbone'
+  | 'cn_prov'
+  | 'unknown';
+
 export interface TracerouteHopItem {
   ttl: number;
   ip?: string;
@@ -647,6 +656,9 @@ export interface TracerouteHopItem {
   asn?: string;
   org?: string;
   asn_source?: string;
+  ptr?: string;
+  backbone?: string;
+  network_role?: TracerouteNetworkRole;
 }
 
 export interface TracerouteProbeResult {
@@ -659,6 +671,89 @@ export interface TracerouteProbeResult {
   reason?: string;
   protocol_used?: string;
   packet_size_used?: number;
+  transit_path?: string[];
+}
+
+export type ConnectivityServerProbeMode = 'pair' | 'bidirectional' | 'matrix';
+export type ConnectivityProbeType = 'ping' | 'traceroute' | 'both';
+export type ConnectivityPingMode = 'tcping' | 'icmp' | 'httping';
+export type ConnectivityTraceProtocol = 'icmp' | 'tcp' | 'auto';
+
+export interface ConnectivityCapabilities {
+  asn_mmdb_loaded: boolean;
+  max_matrix_nodes: number;
+  max_pairs: number;
+  max_active_jobs: number;
+  per_node_concurrency: number;
+}
+
+export interface ConnectivityServerProbeRequest {
+  mode: ConnectivityServerProbeMode;
+  source_uuids: string[];
+  target_uuids?: string[];
+  ip_version?: 0 | 4 | 6;
+  probe_type?: ConnectivityProbeType;
+  ping_mode?: ConnectivityPingMode;
+  trace_protocol?: ConnectivityTraceProtocol;
+  port?: number;
+  packet_size?: number;
+}
+
+export interface ConnectivityExternalProbeRequest {
+  source_uuids: string[];
+  target: string;
+  ip_version?: 0 | 4 | 6;
+  probe_type?: ConnectivityProbeType;
+  ping_mode?: ConnectivityPingMode;
+  trace_protocol?: ConnectivityTraceProtocol;
+  port?: number;
+  packet_size?: number;
+}
+
+export interface ConnectivityJobCreated {
+  job_id: string;
+  status: 'running' | 'completed' | 'canceled';
+  target?: string;
+  resolved_ip?: string;
+  ip_version?: number;
+  total: number;
+  created_at: string;
+}
+
+export interface ConnectivityJobItem {
+  source_uuid: string;
+  source_name?: string;
+  target_uuid?: string;
+  target_name?: string;
+  target_ip?: string;
+  status: 'pending' | 'running' | 'completed' | 'error' | 'canceled';
+  error_code?: string;
+  error?: string;
+  ping?: PingProbeResult;
+  traceroute?: TracerouteProbeResult;
+  finished_at?: string;
+}
+
+export interface ConnectivityJobSnapshot {
+  job_id: string;
+  kind: 'server' | 'external';
+  mode: ConnectivityServerProbeMode | 'external';
+  status: 'running' | 'completed' | 'canceled';
+  total: number;
+  completed: number;
+  target?: string;
+  resolved_ip?: string;
+  ip_version?: number;
+  symmetric: boolean | null;
+  symmetry_reason?: string;
+  created_at: string;
+  finished_at?: string;
+  items: ConnectivityJobItem[];
+}
+
+export interface ConnectivityCancelResult {
+  ok: boolean;
+  status: 'canceled' | 'completed';
 }
 
 export interface NotifyTelegramConfig {

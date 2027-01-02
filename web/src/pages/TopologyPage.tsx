@@ -53,6 +53,7 @@ import { apiRequest } from '@/api/client';
 import {
   useSaveTopologyLayoutMutation,
   useTopologyGraph,
+  useTopologyInboundPortCheckMutation,
 } from '@/api/endpoints';
 import type {
   OutboundItem,
@@ -368,6 +369,7 @@ function TopologyCanvasInner() {
   const { fitView, getViewport } = useReactFlow();
   const { data: baseSnapshot, isLoading, error, refetch, isFetching } = useTopologyGraph('default');
   const saveLayoutMut = useSaveTopologyLayoutMutation();
+  const { mutateAsync: checkInboundPort } = useTopologyInboundPortCheckMutation();
 
   const [viewMode, setViewMode] = useState<TopologyViewMode>('all');
   const [paletteOpen, setPaletteOpen] = useState(true);
@@ -862,6 +864,25 @@ function TopologyCanvasInner() {
           : `${clean}:${port}`;
       };
 
+      const runInboundPortCheck = async (nodeUuid: string, inboundId: string, port: number) => {
+        const res = await checkInboundPort({
+          node_uuid: nodeUuid,
+          inbound_id: inboundId,
+        });
+        if (!res.ok) {
+          return {
+            status: 'error' as const,
+            rttMs: null,
+            detail: res.error || `本地端口探测失败 (:${port})`,
+          };
+        }
+        return {
+          status: 'ok' as const,
+          rttMs: res.avg_rtt_ms,
+          detail: `TCP ${Math.round(res.avg_rtt_ms)} ms (127.0.0.1:${port})`,
+        };
+      };
+
       const runTcpPing = async (nodeUuid: string, target: string) => {
         const res = await apiRequest<PingProbeResult>('/api/v1/monitor/ping', {
           method: 'POST',
@@ -1016,7 +1037,7 @@ function TopologyCanvasInner() {
           } else if (inb.protocol === 'hysteria2' || inb.protocol === 'tuic') {
             nextInfo = { status: 'ok', rttMs: 0.5, detail: '节点内部路由分发 (<1 ms)' };
           } else {
-            nextInfo = await runTcpPing(srv.uuid, `127.0.0.1:${inb.port}`);
+            nextInfo = await runInboundPortCheck(srv.uuid, inb.id, inb.port);
           }
         }
         // 3. Firewall Ingress edges (All / CIDR / Geo / External / Manual)
@@ -1047,13 +1068,14 @@ function TopologyCanvasInner() {
             } else if ((proto === 'hysteria2' || proto === 'tuic' || proto === 'udp') && inb) {
               nextInfo = await runInboundProbe(inb.id, probeNode.uuid);
             } else {
-              const host =
-                probeNode.uuid === targetSrv.uuid
-                  ? targetSrv.ipv4 || targetSrv.ipv6 || '127.0.0.1'
-                  : targetSrv.ipv4 || targetSrv.ipv6 || '';
+              const host = targetSrv.ipv4 || targetSrv.ipv6 || '';
               const target = formatHostPort(host, port);
               if (!target) {
-                nextInfo = { status: 'error', rttMs: null, detail: '节点尚未上报公网 IP' };
+                if (inb && probeNode.uuid === targetSrv.uuid) {
+                  nextInfo = await runInboundPortCheck(targetSrv.uuid, inb.id, inb.port);
+                } else {
+                  nextInfo = { status: 'error', rttMs: null, detail: '节点尚未上报公网 IP' };
+                }
               } else {
                 nextInfo = await runTcpPing(probeNode.uuid, target);
               }
@@ -1084,7 +1106,7 @@ function TopologyCanvasInner() {
         probingRef.current.delete(edgeId);
       }
     },
-    [effectiveSnapshot],
+    [effectiveSnapshot, checkInboundPort],
   );
 
   const graphCallbacksRef = useRef({

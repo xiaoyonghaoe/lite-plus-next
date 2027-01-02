@@ -2,9 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +29,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/sub"
 	"github.com/lite-plus/lite-plus-next/panel/internal/ws"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -152,6 +160,23 @@ func BuildServer(ctx context.Context, opts Options) (*Instance, error) {
 	}
 	opsOpts = append(opsOpts, opts.OpsOptions...)
 	opsSvc := ops.NewService(store.DB, keyRing, hub, auditSvc, notifySvc, billingSvc, opsOpts...)
+
+	asnMMDBPath := strings.TrimSpace(cfg.ASNMMDBPath)
+	if asnMMDBPath == "" && strings.TrimSpace(cfg.DataDir) != "" {
+		asnMMDBPath = filepath.Join(cfg.DataDir, "geodata", "GeoLite2-ASN.mmdb")
+	}
+	if asnMMDBPath != "" {
+		if asnDB, err := georule.OpenASNMMDB(asnMMDBPath); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				logger.Warn("failed to load optional ASN MMDB; continuing without offline ASN lookup",
+					"file", filepath.Base(asnMMDBPath),
+					"err", redactMMDBErr(err, asnMMDBPath))
+			}
+		} else {
+			opsSvc.SetASNMMDB(asnDB)
+			logger.Info("loaded optional ASN MMDB", "file", filepath.Base(asnMMDBPath))
+		}
+	}
 
 	nodemgtSvc := nodemgt.NewService(store.DB, keyRing, hub, cfSvc)
 	if cfg.DataDir != "" {
@@ -386,6 +411,7 @@ func (i *Instance) Start(ctx context.Context) {
 func (i *Instance) Shutdown() {
 	if i.Ops != nil {
 		i.Ops.SetPanelShuttingDown(true)
+		i.Ops.ShutdownConnectivityJobs()
 		i.Ops.FlushPendingTraffic(context.Background(), "")
 	}
 	if i.Notify != nil {
@@ -414,6 +440,106 @@ func (a *cfKVAdapter) Put(ctx context.Context, accountID, namespaceID, apiToken,
 
 func (a *cfKVAdapter) Delete(ctx context.Context, accountID, namespaceID, apiToken, key string) error {
 	return a.api.DeleteKV(ctx, accountID, namespaceID, apiToken, key)
+}
+
+func mmdbBaseName(p string) string {
+	trimmed := strings.TrimRight(p, `/\`)
+	if trimmed == "" {
+		return ""
+	}
+	idx := strings.LastIndexByte(trimmed, '/')
+	if b := strings.LastIndexByte(trimmed, '\\'); b > idx {
+		idx = b
+	}
+	if idx >= 0 {
+		return trimmed[idx+1:]
+	}
+	return trimmed
+}
+
+func redactMMDBErr(err error, path string) string {
+	if err == nil {
+		return ""
+	}
+	base := mmdbBaseName(path)
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		peBase := base
+		if pe.Path != "" {
+			peBase = mmdbBaseName(pe.Path)
+		}
+		if pe.Err != nil && err == pe {
+			return pe.Op + " " + peBase + ": " + pe.Err.Error()
+		}
+	}
+
+	msg := err.Error()
+	rawPaths := []string{path, filepath.Clean(path)}
+	if abs, absErr := filepath.Abs(path); absErr == nil && abs != "" {
+		rawPaths = append(rawPaths, abs)
+	}
+	if pe != nil && pe.Path != "" {
+		rawPaths = append(rawPaths, pe.Path, filepath.Clean(pe.Path))
+	}
+
+	seen := make(map[string]struct{}, len(rawPaths)*4)
+	candidates := make([]string, 0, len(rawPaths)*4)
+	add := func(c string) {
+		if c == "" || c == base || c == "." || c == string(filepath.Separator) || c == "/" {
+			return
+		}
+		if _, ok := seen[c]; !ok {
+			seen[c] = struct{}{}
+			candidates = append(candidates, c)
+		}
+	}
+	for _, rp := range rawPaths {
+		slashed := strings.ReplaceAll(rp, `\`, "/")
+		add(strconv.Quote(rp))
+		add(strconv.Quote(slashed))
+		add(rp)
+		add(slashed)
+		add(strings.ReplaceAll(slashed, "/", `\`))
+		add(strconv.Quote(strings.ReplaceAll(slashed, "/", `\`)))
+	}
+	slices.SortFunc(candidates, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	for _, c := range candidates {
+		msg = replaceAllFold(msg, c, base)
+	}
+	return msg
+}
+
+func replaceAllFold(s, old, repl string) string {
+	if old == "" {
+		return s
+	}
+	lowerS := strings.ToLower(s)
+	lowerOld := strings.ToLower(old)
+	if len(lowerS) != len(s) || len(lowerOld) != len(old) {
+		return strings.ReplaceAll(s, old, repl)
+	}
+	if !strings.Contains(lowerS, lowerOld) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for {
+		idx := strings.Index(lowerS[i:], lowerOld)
+		if idx < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		b.WriteString(s[i : i+idx])
+		b.WriteString(repl)
+		i += idx + len(old)
+	}
+	return b.String()
 }
 
 // botActionAdapter bridges Telegram Bot menu commands to nodemgt (panel access) and ops (node SSH).

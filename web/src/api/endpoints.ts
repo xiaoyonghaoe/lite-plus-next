@@ -13,6 +13,12 @@ import type {
   CertItem,
   CfCredentialItem,
   CfEdgeConfig,
+  ConnectivityCancelResult,
+  ConnectivityCapabilities,
+  ConnectivityExternalProbeRequest,
+  ConnectivityJobCreated,
+  ConnectivityJobSnapshot,
+  ConnectivityServerProbeRequest,
   DashboardSummary,
   DecoySiteItem,
   DecoyTemplateItem,
@@ -1863,6 +1869,53 @@ export function useUpdateMonitorBindingsMutation() {
   });
 }
 
+export function useConnectivityCapabilities() {
+  return useQuery({
+    queryKey: ['monitor', 'connectivity', 'capabilities'],
+    queryFn: () =>
+      apiRequest<ConnectivityCapabilities>('/api/v1/monitor/connectivity/capabilities'),
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useCreateServerConnectivityJobMutation() {
+  return useMutation({
+    mutationFn: (payload: ConnectivityServerProbeRequest) =>
+      apiRequest<ConnectivityJobCreated>('/api/v1/monitor/connectivity/server-probe', {
+        method: 'POST',
+        body: payload,
+      }),
+  });
+}
+
+export function useCreateExternalConnectivityJobMutation() {
+  return useMutation({
+    mutationFn: (payload: ConnectivityExternalProbeRequest) =>
+      apiRequest<ConnectivityJobCreated>('/api/v1/monitor/connectivity/external-probe', {
+        method: 'POST',
+        body: payload,
+      }),
+  });
+}
+
+export function fetchConnectivityJob(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<ConnectivityJobSnapshot> {
+  return apiRequest<ConnectivityJobSnapshot>(
+    `/api/v1/monitor/connectivity/jobs/${encodeURIComponent(jobId)}`,
+    { signal },
+  );
+}
+
+export function cancelConnectivityJob(jobId: string): Promise<ConnectivityCancelResult> {
+  return apiRequest<ConnectivityCancelResult>(
+    `/api/v1/monitor/connectivity/jobs/${encodeURIComponent(jobId)}`,
+    { method: 'DELETE' },
+  );
+}
+
 // ============================================================================
 // Telegram Notify
 // ============================================================================
@@ -3086,6 +3139,16 @@ export function useSaveTopologyLayoutMutation() {
       apiRequest<TopologyLayout>('/api/v1/topology/layout', {
         method: 'PUT',
         body: layout,
+      }),
+  });
+}
+
+export function useTopologyInboundPortCheckMutation() {
+  return useMutation({
+    mutationFn: (payload: { node_uuid: string; inbound_id: string }) =>
+      apiRequest<PingProbeResult>('/api/v1/topology/inbound-port-check', {
+        method: 'POST',
+        body: payload,
       }),
   });
 }

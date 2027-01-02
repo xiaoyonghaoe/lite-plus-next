@@ -336,7 +336,7 @@ func TestProcessReturnRouteCheckConfidenceMatrix(t *testing.T) {
 	tgt, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
 		Kind:          "return_route",
 		Name:          "Test-CT",
-		Target:        "198.51.100.100",
+		Target:        "1.1.1.1",
 		ISP:           "telecom",
 		ExpectedRoute: "CN2 GIA",
 		NodeUUIDs:     []string{srv.Server.UUID},
@@ -437,7 +437,7 @@ func TestMainlandReachabilityPreservedOnAllEmptyHops(t *testing.T) {
 	ctTarget, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
 		Kind:          "return_route",
 		Name:          "Reach-CT",
-		Target:        "198.51.100.201",
+		Target:        "223.5.5.5",
 		ISP:           "telecom",
 		ExpectedRoute: "CN2 GIA",
 	})
@@ -447,7 +447,7 @@ func TestMainlandReachabilityPreservedOnAllEmptyHops(t *testing.T) {
 	cuTarget, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
 		Kind:          "return_route",
 		Name:          "Reach-CU",
-		Target:        "198.51.100.202",
+		Target:        "119.29.29.29",
 		ISP:           "unicom",
 		ExpectedRoute: "9929",
 	})
@@ -550,7 +550,7 @@ func TestHandleRunTracerouteRPCReturnsEnrichedAndNoFalseAlert(t *testing.T) {
 	tgt, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
 		Kind:          "return_route",
 		Name:          "BJ-CT",
-		Target:        "198.51.100.210",
+		Target:        "9.9.9.9",
 		ISP:           "telecom",
 		ExpectedRoute: "CN2 GIA",
 		NodeUUIDs:     []string{srv.Server.UUID},
@@ -839,7 +839,7 @@ func TestReturnRouteReviewFixes(t *testing.T) {
 		}()
 		body, _ := json.Marshal(map[string]any{
 			"node_uuid":  srv.Server.UUID,
-			"target":     "198.51.100.220",
+			"target":     "8.8.8.8",
 			"ip_version": 4,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/monitor/traceroute", bytes.NewReader(body))
@@ -986,7 +986,7 @@ func TestReturnRouteOrderedCrossBorderBaseline(t *testing.T) {
 		tgt, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
 			Kind:          "return_route",
 			Name:          "Test-CM",
-			Target:        "198.51.100.188",
+			Target:        "114.114.114.114",
 			ISP:           "mobile",
 			ExpectedRoute: "CMIN2",
 			NodeUUIDs:     []string{srv.Server.UUID},
@@ -1207,28 +1207,28 @@ func TestAggregateCarrierReturnRoutesAndCFBridge(t *testing.T) {
 		t0 := *env.now
 
 		bjCU, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
-			Kind: "return_route", Name: "北京联通", Target: "198.51.100.11", ISP: "unicom", IPVersion: 4, ExpectedRoute: "9929",
+			Kind: "return_route", Name: "北京联通", Target: "1.1.1.1", ISP: "unicom", IPVersion: 4, ExpectedRoute: "9929",
 			NodeUUIDs: []string{srv.Server.UUID},
 		})
 		if err != nil {
 			t.Fatalf("CreateMonitorTarget bjCU: %v", err)
 		}
 		shCU, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
-			Kind: "return_route", Name: "上海联通", Target: "198.51.100.12", ISP: "unicom", IPVersion: 4, ExpectedRoute: "9929",
+			Kind: "return_route", Name: "上海联通", Target: "8.8.8.8", ISP: "unicom", IPVersion: 4, ExpectedRoute: "9929",
 			NodeUUIDs: []string{srv.Server.UUID},
 		})
 		if err != nil {
 			t.Fatalf("CreateMonitorTarget shCU: %v", err)
 		}
 		cuV6, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
-			Kind: "return_route", Name: "北京联通v6", Target: "2001:db8::12", ISP: "unicom", IPVersion: 6, ExpectedRoute: "9929",
+			Kind: "return_route", Name: "北京联通v6", Target: "2606:4700:4700::1111", ISP: "unicom", IPVersion: 6, ExpectedRoute: "9929",
 			NodeUUIDs: []string{srv.Server.UUID},
 		})
 		if err != nil {
 			t.Fatalf("CreateMonitorTarget cuV6: %v", err)
 		}
 		ctV4, err := env.svc.CreateMonitorTarget(ctx, UpsertMonitorTargetRequest{
-			Kind: "return_route", Name: "上海电信", Target: "198.51.100.13", ISP: "telecom", IPVersion: 4, ExpectedRoute: "CN2 GIA",
+			Kind: "return_route", Name: "上海电信", Target: "9.9.9.9", ISP: "telecom", IPVersion: 4, ExpectedRoute: "CN2 GIA",
 			NodeUUIDs: []string{srv.Server.UUID},
 		})
 		if err != nil {

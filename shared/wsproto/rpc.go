@@ -449,12 +449,15 @@ type NetTracerouteRequest struct {
 }
 
 type TracerouteHop struct {
-	TTL       int     `json:"ttl"`
-	IP        string  `json:"ip,omitempty"`
-	RTTMs     float64 `json:"rtt_ms,omitempty"`
-	ASN       string  `json:"asn,omitempty"`
-	Org       string  `json:"org,omitempty"`
-	ASNSource string  `json:"asn_source,omitempty"`
+	TTL         int     `json:"ttl"`
+	IP          string  `json:"ip,omitempty"`
+	RTTMs       float64 `json:"rtt_ms,omitempty"`
+	ASN         string  `json:"asn,omitempty"`
+	Org         string  `json:"org,omitempty"`
+	ASNSource   string  `json:"asn_source,omitempty"`
+	PTR         string  `json:"ptr,omitempty"`
+	Backbone    string  `json:"backbone,omitempty"`
+	NetworkRole string  `json:"network_role,omitempty"`
 }
 
 type NetTracerouteResponse struct {
@@ -466,6 +469,7 @@ type NetTracerouteResponse struct {
 	DetectedRoute  string          `json:"detected_route,omitempty"`
 	Confidence     string          `json:"confidence,omitempty"`
 	Reason         string          `json:"reason,omitempty"`
+	TransitPath    []string        `json:"transit_path,omitempty"`
 	Error          string          `json:"error,omitempty"`
 }
 

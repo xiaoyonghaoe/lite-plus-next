@@ -15,6 +15,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/db"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/netguard"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
 
@@ -98,7 +99,7 @@ type SetTargetBindingsRequest struct {
 
 // CreateMonitorTarget creates a latency or return_route target and optionally binds servers.
 func (s *Service) CreateMonitorTarget(ctx context.Context, req UpsertMonitorTargetRequest) (*MonitorTarget, error) {
-	t, err := validateMonitorTargetInput(req)
+	t, err := validateMonitorTargetInput(ctx, req, s.getProbeResolver())
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +170,7 @@ func (s *Service) UpdateMonitorTarget(ctx context.Context, id string, req Upsert
 	if req.Kind == "" {
 		req.Kind = existingKind
 	}
-	t, err := validateMonitorTargetInput(req)
+	t, err := validateMonitorTargetInput(ctx, req, s.getProbeResolver())
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +454,7 @@ func (s *Service) SetBindingsByTarget(ctx context.Context, targetID string, req 
 	return tx.Commit()
 }
 
-func validateMonitorTargetInput(req UpsertMonitorTargetRequest) (MonitorTarget, error) {
+func validateMonitorTargetInput(ctx context.Context, req UpsertMonitorTargetRequest, resolver netguard.Resolver) (MonitorTarget, error) {
 	kind := strings.TrimSpace(req.Kind)
 	if kind != "latency" && kind != "return_route" {
 		return MonitorTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "kind must be latency or return_route").
@@ -491,6 +492,16 @@ func validateMonitorTargetInput(req UpsertMonitorTargetRequest) (MonitorTarget, 
 	}
 	if ipVer != 4 && ipVer != 6 {
 		return MonitorTarget{}, apierr.BadRequest(apierr.CodeValidationFailed, "ip_version must be 4 or 6").WithField("ip_version")
+	}
+
+	if mode == "httping" {
+		if _, err := validateHTTPingTarget(ctx, target, ipVer, resolver); err != nil {
+			return MonitorTarget{}, err
+		}
+	} else {
+		if _, err := validateExternalProbeTarget(ctx, target, ipVer, resolver); err != nil {
+			return MonitorTarget{}, err
+		}
 	}
 
 	interval := req.IntervalSec
@@ -640,13 +651,38 @@ func (s *Service) handleRunPingRPC(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
 		return
 	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "tcping"
+	}
+	switch mode {
+	case "icmp", "tcping", "httping", "tcp", "http":
+	default:
+		apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "invalid mode").
+			WithField("mode").
+			WithAllowedValues("icmp", "tcping", "httping"))
+		return
+	}
+	var (
+		resolved resolvedProbeTarget
+		err      error
+	)
+	if mode == "httping" || mode == "http" {
+		resolved, err = validateHTTPingTarget(r.Context(), req.Target, 0, s.getProbeResolver())
+	} else {
+		resolved, err = validateExternalProbeTarget(r.Context(), req.Target, 0, s.getProbeResolver())
+	}
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
 	if s.hub == nil {
 		apierr.WriteError(w, apierr.New(http.StatusServiceUnavailable, apierr.CodeAgentOffline, "WSS hub unavailable"))
 		return
 	}
 	frame, err := s.hub.CallRPC(r.Context(), req.NodeUUID, wsproto.TypeNetPing, wsproto.NetPingRequest{
-		Target:     req.Target,
-		Mode:       req.Mode,
+		Target:     formatPingTargetForAgent(mode, resolved),
+		Mode:       mode,
 		TimeoutSec: req.TimeoutSec,
 		Count:      req.Count,
 	})
@@ -680,6 +716,11 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 		apierr.WriteError(w, apierr.BadRequest(apierr.CodeInvalidArgument, "invalid JSON request body"))
 		return
 	}
+	resolved, err := validateExternalProbeTarget(r.Context(), req.Target, req.IPVersion, s.getProbeResolver())
+	if err != nil {
+		apierr.WriteError(w, err)
+		return
+	}
 	if s.hub == nil {
 		apierr.WriteError(w, apierr.New(http.StatusServiceUnavailable, apierr.CodeAgentOffline, "WSS hub unavailable"))
 		return
@@ -710,6 +751,13 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 	} else if port > 65535 {
 		port = 80
 	}
+	if port <= 0 && (protocol == "tcp" || protocol == "auto") {
+		if resolved.Port > 0 {
+			port = resolved.Port
+		} else {
+			port = 80
+		}
+	}
 	packetSize := req.PacketSize
 	if packetSize <= 0 {
 		packetSize = 0
@@ -722,8 +770,8 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 	rpcCtx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	frame, err := s.hub.CallRPC(rpcCtx, req.NodeUUID, wsproto.TypeNetTraceroute, wsproto.NetTracerouteRequest{
-		Target:     req.Target,
-		IPVersion:  req.IPVersion,
+		Target:     resolved.ResolvedIP,
+		IPVersion:  resolved.IPVersion,
 		MaxHops:    maxHops,
 		TimeoutMs:  timeoutMs,
 		Protocol:   protocol,
@@ -747,6 +795,7 @@ func (s *Service) handleRunTracerouteRPC(w http.ResponseWriter, r *http.Request)
 		resp.DetectedRoute = res.Route
 		resp.Confidence = res.Confidence
 		resp.Reason = res.Reason
+		resp.TransitPath = res.TransitPath
 		if req.TargetID != "" {
 			_, _, _ = s.ProcessReturnRouteCheckWithConfidence(r.Context(), req.NodeUUID, req.TargetID, res.Route, res.Confidence, req.ExpectedRoute, 2, 3, s.now().UTC())
 		}

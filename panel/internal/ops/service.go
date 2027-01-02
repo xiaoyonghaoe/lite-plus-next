@@ -21,6 +21,7 @@ import (
 	"github.com/lite-plus/lite-plus-next/panel/internal/ws"
 	"github.com/lite-plus/lite-plus-next/shared/apierr"
 	"github.com/lite-plus/lite-plus-next/shared/crypto"
+	"github.com/lite-plus/lite-plus-next/shared/georule"
 	"github.com/lite-plus/lite-plus-next/shared/netguard"
 	"github.com/lite-plus/lite-plus-next/shared/wsproto"
 )
@@ -64,6 +65,9 @@ type Service struct {
 	pingLossAlerts     map[string]*pingLossState
 	ewmaMachines          map[string]*EWMAStateMachine
 	returnRouteClassifier *ReturnRouteClassifier
+	probeResolver         netguard.Resolver
+	asnMMDBMu             sync.RWMutex
+	asnMMDB               *georule.ASNMMDB
 	reachability          map[string]*reachabilityGroupState
 	lastProbeAt        map[string]time.Time
 	lastPruneAt        map[string]time.Time
@@ -73,6 +77,7 @@ type Service struct {
 	sshPollLastAt      time.Time
 	pendingGroupLeaves map[string]map[string]int64
 	activity           *ActivityTracker
+	connJobs           *connectivityJobManager
 	lastProbeLive      time.Time
 	lastProbeHist      time.Time
 	lastProbeMetaH     string
@@ -277,6 +282,7 @@ func NewService(
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.connJobs = newConnectivityJobManager(s.now)
 	return s
 }
 
@@ -287,11 +293,47 @@ func (s *Service) SetReturnRouteClassifier(c *ReturnRouteClassifier) {
 	s.mu.Unlock()
 }
 
+// SetASNMMDB attaches or clears an optional offline ASN MMDB reader.
+func (s *Service) SetASNMMDB(db *georule.ASNMMDB) {
+	s.asnMMDBMu.Lock()
+	s.asnMMDB = db
+	s.asnMMDBMu.Unlock()
+}
+
+// HasASNMMDB reports whether an optional offline ASN MMDB reader is loaded.
+func (s *Service) HasASNMMDB() bool {
+	s.asnMMDBMu.RLock()
+	has := s.asnMMDB != nil
+	s.asnMMDBMu.RUnlock()
+	return has
+}
+
+func (s *Service) lookupASNMMDB(ip string) (georule.ASNRecord, bool) {
+	s.asnMMDBMu.RLock()
+	db := s.asnMMDB
+	s.asnMMDBMu.RUnlock()
+	if db == nil {
+		return georule.ASNRecord{}, false
+	}
+	return db.LookupASN(ip)
+}
+
 func (s *Service) getReturnRouteClassifier() *ReturnRouteClassifier {
 	s.mu.RLock()
 	c := s.returnRouteClassifier
 	s.mu.RUnlock()
-	return c
+	if !s.HasASNMMDB() {
+		return c
+	}
+	if c == nil {
+		return &ReturnRouteClassifier{ASNMMDBLookup: s.lookupASNMMDB}
+	}
+	if c.ASNMMDBLookup != nil {
+		return c
+	}
+	cloned := *c
+	cloned.ASNMMDBLookup = s.lookupASNMMDB
+	return &cloned
 }
 
 // SetPanelShuttingDown suppresses offline alerts during graceful panel shutdown.
@@ -386,8 +428,14 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("PUT /api/v1/monitor/bindings/by-server/{uuid}", operateScoped(s.handleSetBindingsByServer))
 	mux.Handle("GET /api/v1/monitor/bindings/by-target", readScoped(s.handleGetBindingsByTarget))
 	mux.Handle("PUT /api/v1/monitor/bindings/by-target/{id}", operateScoped(s.handleSetBindingsByTarget))
-	mux.Handle("POST /api/v1/monitor/ping", readScoped(s.handleRunPingRPC))
-	mux.Handle("POST /api/v1/monitor/traceroute", readScoped(s.handleRunTracerouteRPC))
+	mux.Handle("POST /api/v1/monitor/ping", operateScoped(s.handleRunPingRPC))
+	mux.Handle("POST /api/v1/monitor/traceroute", operateScoped(s.handleRunTracerouteRPC))
+	mux.Handle("POST /api/v1/topology/inbound-port-check", operateScoped(s.handleTopologyInboundPortCheck))
+	mux.Handle("GET /api/v1/monitor/connectivity/capabilities", readScoped(s.handleGetConnectivityCapabilities))
+	mux.Handle("POST /api/v1/monitor/connectivity/server-probe", operateScoped(s.handleCreateServerConnectivityJob))
+	mux.Handle("POST /api/v1/monitor/connectivity/external-probe", operateScoped(s.handleCreateExternalConnectivityJob))
+	mux.Handle("GET /api/v1/monitor/connectivity/jobs/{job_id}", operateScoped(s.handleGetConnectivityJob))
+	mux.Handle("DELETE /api/v1/monitor/connectivity/jobs/{job_id}", operateScoped(s.handleCancelConnectivityJob))
 	mux.Handle("GET /api/v1/monitor/return-routes", readScoped(s.handleListReturnRouteStates))
 
 	mux.Handle("GET /api/v1/monitor/alerts/rules", readScoped(s.handleListAlertRules))

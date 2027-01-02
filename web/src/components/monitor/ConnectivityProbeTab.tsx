@@ -39,6 +39,7 @@ import {
   useCreateServerConnectivityJobMutation,
 } from '../../api/endpoints';
 import type {
+  ConnectivityCapabilities,
   ConnectivityJobItem,
   ConnectivityJobSnapshot,
   ConnectivityPingMode,
@@ -65,6 +66,92 @@ const DEFAULT_MAX_MATRIX_NODES = 6;
 const DEFAULT_MAX_PAIRS = 30;
 const DEFAULT_MAX_ACTIVE_JOBS = 2;
 const POLL_INTERVAL_MS = 800;
+export const POLL_MAX_RETRIES = 3;
+export const POLL_RETRY_DELAYS_MS = [1000, 2000, 3000] as const;
+
+export function resolveCapabilitiesBannerState(state: {
+  isLoading: boolean;
+  isError: boolean;
+  data?: ConnectivityCapabilities;
+}): {
+  kind: 'loading' | 'error' | 'loaded' | 'unconfigured';
+  label: string;
+  variant: PillVariant;
+  showRetry: boolean;
+} {
+  if (state.isLoading) {
+    return { kind: 'loading', label: '检测中...', variant: 'muted', showRetry: false };
+  }
+  if (state.isError) {
+    return { kind: 'error', label: '能力检测失败', variant: 'error', showRetry: true };
+  }
+  if (state.data?.asn_mmdb_loaded) {
+    return { kind: 'loaded', label: '已加载', variant: 'success', showRetry: false };
+  }
+  return {
+    kind: 'unconfigured',
+    label: '未配置（使用内置词典 + Cymru + PTR + RDAP）',
+    variant: 'warning',
+    showRetry: false,
+  };
+}
+
+export function resolveStopFailureAction(err: unknown): {
+  clearJob: boolean;
+  markExpired: boolean;
+  recoverPolling: boolean;
+  message: string;
+} {
+  if (err instanceof ApiClientError && err.status === 404) {
+    return {
+      clearJob: true,
+      markExpired: true,
+      recoverPolling: false,
+      message: '探测任务已过期或不存在（内存任务默认保留 10 分钟），无法继续取消。',
+    };
+  }
+  return {
+    clearJob: false,
+    markExpired: false,
+    recoverPolling: true,
+    message: `${formatConnectivityApiError(err)}（取消请求未确认，任务可能仍在运行；已恢复轮询，也可再次点击「停止探测」）`,
+  };
+}
+
+export function resolvePollErrorAction(
+  err: unknown,
+  attempt: number,
+  maxRetries = POLL_MAX_RETRIES,
+): {
+  kind: 'expired' | 'retry' | 'exhausted';
+  clearJob: boolean;
+  retryAfterMs: number | null;
+  message: string;
+} {
+  if (err instanceof ApiClientError && err.status === 404) {
+    return {
+      kind: 'expired',
+      clearJob: true,
+      retryAfterMs: null,
+      message: '探测任务已过期或不存在（内存任务默认保留 10 分钟），请重新发起探测。',
+    };
+  }
+  if (attempt < maxRetries) {
+    const delay = POLL_RETRY_DELAYS_MS[attempt] ?? 3000;
+    return {
+      kind: 'retry',
+      clearJob: false,
+      retryAfterMs: delay,
+      message: `轮询暂不可用，正在自动重试（${attempt + 1}/${maxRetries}）：${formatConnectivityApiError(err)}`,
+    };
+  }
+  return {
+    kind: 'exhausted',
+    clearJob: false,
+    retryAfterMs: null,
+    message: `轮询连续失败，已暂停自动刷新（任务可能仍在运行）：${formatConnectivityApiError(err)}`,
+  };
+}
 
 const SERVER_IP_VERSION_OPTIONS: readonly SelectOption[] = [
   { value: '4', label: 'IPv4' },
@@ -382,9 +469,10 @@ function summarizePingText(item: ConnectivityJobItem): string {
   return `${item.ping.avg_rtt_ms.toFixed(1)} ms${loss}`;
 }
 
-function parseOptionalPort(raw: string): number {
+export function parseOptionalPort(raw: string): number {
   const trimmed = raw.trim();
   if (!trimmed) return 0;
+  if (!/^\d+$/.test(trimmed)) return -1;
   const num = Number(trimmed);
   if (!Number.isInteger(num) || num < 1 || num > 65535) return -1;
   return num;
@@ -497,6 +585,8 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const [snapshot, setSnapshot] = useState<ConnectivityJobSnapshot | null>(null);
   const [lastMatrixOrder, setLastMatrixOrder] = useState<string[]>([]);
   const [isCanceling, setIsCanceling] = useState(false);
+  const [pollPaused, setPollPaused] = useState(false);
+  const [jobExpired, setJobExpired] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Detail modal state (with focus preservation)
@@ -538,9 +628,10 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     };
   }, []);
 
-  const startPolling = (jobId: string, epoch: number) => {
+  const startPolling = (jobId: string, epoch: number, initialAttempt = 0) => {
     stopPolling();
-    const tick = async () => {
+    setPollPaused(false);
+    const tick = async (attempt: number) => {
       if (runEpochRef.current !== epoch) return;
       const controller = new AbortController();
       pollAbortRef.current = controller;
@@ -548,21 +639,52 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
         const nextSnap = await fetchConnectivityJob(jobId, controller.signal);
         if (runEpochRef.current !== epoch) return;
         setSnapshot(nextSnap);
+        setJobExpired(false);
+        setPollPaused(false);
         setErrorMsg(null);
         if (nextSnap.status === 'running') {
-          pollTimerRef.current = window.setTimeout(() => void tick(), POLL_INTERVAL_MS);
+          pollTimerRef.current = window.setTimeout(() => void tick(0), POLL_INTERVAL_MS);
         } else {
           setActiveJobId(null);
           setIsCanceling(false);
         }
       } catch (err) {
         if (controller.signal.aborted || runEpochRef.current !== epoch) return;
-        setErrorMsg(formatConnectivityApiError(err));
-        setActiveJobId(null);
+        const action = resolvePollErrorAction(err, attempt);
+        setErrorMsg(action.message);
+        if (action.kind === 'expired') {
+          setJobExpired(true);
+          setPollPaused(false);
+          setActiveJobId(null);
+          setIsCanceling(false);
+          setSnapshot((prev) =>
+            prev && prev.job_id === jobId && prev.status === 'running'
+              ? { ...prev, status: 'canceled' }
+              : prev,
+          );
+          return;
+        }
+        if (action.kind === 'retry' && action.retryAfterMs !== null) {
+          pollTimerRef.current = window.setTimeout(
+            () => void tick(attempt + 1),
+            action.retryAfterMs,
+          );
+          return;
+        }
+        // retries exhausted: keep activeJobId so user can resume polling or stop
+        setPollPaused(true);
         setIsCanceling(false);
       }
     };
-    void tick();
+    void tick(initialAttempt);
+  };
+
+  const handleResumePolling = () => {
+    if (!activeJobId) return;
+    const epoch = runEpochRef.current + 1;
+    runEpochRef.current = epoch;
+    setErrorMsg(null);
+    startPolling(activeJobId, epoch, 0);
   };
 
   const toggleId = (list: string[], id: string, limit?: number): string[] => {
@@ -609,13 +731,15 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     runEpochRef.current = epoch;
     stopPolling();
     setIsCanceling(false);
+    setPollPaused(false);
+    setJobExpired(false);
 
     const common = {
       probe_type: probeType,
       ping_mode: pingMode,
       trace_protocol: traceProtocol,
       port: parsedPort > 0 ? parsedPort : undefined,
-      packet_size: probeType !== 'ping' && largePacket ? 1400 : 0,
+      packet_size: probeType !== 'ping' && traceProtocol !== 'tcp' && largePacket ? 1400 : 0,
     };
 
     try {
@@ -672,10 +796,12 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     const jobId = activeJobId;
     if (!jobId || isCanceling) return;
     setIsCanceling(true);
-    runEpochRef.current += 1;
+    const stopEpoch = runEpochRef.current + 1;
+    runEpochRef.current = stopEpoch;
     stopPolling();
     try {
       const res = await cancelConnectivityJob(jobId);
+      if (runEpochRef.current !== stopEpoch) return;
       setSnapshot((prev) =>
         prev && prev.job_id === jobId
           ? {
@@ -685,9 +811,27 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
           : prev,
       );
       setActiveJobId(null);
+      setPollPaused(false);
+      setJobExpired(false);
     } catch (err) {
-      setErrorMsg(formatConnectivityApiError(err));
-      setActiveJobId(null);
+      if (runEpochRef.current !== stopEpoch) return;
+      const action = resolveStopFailureAction(err);
+      setErrorMsg(action.message);
+      if (action.clearJob) {
+        setActiveJobId(null);
+        setPollPaused(false);
+        if (action.markExpired) {
+          setJobExpired(true);
+          setSnapshot((prev) =>
+            prev && prev.job_id === jobId && prev.status === 'running'
+              ? { ...prev, status: 'canceled' }
+              : prev,
+          );
+        }
+      } else if (action.recoverPolling) {
+        // Keep activeJobId so user can retry stop or receive synced state
+        startPolling(jobId, stopEpoch, 0);
+      }
     } finally {
       setIsCanceling(false);
     }
@@ -773,15 +917,29 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Database className="h-3.5 w-3.5 text-primary shrink-0" />
           <span className="text-muted-foreground">离线 ASN MMDB：</span>
-          {capsQuery.isLoading ? (
-            <Pill variant="muted">检测中...</Pill>
-          ) : capsQuery.data?.asn_mmdb_loaded ? (
-            <Pill variant="success">已加载</Pill>
-          ) : (
-            <Pill variant="warning" className="whitespace-normal text-left">
-              未配置（使用内置词典 + Cymru + PTR + RDAP）
-            </Pill>
-          )}
+          {(() => {
+            const capsBanner = resolveCapabilitiesBannerState({
+              isLoading: capsQuery.isLoading,
+              isError: capsQuery.isError,
+              data: capsQuery.data,
+            });
+            return (
+              <>
+                <Pill variant={capsBanner.variant} className="whitespace-normal text-left">
+                  {capsBanner.label}
+                </Pill>
+                {capsBanner.showRetry && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void capsQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                )}
+              </>
+            );
+          })()}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground tabular-nums">
           <span className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-foreground/90">
@@ -1110,12 +1268,23 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
 
           {probeType !== 'ping' && (
             <div className="flex flex-col justify-end pb-1">
-              <div className="flex h-8 items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5">
+              <div
+                className={`flex h-8 items-center justify-between gap-2 rounded-md border border-border px-2.5 ${
+                  traceProtocol === 'tcp' ? 'bg-muted/50 opacity-75' : 'bg-muted/30'
+                }`}
+                title={traceProtocol === 'tcp' ? '大包 1400B 仅对 ICMP / auto 生效' : undefined}
+              >
                 <span className="text-[11px] font-medium text-foreground whitespace-nowrap">
                   大包 1400B
+                  {traceProtocol === 'tcp' && (
+                    <span className="ml-1 text-[10px] font-normal text-muted-foreground">
+                      (仅 ICMP/auto)
+                    </span>
+                  )}
                 </span>
                 <Switch
-                  checked={largePacket}
+                  checked={traceProtocol !== 'tcp' && largePacket}
+                  disabled={traceProtocol === 'tcp'}
                   onChange={setLargePacket}
                   ariaLabel="启用大包 1400B"
                 />
@@ -1145,34 +1314,53 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isRunning ? (
+            {isRunning && pollPaused && (
               <Button
                 variant="outline"
-                onClick={() => void handleStop()}
-                aria-busy={isCanceling}
-                className="w-full sm:w-auto justify-center border-[color-mix(in_srgb,var(--error)_40%,transparent)] text-[var(--error)] hover:bg-[color-mix(in_srgb,var(--error)_10%,transparent)] hover:text-[var(--error)]"
-              >
-                {isCanceling ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Square className="h-3.5 w-3.5" />
-                )}
-                <span>{isCanceling ? '正在停止...' : '停止探测'}</span>
-              </Button>
-            ) : (
-              <Button
-                disabled={!canStart}
-                onClick={() => void handleStart()}
+                onClick={handleResumePolling}
                 className="w-full sm:w-auto justify-center"
               >
-                {isSubmitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" />
-                )}
-                <span>{isSubmitting ? '创建任务中...' : '开始探测'}</span>
+                <Activity className="h-3.5 w-3.5" />
+                <span>恢复轮询</span>
               </Button>
             )}
+            <Button
+              variant={isRunning ? 'outline' : 'default'}
+              disabled={!isRunning && !canStart && !isSubmitting}
+              aria-busy={isRunning ? isCanceling : isSubmitting}
+              onClick={() => {
+                if (isRunning) {
+                  void handleStop();
+                } else if (!isSubmitting) {
+                  void handleStart();
+                }
+              }}
+              className={
+                isRunning
+                  ? 'w-full sm:w-auto justify-center border-[color-mix(in_srgb,var(--error)_40%,transparent)] text-[var(--error)] hover:bg-[color-mix(in_srgb,var(--error)_10%,transparent)] hover:text-[var(--error)]'
+                  : 'w-full sm:w-auto justify-center'
+              }
+            >
+              {isRunning ? (
+                <>
+                  {isCanceling ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isCanceling ? '正在停止...' : '停止探测'}</span>
+                </>
+              ) : (
+                <>
+                  {isSubmitting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isSubmitting ? '创建任务中...' : '开始探测'}</span>
+                </>
+              )}
+            </Button>
           </div>
         </div>
 
@@ -1214,8 +1402,8 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                         ? '节点矩阵互联热力图'
                         : '单向服务器互联探测'}
                 </span>
-                <Pill variant={formatJobStatusBadge(snapshot.status).variant}>
-                  {formatJobStatusBadge(snapshot.status).label}
+                <Pill variant={jobExpired ? 'error' : formatJobStatusBadge(snapshot.status).variant}>
+                  {jobExpired ? '已过期' : formatJobStatusBadge(snapshot.status).label}
                 </Pill>
                 {snapshot.kind === 'external' && (snapshot.target || snapshot.resolved_ip) && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 font-mono text-[11px] text-foreground break-all">

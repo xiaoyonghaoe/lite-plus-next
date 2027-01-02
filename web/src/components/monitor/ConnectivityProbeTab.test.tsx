@@ -7,6 +7,11 @@ import {
   formatMatrixCellTone,
   formatSymmetryStatus,
   isHttpUrlDomainWarning,
+  parseOptionalPort,
+  POLL_RETRY_DELAYS_MS,
+  resolveCapabilitiesBannerState,
+  resolvePollErrorAction,
+  resolveStopFailureAction,
   validateExternalInput,
   validateServerSelection,
 } from './ConnectivityProbeTab';
@@ -33,7 +38,9 @@ describe('TracerouteHopsModal helpers', () => {
     expect(detectTracerouteEnvHint('tcp traceroute is only supported on unix')).toBe('unix_only');
     expect(detectTracerouteEnvHint('connection timed out')).toBeNull();
     expect(CAP_NET_RAW_GUIDANCE).toContain('ICMP 与 TCP traceroute 均需');
-    expect(CAP_NET_RAW_GUIDANCE).toContain('CAP_NET_RAW');
+    expect(CAP_NET_RAW_GUIDANCE).toContain('AmbientCapabilities');
+    expect(CAP_NET_RAW_GUIDANCE).toContain('cap_net_bind_service,cap_net_admin,cap_net_raw=ep');
+    expect(CAP_NET_RAW_GUIDANCE).toContain('会覆盖既有能力');
     expect(CAP_NET_RAW_GUIDANCE).toContain('tcping');
   });
 
@@ -165,5 +172,101 @@ describe('ConnectivityProbeTab helpers', () => {
         }),
       ),
     ).toContain('请输入公网地址');
+  });
+
+  it('resolves capabilities banner state honestly including error with retry', () => {
+    expect(
+      resolveCapabilitiesBannerState({ isLoading: true, isError: false }),
+    ).toEqual({ kind: 'loading', label: '检测中...', variant: 'muted', showRetry: false });
+
+    expect(
+      resolveCapabilitiesBannerState({ isLoading: false, isError: true }),
+    ).toEqual({ kind: 'error', label: '能力检测失败', variant: 'error', showRetry: true });
+
+    expect(
+      resolveCapabilitiesBannerState({
+        isLoading: false,
+        isError: false,
+        data: {
+          asn_mmdb_loaded: true,
+          max_matrix_nodes: 6,
+          max_pairs: 30,
+          max_active_jobs: 2,
+          per_node_concurrency: 4,
+        },
+      }).kind,
+    ).toBe('loaded');
+
+    const uncfg = resolveCapabilitiesBannerState({
+      isLoading: false,
+      isError: false,
+      data: {
+        asn_mmdb_loaded: false,
+        max_matrix_nodes: 6,
+        max_pairs: 30,
+        max_active_jobs: 2,
+        per_node_concurrency: 4,
+      },
+    });
+    expect(uncfg.kind).toBe('unconfigured');
+    expect(uncfg.showRetry).toBe(false);
+  });
+
+  it('resolves stop failure actions distinguishing 404 expired vs transient errors', () => {
+    const expired = resolveStopFailureAction(
+      new ApiClientError(404, { code: 'NOT_FOUND', message: 'gone' }),
+    );
+    expect(expired.clearJob).toBe(true);
+    expect(expired.markExpired).toBe(true);
+    expect(expired.recoverPolling).toBe(false);
+
+    const serverErr = resolveStopFailureAction(
+      new ApiClientError(500, { code: 'INTERNAL_ERROR', message: 'boom' }),
+    );
+    expect(serverErr.clearJob).toBe(false);
+    expect(serverErr.markExpired).toBe(false);
+    expect(serverErr.recoverPolling).toBe(true);
+
+    const netErr = resolveStopFailureAction(new Error('network error'));
+    expect(netErr.clearJob).toBe(false);
+    expect(netErr.recoverPolling).toBe(true);
+  });
+
+  it('resolves poll error actions with 404 expiry, bounded backoff retries, and exhaustion', () => {
+    const expired = resolvePollErrorAction(
+      new ApiClientError(404, { code: 'NOT_FOUND', message: 'gone' }),
+      0,
+    );
+    expect(expired.kind).toBe('expired');
+    expect(expired.clearJob).toBe(true);
+
+    const err = new Error('transient');
+    const r0 = resolvePollErrorAction(err, 0);
+    const r1 = resolvePollErrorAction(err, 1);
+    const r2 = resolvePollErrorAction(err, 2);
+    expect(r0.kind).toBe('retry');
+    expect(r0.retryAfterMs).toBe(POLL_RETRY_DELAYS_MS[0]);
+    expect(r1.retryAfterMs).toBe(POLL_RETRY_DELAYS_MS[1]);
+    expect(r2.retryAfterMs).toBe(POLL_RETRY_DELAYS_MS[2]);
+    expect(r0.clearJob).toBe(false);
+
+    const exhausted = resolvePollErrorAction(err, 3);
+    expect(exhausted.kind).toBe('exhausted');
+    expect(exhausted.clearJob).toBe(false);
+    expect(exhausted.retryAfterMs).toBeNull();
+  });
+
+  it('validates optional port strictly as digits only', () => {
+    expect(parseOptionalPort('')).toBe(0);
+    expect(parseOptionalPort('   ')).toBe(0);
+    expect(parseOptionalPort('80')).toBe(80);
+    expect(parseOptionalPort('65535')).toBe(65535);
+    expect(parseOptionalPort('0')).toBe(-1);
+    expect(parseOptionalPort('65536')).toBe(-1);
+    expect(parseOptionalPort('1e2')).toBe(-1);
+    expect(parseOptionalPort('80.0')).toBe(-1);
+    expect(parseOptionalPort('+80')).toBe(-1);
+    expect(parseOptionalPort('-80')).toBe(-1);
+    expect(parseOptionalPort('80abc')).toBe(-1);
   });
 });

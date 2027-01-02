@@ -19,7 +19,7 @@ import { Pill } from '../ui/Pill';
 export type TracerouteEnvHint = 'cap_net_raw' | 'unix_only' | null;
 
 export const CAP_NET_RAW_GUIDANCE =
-  'ICMP 与 TCP traceroute 均需 Linux Agent 具备 CAP_NET_RAW 权限（如 setcap cap_net_raw+ep）；若仅测延迟，可在 Ping 中改用 tcping / httping。';
+  'ICMP 与 TCP traceroute 均需 Linux Agent 具备 CAP_NET_RAW 权限。建议优先通过 systemd AmbientCapabilities 配置，或使用完整能力集合 setcap cap_net_bind_service,cap_net_admin,cap_net_raw=ep <agent-bin>（单独执行 setcap cap_net_raw+ep 会覆盖既有能力）；若仅测延迟，可在 Ping 中改用 tcping / httping。';
 
 export const UNIX_ONLY_TCP_TRACE_GUIDANCE =
   '当前节点平台不支持 TCP traceroute（仅支持 Unix/Linux 系统），请切换为 ICMP 或改用 tcping 测延迟。';

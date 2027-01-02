@@ -264,7 +264,14 @@ describe('ConnectivityProbeTab helpers', () => {
     expect(rows[1]!.symmetric).toBe(false);
     expect(rows[2]!.symmetric).toBeNull();
     expect(rows[2]!.symmetryReason).toContain('离线');
-    expect(evaluatePairSymmetry(items[0], undefined).symmetric).toBeNull();
+    expect(evaluatePairSymmetry(items[0], undefined, false)).toEqual({
+      symmetric: null,
+      reason: '等待往返探测完成',
+    });
+    expect(evaluatePairSymmetry(items[0], undefined, true)).toEqual({
+      symmetric: null,
+      reason: '缺少往返结果，无法判定对称性',
+    });
   });
 
   it('validates external probe input (max 30 sources) and flags httping with domain names', () => {

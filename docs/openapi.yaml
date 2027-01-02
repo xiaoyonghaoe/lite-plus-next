@@ -1813,10 +1813,12 @@ components:
           enum: [directional, matrix]
         source_uuids:
           type: array
+          description: "Dynamic limits by mode and probe_type: matrix requires 2..16 for ping (<=240 edges) or 2..12 for traceroute/both (<=132 edges); directional requires >=1 with total deduplicated directed edges <=200."
           items:
             type: string
         target_uuids:
           type: array
+          description: "Required for directional mode (>=1); ignored in matrix mode."
           items:
             type: string
         include_return:

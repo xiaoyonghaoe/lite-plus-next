@@ -1411,16 +1411,20 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 		includeReturn = mode == "directional" && req.IncludeReturn
 	)
 	seenEdges := make(map[directedEdge]struct{})
-	addEdge := func(src, tgt string) {
+	addEdge := func(src, tgt string, limit int) bool {
 		if src == tgt {
-			return
+			return true
 		}
 		e := directedEdge{src: src, tgt: tgt}
 		if _, ok := seenEdges[e]; ok {
-			return
+			return true
+		}
+		if len(edges) >= limit {
+			return false
 		}
 		seenEdges[e] = struct{}{}
 		edges = append(edges, e)
+		return true
 	}
 
 	switch mode {
@@ -1435,18 +1439,18 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 		}
 		for _, src := range sources {
 			for _, tgt := range targets {
-				addEdge(src, tgt)
-				if includeReturn {
-					addEdge(tgt, src)
+				if !addEdge(src, tgt, maxDirectionalPairs) {
+					apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", maxDirectionalPairs)))
+					return
+				}
+				if includeReturn && !addEdge(tgt, src, maxDirectionalPairs) {
+					apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", maxDirectionalPairs)))
+					return
 				}
 			}
 		}
 		if len(edges) == 0 {
 			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, "no valid non-self probe pairs generated"))
-			return
-		}
-		if len(edges) > maxDirectionalPairs {
-			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", maxDirectionalPairs)))
 			return
 		}
 		allUUIDs = dedupUUIDs(append(slices.Clone(sources), targets...))
@@ -1464,12 +1468,11 @@ func (s *Service) handleCreateServerConnectivityJob(w http.ResponseWriter, r *ht
 				if i == j {
 					continue
 				}
-				addEdge(src, tgt)
+				if !addEdge(src, tgt, pairLimit) {
+					apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", pairLimit)))
+					return
+				}
 			}
-		}
-		if len(edges) > pairLimit {
-			apierr.WriteError(w, apierr.BadRequest(apierr.CodeValidationFailed, fmt.Sprintf("probe pairs exceed limit (%d)", pairLimit)))
-			return
 		}
 		allUUIDs = sources
 	}

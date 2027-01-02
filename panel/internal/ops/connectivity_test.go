@@ -1250,6 +1250,29 @@ func TestConnectivityMatrixLimitsPartialDegradationAndConcurrencyCap(t *testing.
 	}
 	waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
 
+	// Directional 500x500 short-string DoS vector must short-circuit immediately with 400 VALIDATION_FAILED.
+	bigSrc := make([]string, 500)
+	bigTgt := make([]string, 500)
+	for i := 0; i < 500; i++ {
+		bigSrc[i] = fmt.Sprintf("s%d", i)
+		bigTgt[i] = fmt.Sprintf("t%d", i)
+	}
+	startDoS := time.Now()
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":           "directional",
+		"include_return": true,
+		"source_uuids":   bigSrc,
+		"target_uuids":   bigTgt,
+		"probe_type":     "ping",
+	})
+	elapsedDoS := time.Since(startDoS)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), apierr.CodeValidationFailed) {
+		t.Fatalf("expected 400 VALIDATION_FAILED for 500x500 directional DoS payload, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if elapsedDoS > 200*time.Millisecond {
+		t.Fatalf("expected 500x500 directional rejection to short-circuit fast, took %v", elapsedDoS)
+	}
+
 	// External probe: 31 sources rejected (400), 30 sources accepted (202).
 	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/external-probe", opTok, map[string]any{
 		"source_uuids": uuids[:31],

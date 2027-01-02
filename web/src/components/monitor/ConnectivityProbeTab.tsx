@@ -545,10 +545,17 @@ export interface DirectionalPairRow {
 export function evaluatePairSymmetry(
   forward?: ConnectivityJobItem,
   backward?: ConnectivityJobItem,
+  isJobTerminal = false,
 ): { symmetric: boolean | null; reason: string } {
   const isFinished = (s?: ConnectivityJobItem['status']) =>
     s === 'completed' || s === 'error' || s === 'canceled';
-  if (!forward || !backward || !isFinished(forward.status) || !isFinished(backward.status)) {
+  if (!forward || !backward) {
+    return {
+      symmetric: null,
+      reason: isJobTerminal ? '缺少往返结果，无法判定对称性' : '等待往返探测完成',
+    };
+  }
+  if (!isFinished(forward.status) || !isFinished(backward.status)) {
     return { symmetric: null, reason: '等待往返探测完成' };
   }
   for (const it of [forward, backward]) {
@@ -574,6 +581,7 @@ export function evaluatePairSymmetry(
 export function buildDirectionalPairRows(
   items: ConnectivityJobItem[],
   nodeNameMap: Map<string, string>,
+  isJobTerminal = false,
 ): DirectionalPairRow[] {
   const rowMap = new Map<string, DirectionalPairRow>();
   const rows: DirectionalPairRow[] = [];
@@ -608,7 +616,7 @@ export function buildDirectionalPairRows(
   }
 
   for (const row of rows) {
-    const sym = evaluatePairSymmetry(row.forward, row.backward);
+    const sym = evaluatePairSymmetry(row.forward, row.backward, isJobTerminal);
     row.symmetric = sym.symmetric;
     row.symmetryReason = sym.reason;
   }
@@ -732,6 +740,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
   const maxExternalSources =
     capsQuery.data?.max_external_sources ?? DEFAULT_MAX_EXTERNAL_SOURCES;
   const maxActiveJobs = capsQuery.data?.max_active_jobs ?? DEFAULT_MAX_ACTIVE_JOBS;
+  const perNodeConcurrency = capsQuery.data?.per_node_concurrency ?? 4;
 
   const [category, setCategory] = useState<ProbeCategory>('server');
   const [serverMode, setServerMode] = useState<ConnectivityServerProbeMode>('directional');
@@ -925,12 +934,8 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     };
 
     try {
-      setLastProbeType(probeType);
       let created;
       if (category === 'server') {
-        if (serverMode === 'matrix') {
-          setLastMatrixOrder([...matrixNodes]);
-        }
         created = await serverProbeMutation.mutateAsync({
           mode: serverMode,
           source_uuids: serverMode === 'directional' ? dirSources : matrixNodes,
@@ -949,6 +954,10 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
       }
 
       if (runEpochRef.current !== epoch) return;
+      setLastProbeType(probeType);
+      if (category === 'server' && serverMode === 'matrix') {
+        setLastMatrixOrder([...matrixNodes]);
+      }
       setActiveJobId(created.job_id);
       setSnapshot({
         job_id: created.job_id,
@@ -1097,7 +1106,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
     if (!snapshot || snapshot.mode !== 'directional' || !snapshot.include_return || isSingleRoundTrip) {
       return [];
     }
-    return buildDirectionalPairRows(snapshot.items, nodeNameMap);
+    return buildDirectionalPairRows(snapshot.items, nodeNameMap, snapshot.status !== 'running');
   }, [snapshot, isSingleRoundTrip, nodeNameMap]);
 
   const showHttpDomainHint =
@@ -1499,7 +1508,7 @@ export function ConnectivityProbeTab({ servers }: { servers: ServerItem[] }) {
                     <strong className="text-foreground">{serverValidation.pairCount}</strong> 条边
                   </>
                 )}
-                （单源节点并发上限 4）
+                （单源节点并发上限 {perNodeConcurrency}）
               </span>
             ) : (
               <span className="tabular-nums">

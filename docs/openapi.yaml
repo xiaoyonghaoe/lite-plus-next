@@ -833,6 +833,215 @@ paths:
         "401":
           $ref: "#/components/responses/ApiErrorResponse"
 
+  /api/v1/monitor/ping:
+    post:
+      tags: [Monitor]
+      operationId: postMonitorPing
+      summary: Run an on-demand ping RPC on a managed server (operateScoped)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitorPingRequest"
+      responses:
+        "200":
+          description: Ping result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetPingResponse"
+        "400":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/monitor/traceroute:
+    post:
+      tags: [Monitor]
+      operationId: postMonitorTraceroute
+      summary: Run an on-demand traceroute RPC on a managed server with backbone classification (operateScoped)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitorTracerouteRequest"
+      responses:
+        "200":
+          description: Traceroute and backbone classification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetTracerouteResponse"
+        "400":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/topology/inbound-port-check:
+    post:
+      tags: [Topology]
+      operationId: postTopologyInboundPortCheck
+      summary: Check loopback listening port of a managed inbound on its bound server (operateScoped)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TopologyInboundPortCheckRequest"
+      responses:
+        "200":
+          description: Loopback tcping result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetPingResponse"
+        "400":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "404":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/monitor/connectivity/capabilities:
+    get:
+      tags: [Monitor]
+      operationId: getConnectivityCapabilities
+      summary: Get connectivity probe capabilities and limits without exposing host paths (readScoped)
+      responses:
+        "200":
+          description: Connectivity probe capabilities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectivityCapabilitiesResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/monitor/connectivity/server-probe:
+    post:
+      tags: [Monitor]
+      operationId: postConnectivityServerProbe
+      summary: Create an async in-memory server-to-server connectivity probe job (operateScoped)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerConnectivityProbeRequest"
+      responses:
+        "202":
+          description: Probe job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectivityJobAcceptedResponse"
+        "400":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "429":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/monitor/connectivity/external-probe:
+    post:
+      tags: [Monitor]
+      operationId: postConnectivityExternalProbe
+      summary: Create an async in-memory external IP/domain connectivity probe job (operateScoped)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalConnectivityProbeRequest"
+      responses:
+        "202":
+          description: Probe job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectivityJobAcceptedResponse"
+        "400":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "429":
+          $ref: "#/components/responses/ApiErrorResponse"
+
+  /api/v1/monitor/connectivity/jobs/{job_id}:
+    get:
+      tags: [Monitor]
+      operationId: getConnectivityJob
+      summary: Get snapshot of an in-memory connectivity probe job (operateScoped)
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Connectivity probe job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectivityJobSnapshot"
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "404":
+          $ref: "#/components/responses/ApiErrorResponse"
+    delete:
+      tags: [Monitor]
+      operationId: deleteConnectivityJob
+      summary: Cancel a running connectivity probe job and release its active slot (operateScoped)
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job canceled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, status]
+                properties:
+                  ok:
+                    type: boolean
+                  status:
+                    type: string
+                    enum: [canceled]
+        "401":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "403":
+          $ref: "#/components/responses/ApiErrorResponse"
+        "404":
+          $ref: "#/components/responses/ApiErrorResponse"
+
 components:
   responses:
     ApiErrorResponse:
@@ -1417,6 +1626,311 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/QQBotDiscoveredTarget"
+
+    MonitorPingRequest:
+      type: object
+      required: [node_uuid, target]
+      properties:
+        node_uuid:
+          type: string
+        target_id:
+          type: string
+        target:
+          type: string
+        mode:
+          type: string
+          enum: [tcping, icmp, httping]
+          default: tcping
+        timeout_sec:
+          type: integer
+        count:
+          type: integer
+
+    MonitorTracerouteRequest:
+      type: object
+      required: [node_uuid, target]
+      properties:
+        node_uuid:
+          type: string
+        target_id:
+          type: string
+        target:
+          type: string
+        ip_version:
+          type: integer
+          enum: [0, 4, 6]
+        isp:
+          type: string
+        expected_route:
+          type: string
+        max_hops:
+          type: integer
+        timeout_ms:
+          type: integer
+        protocol:
+          type: string
+          enum: [icmp, tcp, auto]
+        port:
+          type: integer
+          minimum: 0
+          maximum: 65535
+        packet_size:
+          type: integer
+
+    TopologyInboundPortCheckRequest:
+      type: object
+      required: [node_uuid, inbound_id]
+      properties:
+        node_uuid:
+          type: string
+        inbound_id:
+          type: string
+
+    NetPingResponse:
+      type: object
+      required: [target, ok, avg_rtt_ms, min_rtt_ms, max_rtt_ms, loss_pct]
+      properties:
+        target:
+          type: string
+        ok:
+          type: boolean
+        avg_rtt_ms:
+          type: number
+        min_rtt_ms:
+          type: number
+        max_rtt_ms:
+          type: number
+        loss_pct:
+          type: number
+        error:
+          type: string
+
+    TracerouteHop:
+      type: object
+      required: [ttl]
+      properties:
+        ttl:
+          type: integer
+        ip:
+          type: string
+        rtt_ms:
+          type: number
+        asn:
+          type: string
+        org:
+          type: string
+        asn_source:
+          type: string
+        ptr:
+          type: string
+        backbone:
+          type: string
+
+    NetTracerouteResponse:
+      type: object
+      required: [target, reached, hops]
+      properties:
+        target:
+          type: string
+        reached:
+          type: boolean
+        hops:
+          type: array
+          items:
+            $ref: "#/components/schemas/TracerouteHop"
+        protocol_used:
+          type: string
+        packet_size_used:
+          type: integer
+        detected_route:
+          type: string
+        confidence:
+          type: string
+        reason:
+          type: string
+        transit_path:
+          type: array
+          items:
+            type: string
+        error:
+          type: string
+
+    ConnectivityCapabilitiesResponse:
+      type: object
+      required: [asn_mmdb_loaded, max_matrix_nodes, max_pairs, max_active_jobs, per_node_concurrency]
+      properties:
+        asn_mmdb_loaded:
+          type: boolean
+        max_matrix_nodes:
+          type: integer
+        max_pairs:
+          type: integer
+        max_active_jobs:
+          type: integer
+        per_node_concurrency:
+          type: integer
+
+    ServerConnectivityProbeRequest:
+      type: object
+      required: [mode, source_uuids]
+      properties:
+        mode:
+          type: string
+          enum: [pair, bidirectional, matrix]
+        source_uuids:
+          type: array
+          items:
+            type: string
+        target_uuids:
+          type: array
+          items:
+            type: string
+        ip_version:
+          type: integer
+          enum: [4, 6]
+          default: 4
+        probe_type:
+          type: string
+          enum: [ping, traceroute, both]
+          default: both
+        ping_mode:
+          type: string
+          enum: [tcping, icmp, httping]
+          default: tcping
+        trace_protocol:
+          type: string
+          enum: [icmp, tcp, auto]
+          default: icmp
+        port:
+          type: integer
+          minimum: 0
+          maximum: 65535
+        packet_size:
+          type: integer
+
+    ExternalConnectivityProbeRequest:
+      type: object
+      required: [source_uuids, target]
+      properties:
+        source_uuids:
+          type: array
+          items:
+            type: string
+        target:
+          type: string
+        ip_version:
+          type: integer
+          enum: [0, 4, 6]
+          default: 0
+        probe_type:
+          type: string
+          enum: [ping, traceroute, both]
+          default: both
+        ping_mode:
+          type: string
+          enum: [tcping, icmp, httping]
+          default: tcping
+        trace_protocol:
+          type: string
+          enum: [icmp, tcp, auto]
+          default: icmp
+        port:
+          type: integer
+          minimum: 0
+          maximum: 65535
+        packet_size:
+          type: integer
+
+    ConnectivityJobAcceptedResponse:
+      type: object
+      required: [job_id, status, total, created_at]
+      properties:
+        job_id:
+          type: string
+        status:
+          type: string
+          enum: [running, completed, canceled]
+        target:
+          type: string
+        resolved_ip:
+          type: string
+        ip_version:
+          type: integer
+        total:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+
+    ConnectivityJobItem:
+      type: object
+      required: [source_uuid, status]
+      properties:
+        source_uuid:
+          type: string
+        source_name:
+          type: string
+        target_uuid:
+          type: string
+        target_name:
+          type: string
+        target_ip:
+          type: string
+        status:
+          type: string
+          enum: [pending, running, completed, error, canceled]
+        error_code:
+          type: string
+        error:
+          type: string
+        ping:
+          $ref: "#/components/schemas/NetPingResponse"
+        traceroute:
+          $ref: "#/components/schemas/NetTracerouteResponse"
+        finished_at:
+          type: string
+          format: date-time
+
+    ConnectivityJobSnapshot:
+      type: object
+      required: [job_id, kind, mode, status, total, completed, symmetric, created_at, items]
+      properties:
+        job_id:
+          type: string
+        kind:
+          type: string
+          enum: [server, external]
+        mode:
+          type: string
+          enum: [pair, bidirectional, matrix, external]
+        status:
+          type: string
+          enum: [running, completed, canceled]
+        total:
+          type: integer
+        completed:
+          type: integer
+        target:
+          type: string
+        resolved_ip:
+          type: string
+        ip_version:
+          type: integer
+        symmetric:
+          type: boolean
+          nullable: true
+        symmetry_reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConnectivityJobItem"
 
     LockedRoutePrefix:
       type: string

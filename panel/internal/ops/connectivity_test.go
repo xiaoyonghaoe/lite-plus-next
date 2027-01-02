@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -646,5 +648,692 @@ func TestReadOnlyTokenForbiddenOnProbeRoutesAndRPCFormatting(t *testing.T) {
 	}
 	if len(traceResp.TransitPath) == 0 || traceResp.TransitPath[0] != "CN2" {
 		t.Fatalf("expected TransitPath to pass through CN2, got %+v", traceResp.TransitPath)
+	}
+}
+
+// ── Async Connectivity Job API Tests ───────────────────────────────────────
+
+func newConnectivityTestMux(t *testing.T, env *opsTestEnv) (*http.ServeMux, string, string) {
+	t.Helper()
+	ctx := context.Background()
+	mux := http.NewServeMux()
+	env.svc.RegisterRoutes(mux, api.RouteDeps{
+		Auth:  env.auth,
+		Audit: env.audit,
+		Hub:   env.hub,
+	})
+	nowStr := env.now.UTC().Format(time.RFC3339)
+	if _, err := env.svc.db.ExecContext(ctx, `
+		INSERT INTO admins(id, username, password_hash, password_enabled, totp_enabled, totp_secret_enc, totp_last_counter, created_at, updated_at)
+		VALUES('admin-conn', 'admin', 'hash', 1, 0, '', 0, ?, ?)
+	`, nowStr, nowStr); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	readTok, err := env.auth.CreateAPIToken(ctx, "admin-conn", "conn-read", auth.ScopeAIRead, nil)
+	if err != nil {
+		t.Fatalf("create read token: %v", err)
+	}
+	opTok, err := env.auth.CreateAPIToken(ctx, "admin-conn", "conn-op", auth.ScopeAIOperate, nil)
+	if err != nil {
+		t.Fatalf("create operate token: %v", err)
+	}
+	return mux, readTok.Token, opTok.Token
+}
+
+func doJSONReq(mux *http.ServeMux, method, path, token string, body any) *httptest.ResponseRecorder {
+	var rdr *bytes.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rdr = bytes.NewReader(raw)
+	} else {
+		rdr = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, path, rdr)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func startMockProbeAgent(
+	t *testing.T,
+	ctx context.Context,
+	env *opsTestEnv,
+	nodeUUID, token string,
+	onPing func(wsproto.NetPingRequest) wsproto.NetPingResponse,
+	onTrace func(wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse,
+) context.CancelFunc {
+	t.Helper()
+	conn, cancel := connectMockAgent(t, ctx, env, nodeUUID, token)
+	go func() {
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			f, err := wsproto.UnmarshalFrame(data)
+			if err != nil {
+				continue
+			}
+			switch f.Type {
+			case wsproto.TypeNetPing:
+				var req wsproto.NetPingRequest
+				_ = f.DecodePayload(&req)
+				go func(fid, ftype string, r wsproto.NetPingRequest) {
+					resp := wsproto.NetPingResponse{Target: r.Target, OK: true, AvgRTTMs: 11.2}
+					if onPing != nil {
+						resp = onPing(r)
+					}
+					reply, _ := wsproto.NewReply(ftype, fid, 1, resp)
+					raw, _ := wsproto.MarshalFrame(reply)
+					_ = conn.Write(ctx, websocket.MessageText, raw)
+				}(f.RequestID, f.Type, req)
+			case wsproto.TypeNetTraceroute:
+				var req wsproto.NetTracerouteRequest
+				_ = f.DecodePayload(&req)
+				go func(fid, ftype string, r wsproto.NetTracerouteRequest) {
+					resp := wsproto.NetTracerouteResponse{Target: r.Target, Reached: true}
+					if onTrace != nil {
+						resp = onTrace(r)
+					}
+					reply, _ := wsproto.NewReply(ftype, fid, 1, resp)
+					raw, _ := wsproto.MarshalFrame(reply)
+					_ = conn.Write(ctx, websocket.MessageText, raw)
+				}(f.RequestID, f.Type, req)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		_ = conn.Close(websocket.StatusNormalClosure, "closed")
+	}
+}
+
+func waitForConnectivityJob(t *testing.T, mux *http.ServeMux, opToken, jobID string, wantStatuses ...string) ConnectivityJobSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := doJSONReq(mux, http.MethodGet, "/api/v1/monitor/connectivity/jobs/"+jobID, opToken, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET job %s returned %d body=%s", jobID, rec.Code, rec.Body.String())
+		}
+		var snap ConnectivityJobSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("decode job snapshot: %v", err)
+		}
+		if slices.Contains(wantStatuses, snap.Status) {
+			return snap
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("job %s did not reach status %v in time", jobID, wantStatuses)
+	return ConnectivityJobSnapshot{}
+}
+
+func TestConnectivityCapabilitiesAndAuthScopes(t *testing.T) {
+	env := setupOpsTest(t)
+	mux, readTok, opTok := newConnectivityTestMux(t, env)
+
+	// Read-only token can read capabilities and gets no host filesystem paths.
+	rec := doJSONReq(mux, http.MethodGet, "/api/v1/monitor/connectivity/capabilities", readTok, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for read-only token on capabilities, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, forbidden := range []string{"mmdb_path", "GeoLite2", "C:\\", "/etc/", "/var/", "/data/"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("capabilities leaked forbidden path token %q in %s", forbidden, body)
+		}
+	}
+	var caps ConnectivityCapabilitiesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
+		t.Fatalf("decode caps: %v", err)
+	}
+	if caps.MaxMatrixNodes != 6 || caps.MaxPairs != 30 || caps.MaxActiveJobs != 2 || caps.PerNodeConcurrency != 4 {
+		t.Fatalf("unexpected capabilities payload: %+v", caps)
+	}
+
+	// Read-only token is forbidden (403) on server-probe, external-probe, GET job, DELETE job.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/monitor/connectivity/server-probe"},
+		{http.MethodPost, "/api/v1/monitor/connectivity/external-probe"},
+		{http.MethodGet, "/api/v1/monitor/connectivity/jobs/nonexistent"},
+		{http.MethodDelete, "/api/v1/monitor/connectivity/jobs/nonexistent"},
+	} {
+		r := doJSONReq(mux, tc.method, tc.path, readTok, map[string]any{})
+		if r.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for read-only token on %s %s, got %d body=%s", tc.method, tc.path, r.Code, r.Body.String())
+		}
+	}
+
+	// Operate token gets 404 for unknown job_id on GET and DELETE.
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		r := doJSONReq(mux, method, "/api/v1/monitor/connectivity/jobs/does-not-exist", opTok, nil)
+		if r.Code != http.StatusNotFound || !strings.Contains(r.Body.String(), apierr.CodeNotFound) {
+			t.Fatalf("expected 404 NOT_FOUND for %s unknown job, got %d body=%s", method, r.Code, r.Body.String())
+		}
+	}
+
+	// Expired finished job returns 404.
+	job, _, _, err := env.svc.getConnectivityJobManager().createJob("server", "pair", "", "", 4, []ConnectivityJobItem{}, false)
+	if err != nil {
+		t.Fatalf("createJob: %v", err)
+	}
+	*env.now = env.now.Add(connectivityJobTTL + time.Minute)
+	r := doJSONReq(mux, http.MethodGet, "/api/v1/monitor/connectivity/jobs/"+job.id, opTok, nil)
+	if r.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for expired job, got %d body=%s", r.Code, r.Body.String())
+	}
+}
+
+func TestConnectivityServerProbePairAndBidirectionalHonesty(t *testing.T) {
+	ctx := context.Background()
+	env := setupOpsTest(t)
+	env.svc.SetReturnRouteClassifier(&ReturnRouteClassifier{})
+	mux, _, opTok := newConnectivityTestMux(t, env)
+
+	srvA, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-A", IPv4: "1.1.1.1"})
+	if err != nil {
+		t.Fatalf("create A: %v", err)
+	}
+	srvB, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-B", IPv4: "8.8.8.8"})
+	if err != nil {
+		t.Fatalf("create B: %v", err)
+	}
+	srvNoIP, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-NoV4"})
+	if err != nil {
+		t.Fatalf("create NoV4: %v", err)
+	}
+	srvPriv, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Node-Priv", IPv4: "10.0.0.5"})
+	if err != nil {
+		t.Fatalf("create Priv: %v", err)
+	}
+
+	var mode atomic.Value
+	mode.Store("sym")
+	traceFnFor := func(node string) func(wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
+		return func(req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
+			switch mode.Load().(string) {
+			case "sym":
+				return wsproto.NetTracerouteResponse{
+					Target:  req.Target,
+					Reached: true,
+					Hops:    []wsproto.TracerouteHop{{TTL: 1, IP: "59.43.10.1", RTTMs: 10, ASN: "AS4809"}},
+				}
+			case "asym":
+				asn := "AS4809"
+				if node == "B" {
+					asn = "AS2914"
+				}
+				return wsproto.NetTracerouteResponse{
+					Target:  req.Target,
+					Reached: true,
+					Hops:    []wsproto.TracerouteHop{{TTL: 1, IP: "59.43.10.1", RTTMs: 10, ASN: asn}},
+				}
+			case "empty":
+				return wsproto.NetTracerouteResponse{
+					Target:  req.Target,
+					Reached: true,
+					Hops:    []wsproto.TracerouteHop{{TTL: 1, RTTMs: 0}},
+				}
+			default:
+				return wsproto.NetTracerouteResponse{Target: req.Target}
+			}
+		}
+	}
+
+	cancelA := startMockProbeAgent(t, ctx, env, srvA.Server.UUID, srvA.AgentToken, nil, traceFnFor("A"))
+	defer cancelA()
+	cancelB := startMockProbeAgent(t, ctx, env, srvB.Server.UUID, srvB.AgentToken, nil, traceFnFor("B"))
+	defer cancelB()
+
+	// Pair mode: self-loop excluded, missing IP and private IP become per-item errors without blocking valid edge.
+	rec := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "pair",
+		"source_uuids": []string{srvA.Server.UUID},
+		"target_uuids": []string{srvA.Server.UUID, srvB.Server.UUID, srvNoIP.Server.UUID, srvPriv.Server.UUID},
+		"probe_type":   "ping",
+		"ping_mode":    "tcping",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for pair, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted ConnectivityJobAcceptedResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 3 {
+		t.Fatalf("expected 3 non-self edges, got %+v", accepted)
+	}
+	pairSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if pairSnap.Completed != 3 {
+		t.Fatalf("expected 3 completed items, got %+v", pairSnap)
+	}
+	byTarget := map[string]ConnectivityJobItem{}
+	for _, it := range pairSnap.Items {
+		byTarget[it.TargetUUID] = it
+	}
+	if byTarget[srvB.Server.UUID].Status != connectivityItemCompleted {
+		t.Fatalf("expected valid target B completed, got %+v", byTarget[srvB.Server.UUID])
+	}
+	if byTarget[srvNoIP.Server.UUID].ErrorCode != apierr.CodeValidationFailed {
+		t.Fatalf("expected VALIDATION_FAILED for missing IP target, got %+v", byTarget[srvNoIP.Server.UUID])
+	}
+	if byTarget[srvPriv.Server.UUID].ErrorCode != apierr.CodeSSRFBlocked {
+		t.Fatalf("expected SSRF_BLOCKED for private IP target, got %+v", byTarget[srvPriv.Server.UUID])
+	}
+
+	// Bidirectional: symmetric == true (source=[A], target=[B])
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "bidirectional",
+		"source_uuids": []string{srvA.Server.UUID},
+		"target_uuids": []string{srvB.Server.UUID},
+		"probe_type":   "both",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for bidirectional sym, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	symSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if symSnap.Symmetric == nil || !*symSnap.Symmetric || symSnap.SymmetryReason != "去回程骨干链路一致" {
+		t.Fatalf("expected symmetric=true, got %+v (reason=%q)", symSnap.Symmetric, symSnap.SymmetryReason)
+	}
+
+	// Verify instant probes do NOT write return_route_states.
+	var rrCount int
+	if err := env.svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM return_route_states`).Scan(&rrCount); err != nil {
+		t.Fatalf("count return_route_states: %v", err)
+	}
+	if rrCount != 0 {
+		t.Fatalf("expected instant connectivity probe NOT to write return_route_states, got %d rows", rrCount)
+	}
+
+	// Bidirectional: asymmetric == false (source=[A,B], target=[])
+	mode.Store("asym")
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "bidirectional",
+		"source_uuids": []string{srvA.Server.UUID, srvB.Server.UUID},
+		"probe_type":   "traceroute",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for bidirectional asym, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	asymSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if asymSnap.Symmetric == nil || *asymSnap.Symmetric || asymSnap.SymmetryReason != "去回程骨干链路不对称" {
+		t.Fatalf("expected symmetric=false, got %+v (reason=%q)", asymSnap.Symmetric, asymSnap.SymmetryReason)
+	}
+
+	// Bidirectional: both empty transit_path -> symmetric == nil
+	mode.Store("empty")
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "bidirectional",
+		"source_uuids": []string{srvA.Server.UUID, srvB.Server.UUID},
+		"probe_type":   "traceroute",
+	})
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	emptySnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if emptySnap.Symmetric != nil || emptySnap.SymmetryReason == "" {
+		t.Fatalf("expected symmetric=nil for empty transit_path, got %+v (reason=%q)", emptySnap.Symmetric, emptySnap.SymmetryReason)
+	}
+
+	// Bidirectional: reverse offline -> symmetric == nil with honest reason
+	cancelB()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && env.svc.isNodeConnected(srvB.Server.UUID) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if env.svc.isNodeConnected(srvB.Server.UUID) {
+		t.Fatalf("expected node B to disconnect from hub")
+	}
+	mode.Store("sym")
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "bidirectional",
+		"source_uuids": []string{srvA.Server.UUID, srvB.Server.UUID},
+		"probe_type":   "traceroute",
+	})
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	offSnap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if offSnap.Symmetric != nil || !strings.Contains(offSnap.SymmetryReason, "离线") {
+		t.Fatalf("expected symmetric=nil with offline reason, got %+v (reason=%q)", offSnap.Symmetric, offSnap.SymmetryReason)
+	}
+}
+
+func TestConnectivityMatrixLimitsPartialDegradationAndConcurrencyCap(t *testing.T) {
+	ctx := context.Background()
+	env := setupOpsTest(t)
+	mux, _, opTok := newConnectivityTestMux(t, env)
+
+	// Create 7 servers for >6 matrix limit test and >30 pair limit test.
+	var srvs []*CreateServerResult
+	for i := 0; i < 7; i++ {
+		s, err := env.svc.CreateServer(ctx, CreateServerRequest{
+			Name: fmt.Sprintf("M-%d", i),
+			IPv4: fmt.Sprintf("1.1.1.%d", i+1),
+		})
+		if err != nil {
+			t.Fatalf("create server %d: %v", i, err)
+		}
+		srvs = append(srvs, s)
+	}
+
+	// >6 nodes in matrix returns 400.
+	uuids7 := make([]string, 7)
+	for i := 0; i < 7; i++ {
+		uuids7[i] = srvs[i].Server.UUID
+	}
+	rec := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "matrix",
+		"source_uuids": uuids7,
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >6 matrix nodes, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// >30 pairs in pair mode returns 400 (7x6 = 42 non-self pairs).
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "pair",
+		"source_uuids": uuids7,
+		"target_uuids": uuids7,
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >30 pairs, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Partial degradation in 3-node matrix where node 2 is offline.
+	var curInFlight, maxInFlight atomic.Int32
+	pingFn := func(r wsproto.NetPingRequest) wsproto.NetPingResponse {
+		c := curInFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if c <= prev || maxInFlight.CompareAndSwap(prev, c) {
+				break
+			}
+		}
+		time.Sleep(35 * time.Millisecond)
+		curInFlight.Add(-1)
+		return wsproto.NetPingResponse{Target: r.Target, OK: true, AvgRTTMs: 5.5}
+	}
+	cancel0 := startMockProbeAgent(t, ctx, env, srvs[0].Server.UUID, srvs[0].AgentToken, pingFn, nil)
+	defer cancel0()
+	cancel1 := startMockProbeAgent(t, ctx, env, srvs[1].Server.UUID, srvs[1].AgentToken, pingFn, nil)
+	defer cancel1()
+
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode":         "matrix",
+		"source_uuids": []string{srvs[0].Server.UUID, srvs[1].Server.UUID, srvs[2].Server.UUID},
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for 3-node matrix, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted ConnectivityJobAcceptedResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	snap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	if snap.Total != 6 || snap.Completed != 6 {
+		t.Fatalf("expected 6/6 items finished, got %+v", snap)
+	}
+	var okCnt, offlineCnt int
+	for _, it := range snap.Items {
+		if it.Status == connectivityItemCompleted {
+			okCnt++
+		} else if it.Status == connectivityItemError && it.ErrorCode == apierr.CodeAgentOffline {
+			offlineCnt++
+		}
+	}
+	if okCnt != 4 || offlineCnt != 2 {
+		t.Fatalf("expected 4 ok and 2 offline items, got ok=%d offline=%d items=%+v", okCnt, offlineCnt, snap.Items)
+	}
+
+	// Global cross-job per-node concurrency <= 4: launch 2 jobs targeting node 0 with 6 edges each.
+	curInFlight.Store(0)
+	maxInFlight.Store(0)
+	targets6 := []string{
+		srvs[1].Server.UUID, srvs[2].Server.UUID, srvs[3].Server.UUID,
+		srvs[4].Server.UUID, srvs[5].Server.UUID, srvs[6].Server.UUID,
+	}
+	r1 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets6, "probe_type": "ping",
+	})
+	r2 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets6, "probe_type": "ping",
+	})
+	if r1.Code != http.StatusAccepted || r2.Code != http.StatusAccepted {
+		t.Fatalf("expected both jobs accepted (202), got %d and %d", r1.Code, r2.Code)
+	}
+	var a1, a2 ConnectivityJobAcceptedResponse
+	_ = json.Unmarshal(r1.Body.Bytes(), &a1)
+	_ = json.Unmarshal(r2.Body.Bytes(), &a2)
+	waitForConnectivityJob(t, mux, opTok, a1.JobID, connectivityJobCompleted)
+	waitForConnectivityJob(t, mux, opTok, a2.JobID, connectivityJobCompleted)
+	if got := maxInFlight.Load(); got > connectivityPerNodeConcurrency {
+		t.Fatalf("expected global per-node concurrency <= %d, got %d", connectivityPerNodeConcurrency, got)
+	}
+}
+
+func TestConnectivityExternalProbeValidationPortAndBackbone(t *testing.T) {
+	ctx := context.Background()
+	env := setupOpsTest(t)
+	env.svc.SetReturnRouteClassifier(&ReturnRouteClassifier{})
+	env.svc.SetProbeResolver(&stubProbeResolver{
+		records: map[string][]net.IPAddr{
+			"dual.example": {{IP: net.ParseIP("93.184.216.34")}, {IP: net.ParseIP("2606:4700:4700::1111")}},
+			"v6only.example": {{IP: net.ParseIP("2606:4700:4700::1111")}},
+		},
+	})
+	mux, _, opTok := newConnectivityTestMux(t, env)
+
+	srv1, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Ext-1", IPv4: "1.1.1.1"})
+	if err != nil {
+		t.Fatalf("create 1: %v", err)
+	}
+	srv2, err := env.svc.CreateServer(ctx, CreateServerRequest{Name: "Ext-2", IPv4: "1.1.1.2"})
+	if err != nil {
+		t.Fatalf("create 2: %v", err)
+	}
+
+	var mu sync.Mutex
+	var gotTraces []wsproto.NetTracerouteRequest
+	traceFn := func(req wsproto.NetTracerouteRequest) wsproto.NetTracerouteResponse {
+		mu.Lock()
+		gotTraces = append(gotTraces, req)
+		mu.Unlock()
+		return wsproto.NetTracerouteResponse{
+			Target:  req.Target,
+			Reached: true,
+			Hops: []wsproto.TracerouteHop{
+				{TTL: 1, IP: "103.200.1.1", RTTMs: 4, ASN: "AS137409"},
+				{TTL: 2, IP: "129.250.2.2", RTTMs: 18, ASN: "AS2914"},
+			},
+		}
+	}
+	cancel1 := startMockProbeAgent(t, ctx, env, srv1.Server.UUID, srv1.AgentToken, nil, traceFn)
+	defer cancel1()
+	cancel2 := startMockProbeAgent(t, ctx, env, srv2.Server.UUID, srv2.AgentToken, nil, traceFn)
+	defer cancel2()
+
+	// Private target rejected with 400 SSRF_BLOCKED.
+	rec := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/external-probe", opTok, map[string]any{
+		"source_uuids": []string{srv1.Server.UUID},
+		"target":       "127.0.0.1",
+		"probe_type":   "ping",
+	})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), apierr.CodeSSRFBlocked) {
+		t.Fatalf("expected 400 SSRF_BLOCKED, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// httping with domain rejected with 400 VALIDATION_FAILED (even for probe_type=both).
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/external-probe", opTok, map[string]any{
+		"source_uuids": []string{srv1.Server.UUID},
+		"target":       "https://dual.example/",
+		"probe_type":   "both",
+		"ping_mode":    "httping",
+	})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), apierr.CodeValidationFailed) {
+		t.Fatalf("expected 400 VALIDATION_FAILED for httping domain, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Multi-source dedup + ip_version: 0 prefers IPv4 + https URL port 443 passthrough + GSL -> NTT backbone.
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/external-probe", opTok, map[string]any{
+		"source_uuids":   []string{srv1.Server.UUID, srv2.Server.UUID, srv1.Server.UUID},
+		"target":         "https://dual.example/path",
+		"ip_version":     0,
+		"probe_type":     "both",
+		"ping_mode":      "tcping",
+		"trace_protocol": "tcp",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for external probe, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted ConnectivityJobAcceptedResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Total != 2 || accepted.ResolvedIP != "93.184.216.34" || accepted.IPVersion != 4 {
+		t.Fatalf("unexpected accepted external probe: %+v", accepted)
+	}
+	snap := waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	for _, it := range snap.Items {
+		if it.Traceroute == nil || !slices.Equal(it.Traceroute.TransitPath, []string{"GSL", "NTT"}) {
+			t.Fatalf("expected GSL -> NTT TransitPath, got %+v", it.Traceroute)
+		}
+	}
+	mu.Lock()
+	if len(gotTraces) != 2 || gotTraces[0].Port != 443 || gotTraces[1].Port != 443 {
+		mu.Unlock()
+		t.Fatalf("expected port 443 passed to traceroute, got %+v", gotTraces)
+	}
+	gotTraces = nil
+	mu.Unlock()
+
+	// ip_version: 0 picks IPv6 when IPv6-only, and explicit port overrides resolved port.
+	rec = doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/external-probe", opTok, map[string]any{
+		"source_uuids":   []string{srv1.Server.UUID},
+		"target":         "https://v6only.example/",
+		"ip_version":     0,
+		"probe_type":     "traceroute",
+		"trace_protocol": "auto",
+		"port":           8443,
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for v6only external probe, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.ResolvedIP != "2606:4700:4700::1111" || accepted.IPVersion != 6 {
+		t.Fatalf("expected IPv6 selected for v6only host, got %+v", accepted)
+	}
+	waitForConnectivityJob(t, mux, opTok, accepted.JobID, connectivityJobCompleted)
+	mu.Lock()
+	if len(gotTraces) != 1 || gotTraces[0].Port != 8443 || gotTraces[0].IPVersion != 6 {
+		mu.Unlock()
+		t.Fatalf("expected port 8443 and IPv6 traceroute, got %+v", gotTraces)
+	}
+	mu.Unlock()
+}
+
+func TestConnectivityActiveLimitCancelAndShutdown(t *testing.T) {
+	ctx := context.Background()
+	env := setupOpsTest(t)
+	mux, _, opTok := newConnectivityTestMux(t, env)
+
+	var srvs []*CreateServerResult
+	for i := 0; i < 6; i++ {
+		s, err := env.svc.CreateServer(ctx, CreateServerRequest{
+			Name: fmt.Sprintf("Cap-%d", i),
+			IPv4: fmt.Sprintf("1.1.2.%d", i+1),
+		})
+		if err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+		srvs = append(srvs, s)
+	}
+
+	blockCh := make(chan struct{})
+	var blockOnce sync.Once
+	unblock := func() { blockOnce.Do(func() { close(blockCh) }) }
+	defer unblock()
+
+	var dispatched atomic.Int32
+	cancel0 := startMockProbeAgent(t, ctx, env, srvs[0].Server.UUID, srvs[0].AgentToken, func(r wsproto.NetPingRequest) wsproto.NetPingResponse {
+		dispatched.Add(1)
+		select {
+		case <-blockCh:
+		case <-ctx.Done():
+		}
+		return wsproto.NetPingResponse{Target: r.Target, OK: true, AvgRTTMs: 1}
+	}, nil)
+	defer cancel0()
+
+	targets := []string{
+		srvs[1].Server.UUID, srvs[2].Server.UUID, srvs[3].Server.UUID,
+		srvs[4].Server.UUID, srvs[5].Server.UUID,
+	}
+
+	r1 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets, "probe_type": "ping",
+	})
+	r2 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": targets, "probe_type": "ping",
+	})
+	if r1.Code != http.StatusAccepted || r2.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for first 2 jobs, got %d and %d", r1.Code, r2.Code)
+	}
+	var a1, a2 ConnectivityJobAcceptedResponse
+	_ = json.Unmarshal(r1.Body.Bytes(), &a1)
+	_ = json.Unmarshal(r2.Body.Bytes(), &a2)
+
+	// 3rd concurrent active job returns 429.
+	r3 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
+	})
+	if r3.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 for 3rd active job, got %d body=%s", r3.Code, r3.Body.String())
+	}
+
+	// Cancel job 1 -> immediately releases slot so a new job can be created right away.
+	delRec := doJSONReq(mux, http.MethodDelete, "/api/v1/monitor/connectivity/jobs/"+a1.JobID, opTok, nil)
+	if delRec.Code != http.StatusOK || !strings.Contains(delRec.Body.String(), `"canceled"`) {
+		t.Fatalf("expected 200 canceled on DELETE, got %d body=%s", delRec.Code, delRec.Body.String())
+	}
+	canceledSnap := waitForConnectivityJob(t, mux, opTok, a1.JobID, connectivityJobCanceled)
+	for _, it := range canceledSnap.Items {
+		if it.Status != connectivityItemCanceled {
+			t.Fatalf("expected canceled items, got %+v", it)
+		}
+	}
+
+	// Can immediately create a replacement job.
+	r4 := doJSONReq(mux, http.MethodPost, "/api/v1/monitor/connectivity/server-probe", opTok, map[string]any{
+		"mode": "pair", "source_uuids": []string{srvs[0].Server.UUID}, "target_uuids": []string{srvs[1].Server.UUID}, "probe_type": "ping",
+	})
+	if r4.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 after canceling job 1, got %d body=%s", r4.Code, r4.Body.String())
+	}
+	var a4 ConnectivityJobAcceptedResponse
+	_ = json.Unmarshal(r4.Body.Bytes(), &a4)
+
+	// Graceful shutdown cancels active jobs and waits cleanly.
+	done := make(chan struct{})
+	go func() {
+		env.svc.ShutdownConnectivityJobs()
+		close(done)
+	}()
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("ShutdownConnectivityJobs did not return in time")
+	}
+
+	s2 := waitForConnectivityJob(t, mux, opTok, a2.JobID, connectivityJobCanceled)
+	s4 := waitForConnectivityJob(t, mux, opTok, a4.JobID, connectivityJobCanceled)
+	if s2.Status != connectivityJobCanceled || s4.Status != connectivityJobCanceled {
+		t.Fatalf("expected active jobs canceled after shutdown, got %s and %s", s2.Status, s4.Status)
 	}
 }

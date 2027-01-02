@@ -411,6 +411,7 @@ func (i *Instance) Start(ctx context.Context) {
 func (i *Instance) Shutdown() {
 	if i.Ops != nil {
 		i.Ops.SetPanelShuttingDown(true)
+		i.Ops.ShutdownConnectivityJobs()
 		i.Ops.FlushPendingTraffic(context.Background(), "")
 	}
 	if i.Notify != nil {

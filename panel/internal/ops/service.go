@@ -77,6 +77,7 @@ type Service struct {
 	sshPollLastAt      time.Time
 	pendingGroupLeaves map[string]map[string]int64
 	activity           *ActivityTracker
+	connJobs           *connectivityJobManager
 	lastProbeLive      time.Time
 	lastProbeHist      time.Time
 	lastProbeMetaH     string
@@ -281,6 +282,7 @@ func NewService(
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.connJobs = newConnectivityJobManager(s.now)
 	return s
 }
 
@@ -429,6 +431,11 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, deps api.RouteDeps) {
 	mux.Handle("POST /api/v1/monitor/ping", operateScoped(s.handleRunPingRPC))
 	mux.Handle("POST /api/v1/monitor/traceroute", operateScoped(s.handleRunTracerouteRPC))
 	mux.Handle("POST /api/v1/topology/inbound-port-check", operateScoped(s.handleTopologyInboundPortCheck))
+	mux.Handle("GET /api/v1/monitor/connectivity/capabilities", readScoped(s.handleGetConnectivityCapabilities))
+	mux.Handle("POST /api/v1/monitor/connectivity/server-probe", operateScoped(s.handleCreateServerConnectivityJob))
+	mux.Handle("POST /api/v1/monitor/connectivity/external-probe", operateScoped(s.handleCreateExternalConnectivityJob))
+	mux.Handle("GET /api/v1/monitor/connectivity/jobs/{job_id}", operateScoped(s.handleGetConnectivityJob))
+	mux.Handle("DELETE /api/v1/monitor/connectivity/jobs/{job_id}", operateScoped(s.handleCancelConnectivityJob))
 	mux.Handle("GET /api/v1/monitor/return-routes", readScoped(s.handleListReturnRouteStates))
 
 	mux.Handle("GET /api/v1/monitor/alerts/rules", readScoped(s.handleListAlertRules))

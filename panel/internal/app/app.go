@@ -494,7 +494,7 @@ func redactMMDBErr(err error, path string) string {
 		}
 	}
 	for _, rp := range rawPaths {
-		slashed := filepath.ToSlash(rp)
+		slashed := strings.ReplaceAll(rp, `\`, "/")
 		add(strconv.Quote(rp))
 		add(strconv.Quote(slashed))
 		add(rp)

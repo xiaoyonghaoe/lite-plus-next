@@ -509,3 +509,41 @@ func TestASNameNegCacheTTL(t *testing.T) {
 		t.Fatalf("nil: got (%v, %v), want (%v, true)", ttl, ok, returnRouteASNameNegTTL)
 	}
 }
+
+func TestPickNormalizedPTRPreservesFullFQDNForMatch(t *testing.T) {
+	spoofRaw := strings.Repeat("a", 58) + "." + strings.Repeat("b", 57) + ".gin.ntt.net.attacker.com."
+	spoof := pickNormalizedPTR([]string{"\x00", "bad ptr", spoofRaw})
+	if len(spoof) != 141 || !strings.HasSuffix(spoof, ".attacker.com") {
+		t.Fatalf("expected full 141-byte normalized spoof FQDN, got len=%d %q", len(spoof), spoof)
+	}
+	spoofCls := &ReturnRouteClassifier{
+		PTRLookup: func(string) string { return spoof },
+	}
+	spoofRes := ClassifyReturnRouteDetailedContext(context.Background(), "telecom", []wsproto.TracerouteHop{
+		{TTL: 1, IP: "198.51.100.21"},
+	}, spoofCls)
+	if spoofRes.Hops[0].Backbone != "" || spoofRes.Hops[0].NetworkRole != "" {
+		t.Fatalf("spoofed backbone from full FQDN returned by pickNormalizedPTR: %+v", spoofRes.Hops[0])
+	}
+	if len([]rune(spoofRes.Hops[0].PTR)) > 128 {
+		t.Fatalf("display h.PTR must be truncated to <= 128 runes, got %d", len([]rune(spoofRes.Hops[0].PTR)))
+	}
+
+	legitRaw := strings.Repeat("x", 60) + "." + strings.Repeat("y", 60) + ".gin.ntt.net."
+	legit := pickNormalizedPTR([]string{legitRaw})
+	if len(legit) <= 128 || len(legit) > 200 || !strings.HasSuffix(legit, ".gin.ntt.net") {
+		t.Fatalf("expected full 130..200 byte normalized legit FQDN, got len=%d %q", len(legit), legit)
+	}
+	legitCls := &ReturnRouteClassifier{
+		PTRLookup: func(string) string { return legit },
+	}
+	legitRes := ClassifyReturnRouteDetailedContext(context.Background(), "telecom", []wsproto.TracerouteHop{
+		{TTL: 1, IP: "198.51.100.22"},
+	}, legitCls)
+	if legitRes.Hops[0].Backbone != "NTT" || legitRes.Hops[0].NetworkRole != NetworkRoleTier1 {
+		t.Fatalf("expected legit long FQDN to match NTT/tier1, got %+v", legitRes.Hops[0])
+	}
+	if len([]rune(legitRes.Hops[0].PTR)) > 128 {
+		t.Fatalf("display h.PTR must be truncated to <= 128 runes, got %d", len([]rune(legitRes.Hops[0].PTR)))
+	}
+}

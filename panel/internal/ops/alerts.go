@@ -1438,6 +1438,15 @@ func asNameNegCacheTTL(ctxErr error) (time.Duration, bool) {
 	return returnRouteASNameNegTTL, true
 }
 
+func pickNormalizedPTR(names []string) string {
+	for _, n := range names {
+		if norm := normalizePTRForMatch(n); norm != "" {
+			return norm
+		}
+	}
+	return ""
+}
+
 func extractRDAPOrg(body []byte) string {
 	var doc struct {
 		Name     string `json:"name"`
@@ -2431,12 +2440,7 @@ func DefaultReturnRouteClassifier() *ReturnRouteClassifier {
 			names, err := net.DefaultResolver.LookupAddr(lookupCtx, key)
 			ptr := ""
 			if err == nil {
-				for _, n := range names {
-					if cleaned := cleanPTR(n); cleaned != "" {
-						ptr = cleaned
-						break
-					}
-				}
+				ptr = pickNormalizedPTR(names)
 			}
 			if ptr != "" {
 				ptrCache.set(key, ptr, returnRoutePTRPosTTL, time.Now())
